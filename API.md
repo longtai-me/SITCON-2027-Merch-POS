@@ -193,7 +193,7 @@
     {
       "name": "服飾",
       "items": [
-        { "name": "SITCON 2027 紀念 T (M)", "price": 500, "stockLimit": 50, "perBadgeLimit": 0 }
+        { "name": "SITCON 2027 紀念 T (M)", "price": 350, "stockLimit": 50, "perBadgeLimit": 0 }
       ]
     }
   ]

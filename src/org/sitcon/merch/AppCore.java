@@ -1117,18 +1117,16 @@ public class AppCore {
 
     public static String defaultCatalog() {
         return "[服飾]\n" +
-                "SITCON 2027 紀念 T (S),500,30\n" +
-                "SITCON 2027 紀念 T (M),500,50\n" +
-                "SITCON 2027 紀念 T (L),500,50\n" +
-                "SITCON 2027 紀念 T (XL),500,30\n\n" +
-                "[周邊小物]\n" +
-                "主題 42 貼紙組,100\n" +
-                "SITCON 帆布提袋,250,40\n" +
-                "42 金屬徽章,150,40\n" +
-                "識別證掛繩,100\n\n" +
-                "[套組與兌換]\n" +
-                "年會超值紀念包,750,20\n" +
-                "大會紀念貼紙（兌換）,0";
+                "SITCON 2027 紀念 T (S),350\n" +
+                "SITCON 2027 紀念 T (M),350\n" +
+                "SITCON 2027 紀念 T (L),350\n" +
+                "SITCON 2027 紀念 T (XL),350\n" +
+                "SITCON 2027 紀念 T (2XL),350\n\n" +
+                "[包袋]\n" +
+                "SITCON 2027 帆布袋,250,400\n\n" +
+                "[免費索取]\n" +
+                "SITCON 2027 年會貼紙,0,,1\n" +
+                "SITCON 2027 明信片,0,,1";
     }
 
     public static String defaultCoupons() {
