@@ -1,0 +1,3077 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#FFFFFF">
+<title>SITCON 2027 · 紀念品 POS</title>
+<link rel="icon" type="image/svg+xml" href="/sitcon-icon.svg">
+<style>
+:root {
+  --bg: #F5F5F4;
+  --surface: #FFFFFF;
+  --soft: #F4F4F5;
+  --input-bg: #FAFAF9;
+  --border: #E7E5E4;
+  --border-strong: #D6D3D1;
+  --ink: #18181B;
+  --ink-2: #52525B;
+  --muted: #71717A;
+  --btn-primary-bg: #18181B;
+  --btn-primary-fg: #FFFFFF;
+  --btn-primary-hover: #27272A;
+
+  --accent: #15803D;
+  --accent-bg: #ECFDF3;
+  --accent-border: #BBF7D0;
+  --dot-ok: #22C55E;
+
+  --warn: #B45309;
+  --warn-bg: #FEF3C7;
+  --danger: #DC2626;
+  --danger-bg: #FEE2E2;
+
+  --shadow: 0 1px 3px rgba(24, 24, 27, 0.05), 0 1px 2px rgba(24, 24, 27, 0.03);
+  --shadow-lg: 0 18px 44px rgba(24, 24, 27, 0.16);
+  --radius: 14px;
+  --radius-sm: 10px;
+  --font-sans: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+[data-theme="dark"] {
+  --bg: #111214;
+  --surface: #1A1B1E;
+  --soft: #24262B;
+  --input-bg: #141518;
+  --border: #2C2E33;
+  --border-strong: #3E4148;
+  --ink: #F4F4F5;
+  --ink-2: #C4C4CC;
+  --muted: #8E9099;
+  --btn-primary-bg: #F4F4F5;
+  --btn-primary-fg: #111214;
+  --btn-primary-hover: #E4E4E7;
+
+  --accent: #4ADE80;
+  --accent-bg: rgba(74, 222, 128, 0.12);
+  --accent-border: rgba(74, 222, 128, 0.3);
+  --dot-ok: #4ADE80;
+
+  --warn: #FBBF24;
+  --warn-bg: rgba(251, 191, 36, 0.14);
+  --danger: #F87171;
+  --danger-bg: rgba(248, 113, 113, 0.14);
+  --shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { opacity: 0.42; cursor: not-allowed; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.hidden { display: none !important; }
+
+/* ---------- Wordmark Lockup ---------- */
+.brand-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--ink);
+  flex: none;
+}
+.brand-svg {
+  width: 85px;
+  height: 24px;
+  flex: none;
+  display: block;
+}
+.brand-sep {
+  width: 1px;
+  height: 16px;
+  margin-top: 4px;
+  background: var(--border-strong);
+  flex: none;
+}
+.brand-year {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  margin-top: 4px;
+}
+.brand-pill {
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--soft);
+  color: var(--ink-2);
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  border-radius: 999px;
+  margin-top: 3px;
+  white-space: nowrap;
+}
+
+/* ---------- Topbar (3-column grid keeps tabs strictly centered) ---------- */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.topbar-inner {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 10px 20px;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 16px;
+}
+.topbar-inner > .brand-lockup { justify-self: start; }
+.nav-tabs {
+  justify-self: center;
+  display: flex;
+  gap: 3px;
+  background: var(--soft);
+  padding: 3px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+}
+.nav-tab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  padding: 6px 20px;
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 14px;
+  white-space: nowrap;
+  transition: background 0.14s, color 0.14s;
+}
+.nav-tab:hover { color: var(--ink); }
+.nav-tab[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--border);
+  font-weight: 700;
+  box-shadow: var(--shadow);
+}
+.topbar-right {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pill-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: var(--soft);
+  color: var(--ink-2);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--warn);
+}
+.dot.ok { background: var(--dot-ok); }
+.dot.err { background: var(--danger); }
+.pill-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-2);
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pill-btn:hover { background: var(--soft); color: var(--ink); }
+.pill-btn.staff { color: var(--ink); background: var(--soft); }
+
+/* ---------- Auth Screens ---------- */
+.auth-wrap {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background: var(--bg);
+}
+.auth-card {
+  width: 100%;
+  max-width: 420px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 28px 26px;
+  box-shadow: var(--shadow-lg);
+}
+.auth-logo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 22px;
+}
+.auth-title {
+  margin: 0 0 16px;
+  font-size: 19px;
+  font-weight: 800;
+}
+.verify-box {
+  background: var(--soft);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  padding: 20px 16px;
+  text-align: center;
+  margin-bottom: 16px;
+}
+.verify-label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.verify-code {
+  font-family: var(--font-mono);
+  font-size: 44px;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  color: var(--ink);
+  margin: 6px 0;
+  padding-left: 0.22em;
+}
+.verify-state {
+  font-size: 13px;
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dot-ok);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+.auth-steps {
+  margin: 0 0 16px;
+  padding: 12px 14px 12px 30px;
+  background: var(--input-bg);
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.auth-steps li + li { margin-top: 6px; }
+.auth-input {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--input-bg);
+  color: var(--ink);
+  font-size: 18px;
+  letter-spacing: 0.14em;
+  text-align: center;
+  margin-bottom: 10px;
+}
+.auth-err {
+  color: var(--danger);
+  font-size: 13px;
+  min-height: 18px;
+  margin-bottom: 10px;
+}
+
+/* ---------- Layout & Cards ---------- */
+.main-wrap {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 20px 20px 88px;
+}
+.pos-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 368px;
+  gap: 18px;
+  align-items: start;
+}
+.two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px 20px;
+  box-shadow: var(--shadow);
+}
+.card + .card { margin-top: 16px; }
+.card-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.card-title { margin: 0; font-size: 15px; font-weight: 800; }
+.card-sub { font-size: 12.5px; color: var(--muted); }
+
+/* ---------- Buttons, Segmented Controls & Inputs ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: var(--radius-sm);
+  padding: 0 14px;
+  font-size: 14px;
+  font-weight: 600;
+  height: 40px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.12s, border-color 0.12s;
+}
+.btn:hover:not(:disabled) { background: var(--soft); }
+.btn-primary {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  border-color: var(--btn-primary-bg);
+  font-weight: 700;
+}
+.btn-primary:hover:not(:disabled) { background: var(--btn-primary-hover); }
+.btn-soft { background: var(--soft); border-color: var(--border); color: var(--ink); }
+.btn-soft:hover:not(:disabled) { background: var(--border); }
+.btn-danger { background: var(--danger); color: #FFFFFF; border-color: var(--danger); }
+.btn-ghost { background: transparent; border-color: var(--border); color: var(--ink-2); }
+.btn-sm { height: 32px; padding: 0 10px; font-size: 13px; border-radius: 8px; }
+.btn-icon { width: 28px; height: 28px; padding: 0; font-size: 13px; border-radius: 7px; }
+.btn-lg { height: 46px; padding: 0 18px; font-size: 15px; width: 100%; }
+.btn-lg.grow { width: auto; flex: 1 1 auto; }
+.btn-clear { height: 46px; padding: 0 18px; }
+
+.seg-track {
+  display: grid;
+  gap: 3px;
+  padding: 3px;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+}
+.seg-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  border-radius: 8px;
+  padding: 8px 4px;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s;
+}
+.seg-btn:hover { color: var(--ink); }
+.seg-btn.active {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--border);
+  font-weight: 700;
+  box-shadow: var(--shadow);
+}
+
+.input, .textarea {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--input-bg);
+  color: var(--ink);
+  font-size: 14.5px;
+}
+.input { height: 40px; }
+.input:focus, .textarea:focus {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+  border-color: var(--ink);
+}
+.textarea { min-height: 96px; resize: vertical; line-height: 1.5; }
+.field { margin-bottom: 14px; }
+.field:last-child { margin-bottom: 0; }
+.field label {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 700;
+  margin-bottom: 6px;
+  color: var(--ink-2);
+}
+.hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.callout {
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  margin-top: 10px;
+}
+.callout.ok { background: var(--accent-bg); color: var(--accent); border: 1px solid var(--accent-border); }
+.callout.warn { background: var(--warn-bg); color: var(--warn); }
+.callout.muted { background: var(--soft); color: var(--ink-2); }
+.callout.err { background: var(--danger-bg); color: var(--danger); }
+
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.row-nowrap { display: flex; gap: 10px; align-items: center; }
+.grow { flex: 1 1 auto; min-width: 0; }
+
+/* ---------- Categories & Merch Tiles ---------- */
+.cat-bar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 14px;
+}
+.cat-pill {
+  border: 1px solid var(--border);
+  background: var(--soft);
+  color: var(--ink-2);
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 13.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cat-pill.active {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  border-color: var(--btn-primary-bg);
+  font-weight: 700;
+}
+.cat-cnt {
+  background: var(--accent);
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.merch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+  gap: 12px;
+}
+.merch-tile {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 13px 14px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  transition: border-color 0.12s, background 0.12s;
+}
+.merch-tile.selected { border-color: var(--accent-border); background: var(--accent-bg); }
+.merch-tile.soldout { opacity: 0.5; background: var(--soft); }
+.merch-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.merch-name { font-weight: 700; font-size: 14.5px; line-height: 1.35; }
+.stock-badge {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.stock-badge.low { background: var(--warn-bg); color: var(--warn); }
+.stock-badge.out { background: var(--danger-bg); color: var(--danger); }
+.merch-bottom { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.merch-price {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 14.5px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.merch-price.free { color: var(--accent); }
+.stepper { display: inline-flex; align-items: center; gap: 6px; }
+.step-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.step-btn.plus {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  border-color: var(--btn-primary-bg);
+}
+.step-qty {
+  min-width: 24px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-weight: 800;
+  font-size: 15px;
+}
+.merch-tile.selected .step-qty { color: var(--accent); }
+
+/* ---------- Cash Input (No quick amount buttons) ---------- */
+.cash-box {
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 12px 14px;
+  margin-top: 14px;
+}
+.cash-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.cash-input-wrap { position: relative; flex: 1 1 180px; }
+.cash-prefix {
+  position: absolute; left: 12px; top: 50%; transform: translateY(-50%);
+  font-family: var(--font-mono); font-weight: 700; color: var(--muted); pointer-events: none;
+}
+.cash-input {
+  padding-left: 50px;
+  font-family: var(--font-mono);
+  font-size: 16.5px;
+  font-weight: 800;
+  background: var(--surface);
+}
+.change-readout {
+  font-size: 14.5px;
+  font-weight: 800;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+.change-readout.ok { color: var(--accent); }
+.change-readout.err { color: var(--danger); }
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0;
+}
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  font-weight: 600;
+  font-size: 14px;
+}
+.switch input { width: 17px; height: 17px; accent-color: var(--ink); }
+
+/* ---------- Sticky Cart Summary ---------- */
+.cart-card { position: sticky; top: 72px; }
+.cart-list {
+  max-height: 320px;
+  overflow-y: auto;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+.cart-empty {
+  text-align: center;
+  padding: 28px 12px;
+  color: var(--muted);
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  font-size: 13.5px;
+}
+.cart-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+}
+.cart-item:last-child { border-bottom: 0; }
+.cart-item-info { flex: 1 1 auto; min-width: 0; }
+.cart-item-name { font-weight: 700; font-size: 14px; line-height: 1.35; }
+.cart-item-meta { font-size: 12px; color: var(--muted); }
+.cart-item-amt { font-family: var(--font-mono); font-weight: 700; white-space: nowrap; }
+.summary-lines {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  margin-bottom: 16px;
+}
+.sum-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 8px;
+  font-size: 14px;
+}
+.sum-row:last-child { margin-bottom: 0; }
+.sum-row.disc { color: var(--accent); font-weight: 700; }
+.sum-row.total {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 16px;
+  font-weight: 800;
+}
+.summary-lines.no-disc .sum-row.total {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.sum-total-amt { font-family: var(--font-mono); font-size: 25px; font-weight: 900; }
+.sum-row.change { font-size: 13.5px; color: var(--accent); font-weight: 700; margin-top: 6px; }
+.kbd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.18);
+}
+[data-theme="dark"] .btn-primary .kbd { background: rgba(0, 0, 0, 0.14); }
+
+/* ---------- KPI & Breakdown ---------- */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.kpi {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.kpi.cash-highlight { background: var(--accent-bg); border-color: var(--accent-border); }
+.kpi.cash-highlight .kpi-label,
+.kpi.cash-highlight .kpi-val { color: var(--accent); }
+.kpi-label { font-size: 12.5px; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
+.kpi-val { font-family: var(--font-mono); font-size: 24px; font-weight: 900; line-height: 1.2; }
+.kpi-sub { font-size: 12.5px; color: var(--ink-2); margin-top: 4px; }
+.cat-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.chip {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ---------- Responsive Orders Table (modern-web-guidance: responsive-table) ---------- */
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(640px, 72vh);
+  container-type: inline-size;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.orders-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+  --label-1: "單號";
+  --label-2: "時間";
+  --label-3: "商品明細";
+  --label-4: "付款 / 人員";
+  --label-5: "金額";
+  --label-6: "操作";
+}
+.orders-table caption {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0);
+}
+.orders-table thead {
+  position: sticky; inset-block-start: 0; z-index: 2; background: var(--soft);
+}
+.orders-table th, .orders-table td {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  font-size: 13.5px;
+}
+.orders-table thead th { font-size: 12px; font-weight: 700; color: var(--muted); white-space: nowrap; }
+.orders-table thead th.col-num,
+.orders-table tbody td.col-num { text-align: right; white-space: nowrap; }
+.orders-table tbody td.col-time,
+.orders-table tbody td.col-act { white-space: nowrap; }
+.orders-table tbody td.col-act { width: 1%; }
+.orders-table tbody th {
+  position: sticky; inset-inline-start: 0; z-index: 1; background: var(--surface);
+  font-family: var(--font-mono); font-weight: 800; white-space: nowrap;
+}
+.orders-table tbody tr.is-void,
+.orders-table tbody tr.is-void th { background: var(--danger-bg); }
+.badge {
+  display: inline-block;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  vertical-align: middle;
+}
+.badge-cp { background: var(--accent-bg); color: var(--accent); border: 1px solid var(--accent-border); margin-left: 5px; }
+.badge-void { background: var(--danger); color: #FFF; margin-left: 5px; }
+.badge-ok { background: var(--accent-bg); color: var(--accent); border: 1px solid var(--accent-border); }
+.amt-void { text-decoration: line-through; color: var(--danger); }
+
+@container (width < 680px) {
+  .table-wrapper { max-block-size: none; border: 0; background: transparent; }
+  .orders-table, .orders-table thead, .orders-table tbody,
+  .orders-table tr, .orders-table th, .orders-table td { display: block; }
+  .orders-table thead { display: none; }
+  .orders-table tbody tr {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; margin-block-end: 10px; overflow: hidden; box-shadow: var(--shadow);
+  }
+  .orders-table tbody th {
+    position: static; background: var(--soft); border-bottom: 1px solid var(--border); padding: 10px 14px;
+  }
+  .orders-table tbody td {
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    padding: 8px 14px; border-bottom: 1px dashed var(--border); text-align: right;
+  }
+  .orders-table tbody td.col-act { width: auto; }
+  .orders-table tbody td:last-child { border-bottom: 0; }
+  .orders-table tbody td::before { font-size: 12px; font-weight: 700; color: var(--muted); flex: none; text-align: left; }
+  .orders-table td:nth-child(2)::before { content: var(--label-2); }
+  .orders-table td:nth-child(3)::before { content: var(--label-3); }
+  .orders-table td:nth-child(4)::before { content: var(--label-4); }
+  .orders-table td:nth-child(5)::before { content: var(--label-5); }
+  .orders-table td:nth-child(6)::before { content: var(--label-6); }
+}
+
+.kv-list { list-style: none; margin: 0; padding: 0; }
+.kv-item {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+  padding: 8px 0; border-bottom: 1px dashed var(--border); font-size: 14px;
+}
+.kv-item:last-child { border-bottom: 0; }
+.kv-head { font-weight: 800; padding-top: 10px; color: var(--ink); border-bottom: 1px solid var(--border); }
+
+/* ---------- Native <dialog> (modern-web-guidance: dialog) ---------- */
+dialog {
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-lg);
+  width: min(440px, calc(100vw - 24px));
+  max-height: min(88dvh, 720px);
+  overflow: auto;
+}
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop {
+  background: rgba(24, 24, 27, 0.55);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.dlg-hd {
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.dlg-hd h1 { margin: 0; font-size: 16px; font-weight: 800; }
+.dlg-bd { padding: 16px 20px; }
+.dlg-ft {
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--border);
+  display: flex; justify-content: flex-end; gap: 8px;
+}
+.preview-img {
+  display: block; margin: 0 auto; max-width: 100%;
+  background: #FFFFFF; border: 1px solid var(--border); border-radius: 8px; padding: 8px;
+}
+
+/* ---------- Toast Notifications ---------- */
+.toast-region {
+  position: fixed; right: 16px; bottom: 20px; z-index: 60;
+  display: flex; flex-direction: column; gap: 8px;
+  max-width: min(380px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.toast-item {
+  pointer-events: auto;
+  background: #18181B;
+  color: #F4F4F5;
+  border: 1px solid #2E2F34;
+  border-radius: 11px;
+  padding: 11px 14px;
+  box-shadow: var(--shadow-lg);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  font-size: 13.5px; font-weight: 600;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  transition-behavior: allow-discrete;
+}
+.toast-item.err { border-color: var(--danger); background: #2A1215; color: #FEE2E2; }
+.toast-close {
+  border: 0; background: transparent; color: inherit; font-size: 15px;
+  line-height: 1; padding: 4px 6px; border-radius: 6px; opacity: 0.72;
+}
+.toast-close:hover { opacity: 1; background: rgba(255, 255, 255, 0.12); }
+
+.settings-actions {
+  margin-top: 16px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.settings-actions .btn-primary { min-width: 168px; height: 44px; }
+
+/* ---------- Mobile Bottom Nav & Sticky Bar ---------- */
+.mobile-nav, .mobile-bar { display: none; }
+
+@media (max-width: 1160px) {
+  .pill-status { display: none; }
+}
+
+@media (max-width: 960px) {
+  .topbar-inner { grid-template-columns: 1fr auto; padding: 10px 14px; }
+  .nav-tabs, .pill-status { display: none; }
+  .pos-grid, .two-col { grid-template-columns: 1fr; gap: 14px; }
+  .cart-card { position: static; }
+  .kpi-grid { grid-template-columns: 1fr; gap: 10px; }
+  .main-wrap { padding: 14px 14px 148px; }
+  .card { padding: 15px 16px; }
+  .seg-btn { font-size: 12.5px; padding: 8px 2px; }
+  .settings-actions .btn-primary { width: 100%; }
+  .mobile-bar {
+    position: fixed; left: 0; right: 0; bottom: 56px; z-index: 35;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    padding: 10px 14px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    box-shadow: 0 -2px 10px rgba(24, 24, 27, 0.06);
+  }
+  .mobile-bar.hidden { display: none !important; }
+  .mobile-nav {
+    position: fixed; left: 0; right: 0; bottom: 0; height: 56px; z-index: 38;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    display: grid; grid-template-columns: repeat(3, 1fr);
+    padding-bottom: env(safe-area-inset-bottom, 0);
+  }
+  .mobile-tab {
+    border: 0; background: transparent; color: var(--muted);
+    font-size: 13.5px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .mobile-tab[aria-selected="true"] {
+    color: var(--ink); font-weight: 800; box-shadow: inset 0 2px 0 var(--ink);
+  }
+  .toast-region { bottom: 128px; right: 12px; left: 12px; max-width: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse { animation: none; }
+  .toast-item, .btn, .nav-tab, .merch-tile, .seg-btn { transition: none; }
+}
+</style>
+</head>
+<body>
+
+<svg style="position:absolute;width:0;height:0;overflow:hidden;" aria-hidden="true">
+  <symbol id="sitcon-wm" viewBox="0 0 99 28">
+    <path fill="currentColor" d="M12.6141 14.6946C12.3236 12.1716 10.725 10.9383 7.79049 10.9383C5.20308 10.9383 3.54407 11.9788 3.54407 13.5697C3.54407 14.9156 4.56128 15.7109 7.03162 16.2332L10.172 16.892C12.4688 17.3862 13.6313 17.8522 14.5597 18.6477C15.0707 19.078 15.4783 19.6167 15.7529 20.2242C16.0273 20.8319 16.1617 21.4928 16.1461 22.1588C16.1461 25.6177 13.1833 27.755 8.47671 27.755C3.43105 27.755 0.403652 25.3405 0 20.9536H2.87804C3.16867 23.8622 5.20308 25.4771 8.52918 25.4771C11.3184 25.4771 13.2963 24.1875 13.2963 22.3516C13.2963 20.9777 12.2509 20.0738 10.2164 19.6078L5.8691 18.6195C2.32504 17.8241 0.726575 16.3417 0.726575 13.875C0.726575 10.6612 3.55214 8.65251 7.99232 8.65251C12.4325 8.65251 14.8222 10.6009 15.4357 14.7147L12.6141 14.6946Z"/>
+    <path fill="currentColor" d="M22.5241 27.3452H19.7792V9.04218H22.5241V27.3452Z"/>
+    <path fill="currentColor" d="M34.0599 27.3452H31.299V11.3201H25.2442V9.04218H40.1067V11.3201H34.0519L34.0599 27.3452Z"/>
+    <path fill="currentColor" d="M55.5993 14.779C55.018 12.3685 53.0683 10.9103 50.3962 10.9103C46.6745 10.9103 44.2324 13.7625 44.2324 18.0691C44.2324 22.4882 46.6543 25.4771 50.2872 25.4771C53.3105 25.4771 55.4055 23.5569 55.8415 20.3751H58.6307C58.5066 21.924 57.9299 23.4028 56.9716 24.6294C55.3571 26.7144 53.137 27.755 50.2307 27.755C47.3244 27.755 45.0559 26.7144 43.4291 24.6294C42.0038 22.7622 41.2556 20.4698 41.306 18.1254C41.306 12.5574 45.0559 8.63241 50.376 8.63241C54.5014 8.63241 57.4399 10.8259 58.2795 14.5299L55.5993 14.779Z"/>
+    <path fill="currentColor" d="M96.227 27.3452L88.2911 15.7953C87.3345 14.3652 86.7533 13.4613 86.2729 12.6377C86.3294 13.4412 86.3576 15.1887 86.3576 16.0966V27.3452H83.7582V9.04218H86.5837L94.1966 20.1822C95.0197 21.4057 95.7796 22.6701 96.4732 23.9706C96.4166 22.9542 96.3844 21.8294 96.3844 20.5398V9.15467H99V27.3452H96.227Z"/>
+    <path fill="currentColor" d="M74.3328 0.866919C74.843 0.500649 75.4232 0.242195 76.0376 0.107469C76.6519 -0.0272554 77.2875 -0.0353997 77.9052 0.0835381C77.9052 0.0835381 77.5822 2.39753 75.9434 3.6429C74.3045 4.88827 71.9754 4.59501 71.9754 4.59501C72.3443 4.02676 72.6825 3.4394 72.9887 2.83541C73.2954 2.25691 73.7273 1.32891 74.3328 0.866919Z"/>
+    <path fill="currentColor" d="M70.4013 2.75507C70.1628 2.58314 69.8916 2.46165 69.6042 2.39808C69.3168 2.33451 69.0193 2.33022 68.7301 2.38547C68.8328 3.02874 69.1567 3.61659 69.6464 4.04865C70.1935 4.40638 70.8484 4.56401 71.4992 4.49457C71.3269 4.2349 71.168 3.96673 71.0229 3.69111C70.8833 3.33948 70.6716 3.02068 70.4013 2.75507Z"/>
+    <path fill="currentColor" d="M70.5866 8.27087C70.8087 8.27087 71.0347 8.27087 71.2568 8.29498C70.9961 7.11959 71.156 5.89053 71.7088 4.81998C70.6391 5.67566 70.1185 6.98934 69.848 8.30301C70.0943 8.28292 70.3404 8.27087 70.5866 8.27087Z"/>
+    <path fill="currentColor" d="M70.5869 8.66858C68.6661 8.66858 66.7883 9.23547 65.1913 10.2976C63.5941 11.3596 62.3494 12.8692 61.6143 14.6354C60.8792 16.4016 60.6869 18.3451 61.0617 20.22C61.4364 22.0949 62.3614 23.8172 63.7195 25.169C65.0778 26.5207 66.8083 27.4413 68.6922 27.8143C70.5761 28.1872 72.5289 27.9958 74.3034 27.2642C76.0781 26.5327 77.5948 25.2938 78.662 23.7043C79.7292 22.1148 80.2988 20.246 80.2988 18.3343C80.2988 15.7708 79.2756 13.3123 77.4543 11.4996C75.6329 9.68693 73.1627 8.66858 70.5869 8.66858ZM74.5548 22.2833L70.5869 19.5636L66.6029 22.2833L69.3355 18.3343L66.6029 14.3853L70.5707 17.101L74.5386 14.3853L71.8099 18.3343L74.5548 22.2833Z"/>
+  </symbol>
+</svg>
+
+<!-- ========== Screen: PIN Gate ========== -->
+<section id="scr-pin" class="auth-wrap hidden" aria-label="網頁存取碼驗證">
+  <div class="auth-card">
+    <div class="auth-logo">
+      <div class="brand-lockup">
+        <svg class="brand-svg" viewBox="0 0 99 28" width="85" height="24" preserveAspectRatio="xMidYMid meet" aria-label="SITCON"><use href="#sitcon-wm"/></svg>
+        <span class="brand-sep"></span>
+        <span class="brand-year">2027</span>
+      </div>
+      <span class="brand-pill">紀念品</span>
+    </div>
+    <h1 class="auth-title">輸入存取碼</h1>
+    <form id="pin-form">
+      <label class="sr-only" for="pin-input">存取碼</label>
+      <input id="pin-input" class="auth-input" type="password" inputmode="numeric" autocomplete="one-time-code" placeholder="PIN 碼" required>
+      <div id="pin-err" class="auth-err" role="alert"></div>
+      <button type="submit" class="btn btn-primary btn-lg">確認</button>
+    </form>
+  </div>
+</section>
+
+<!-- ========== Screen: NB55 Staff Approval Login ========== -->
+<section id="scr-login" class="auth-wrap hidden" aria-label="工作人員登入">
+  <div class="auth-card">
+    <div class="auth-logo">
+      <div class="brand-lockup">
+        <svg class="brand-svg" viewBox="0 0 99 28" width="85" height="24" preserveAspectRatio="xMidYMid meet" aria-label="SITCON"><use href="#sitcon-wm"/></svg>
+        <span class="brand-sep"></span>
+        <span class="brand-year">2027</span>
+      </div>
+      <span class="brand-pill">紀念品</span>
+    </div>
+    <h1 class="auth-title">工作人員登入</h1>
+
+    <div class="verify-box">
+      <div class="verify-label">驗證碼</div>
+      <div id="login-code" class="verify-code">----</div>
+      <div class="verify-state">
+        <span class="pulse" aria-hidden="true"></span>
+        <span id="login-state-text">連線 NB55 中…</span>
+      </div>
+    </div>
+
+    <ol class="auth-steps">
+      <li>在 NB55 開啟「<strong>設定 → 網頁主機</strong>」點選登入請求。</li>
+      <li>核對驗證碼後感應卡片或核准，此頁將自動登入。</li>
+    </ol>
+
+    <div id="login-err" class="auth-err" role="alert"></div>
+    <button id="btn-retry-login" type="button" class="btn btn-primary btn-lg">重新取得驗證碼</button>
+  </div>
+</section>
+
+<!-- ========== Main POS App Shell ========== -->
+<div id="app-shell" class="hidden">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-lockup">
+        <svg class="brand-svg" viewBox="0 0 99 28" width="85" height="24" preserveAspectRatio="xMidYMid meet" aria-label="SITCON"><use href="#sitcon-wm"/></svg>
+        <span class="brand-sep"></span>
+        <span class="brand-year">2027</span>
+        <span class="brand-pill">紀念品</span>
+      </div>
+
+      <nav class="nav-tabs" role="tablist" aria-label="主導覽">
+        <button class="nav-tab" role="tab" data-tab="pos" aria-selected="true">結帳</button>
+        <button class="nav-tab" role="tab" data-tab="orders" aria-selected="false">紀錄</button>
+        <button class="nav-tab" role="tab" data-tab="settings" aria-selected="false">設定</button>
+      </nav>
+
+      <div class="topbar-right">
+        <span id="top-printer" class="pill-status" title="印表機狀態">
+          <span id="top-printer-dot" class="dot"></span>
+          <span id="top-printer-text">檢查中…</span>
+        </span>
+        <button id="btn-theme" type="button" class="pill-btn" aria-label="切換深淺色主題">深色</button>
+        <button id="btn-staff" type="button" class="pill-btn staff" title="登出交班">● --</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-wrap">
+    <!-- ========== Tab 0: POS Checkout ========== -->
+    <section id="tab-pos">
+      <div class="pos-grid">
+        <div>
+          <div class="card">
+            <div class="card-hd">
+              <h2 class="card-title">紀念品</h2>
+              <button id="btn-custom-item" type="button" class="btn btn-sm btn-soft">＋ 其他</button>
+            </div>
+            <div id="cat-bar" class="cat-bar" role="tablist" aria-label="商品分類"></div>
+            <div id="merch-grid" class="merch-grid"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-hd">
+              <h2 class="card-title">折扣碼</h2>
+            </div>
+            <div class="row-nowrap">
+              <label class="sr-only" for="coupon-input">折扣碼</label>
+              <input id="coupon-input" class="input mono grow" type="text" placeholder="輸入折扣碼（例：SITCON42）" autocomplete="off" style="text-transform:uppercase;">
+              <button id="btn-coupon-apply" type="button" class="btn btn-primary">套用</button>
+              <button id="btn-coupon-clear" type="button" class="btn btn-soft hidden">清除</button>
+            </div>
+            <div id="coupon-feedback" class="hidden" role="status"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-hd">
+              <h2 class="card-title">付款方式</h2>
+            </div>
+            <div id="method-pills" class="seg-track" style="grid-template-columns:repeat(4,minmax(0,1fr));" role="radiogroup" aria-label="付款方式"></div>
+
+            <!-- 現金實收：僅單一實收金額輸入欄 -->
+            <div id="cash-box" class="cash-box">
+              <div class="field" style="margin-bottom:0;">
+                <label for="cash-paid">實收金額</label>
+                <div class="cash-row">
+                  <div class="cash-input-wrap">
+                    <span class="cash-prefix">NT$</span>
+                    <input id="cash-paid" class="input cash-input" type="number" inputmode="numeric" min="0" step="1" placeholder="留空＝剛剛好">
+                  </div>
+                  <div id="change-readout" class="change-readout hidden"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="field" style="margin-top:14px;">
+              <label for="order-note">備註</label>
+              <input id="order-note" class="input" type="text" placeholder="選填">
+            </div>
+          </div>
+        </div>
+
+        <aside class="card cart-card" aria-label="結帳明細">
+          <div class="card-hd">
+            <h2 class="card-title">結帳明細</h2>
+            <span id="cart-count" class="card-sub">0 件</span>
+          </div>
+
+          <ul id="cart-list" class="cart-list">
+            <li class="cart-empty">尚未選擇商品</li>
+          </ul>
+
+          <div id="summary-lines" class="summary-lines no-disc">
+            <div id="sum-sub-row" class="sum-row hidden">
+              <span>小計</span>
+              <span id="sum-subtotal" class="mono">NT$ 0</span>
+            </div>
+            <div id="sum-disc-row" class="sum-row disc hidden">
+              <span id="sum-disc-label">折抵</span>
+              <span id="sum-disc-val" class="mono">- NT$ 0</span>
+            </div>
+            <div class="sum-row total">
+              <span>合計</span>
+              <span id="sum-total" class="sum-total-amt">NT$ 0</span>
+            </div>
+            <div id="sum-change-row" class="sum-row change hidden">
+              <span id="sum-change-label">實收</span>
+              <span id="sum-change-val" class="mono"></span>
+            </div>
+          </div>
+
+          <div class="row-nowrap">
+            <button id="btn-clear-cart" type="button" class="btn btn-ghost btn-clear">清空</button>
+            <button id="btn-checkout" type="button" class="btn btn-primary btn-lg grow" disabled>
+              <span>結帳並列印</span>
+              <span class="kbd">⌘↵</span>
+            </button>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ========== Tab 1: Orders History ========== -->
+    <section id="tab-orders" class="hidden">
+      <div class="kpi-grid">
+        <div class="kpi cash-highlight">
+          <div class="kpi-label">今日營業</div>
+          <div id="ord-today-total" class="kpi-val">NT$ 0</div>
+          <div id="ord-today-sub" class="kpi-sub">0 筆 · 現金 NT$ 0</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">全場累計</div>
+          <div id="ord-all-total" class="kpi-val">NT$ 0</div>
+          <div id="ord-all-sub" class="kpi-sub">0 筆 · 現金 NT$ 0</div>
+        </div>
+        <div class="kpi" style="display:flex;flex-direction:column;justify-content:center;gap:8px;">
+          <button id="btn-open-day-report" type="button" class="btn btn-primary">當日報表</button>
+          <button id="btn-open-all-report" type="button" class="btn btn-soft">全場報表</button>
+        </div>
+      </div>
+
+      <div id="ord-cat-chips" class="cat-chips"></div>
+
+      <div class="card">
+        <div class="row" style="margin-bottom:14px;">
+          <label class="sr-only" for="ord-search">搜尋訂單</label>
+          <input id="ord-search" class="input grow" type="search" placeholder="搜尋單號、品名、折扣碼、備註">
+          <button id="btn-ord-refresh" type="button" class="btn btn-soft">重新整理</button>
+          <button id="btn-ord-csv" type="button" class="btn btn-primary">匯出 CSV</button>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="orders-table-caption" class="table-wrapper">
+          <table class="orders-table">
+            <caption id="orders-table-caption">訂單紀錄</caption>
+            <thead>
+              <tr>
+                <th scope="col">單號</th>
+                <th scope="col">時間</th>
+                <th scope="col">商品明細</th>
+                <th scope="col">付款 / 人員</th>
+                <th scope="col" class="col-num">金額</th>
+                <th scope="col">操作</th>
+              </tr>
+            </thead>
+            <tbody id="orders-tbody">
+              <tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px;">載入中…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== Tab 4: Closing Report ========== -->
+    <section id="tab-report" class="hidden">
+      <div class="card" style="margin-bottom:16px;">
+        <div class="row" style="justify-content:space-between;">
+          <div class="row">
+            <button id="btn-rep-back" type="button" class="btn btn-soft">← 返回</button>
+            <button id="btn-rep-mode-day" type="button" class="btn btn-primary">當日</button>
+            <button id="btn-rep-mode-all" type="button" class="btn btn-soft">全場</button>
+          </div>
+          <div id="rep-date-nav" class="row">
+            <button id="btn-rep-prev" type="button" class="btn btn-sm btn-soft" aria-label="前一天">‹</button>
+            <span id="rep-date-label" class="mono" style="font-weight:800;min-width:104px;text-align:center;">--</span>
+            <button id="btn-rep-next" type="button" class="btn btn-sm btn-soft" aria-label="後一天">›</button>
+          </div>
+          <div class="row">
+            <button id="btn-rep-print" type="button" class="btn btn-primary">列印報表</button>
+            <button id="btn-rep-csv" type="button" class="btn btn-soft">匯出 CSV</button>
+          </div>
+        </div>
+        <div id="rep-period" class="hint" style="margin-top:10px;"></div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-label">營業淨額</div>
+          <div id="rep-total" class="kpi-val">NT$ 0</div>
+          <div id="rep-valid-sub" class="kpi-sub">0 筆 · 0 件</div>
+        </div>
+        <div class="kpi cash-highlight">
+          <div class="kpi-label">現金應收</div>
+          <div id="rep-cash" class="kpi-val">NT$ 0</div>
+          <div id="rep-range" class="kpi-sub">--</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">折抵 / 作廢</div>
+          <div id="rep-disc" class="kpi-val">- NT$ 0</div>
+          <div id="rep-void-sub" class="kpi-sub">作廢 0 筆</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px;">
+        <div class="card-hd" style="margin-bottom:10px;">
+          <h2 class="card-title">錢箱盤點</h2>
+          <span id="rep-drawer-result" class="badge badge-ok">應有現金 NT$ 0</span>
+        </div>
+        <div class="two-col" style="gap:12px;">
+          <div class="field" style="margin-bottom:0;">
+            <label for="rep-cash-float">開攤零用金（NT$）</label>
+            <input id="rep-cash-float" class="input mono" type="number" inputmode="numeric" min="0" step="1" placeholder="0">
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <label for="rep-cash-counted">實點現金（NT$）</label>
+            <input id="rep-cash-counted" class="input mono" type="number" inputmode="numeric" min="0" step="1" placeholder="輸入實點現金以計算溢短款">
+          </div>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div>
+          <div class="card">
+            <div class="card-hd"><h2 class="card-title">付款方式</h2></div>
+            <ul id="rep-by-method" class="kv-list"></ul>
+          </div>
+          <div class="card">
+            <div class="card-hd"><h2 class="card-title">優惠券</h2></div>
+            <ul id="rep-by-coupon" class="kv-list"></ul>
+          </div>
+          <div class="card">
+            <div class="card-hd"><h2 class="card-title">每小時銷售</h2></div>
+            <ul id="rep-by-hour" class="kv-list"></ul>
+          </div>
+        </div>
+        <div>
+          <div class="card">
+            <div class="card-hd"><h2 class="card-title">商品銷量與庫存</h2></div>
+            <ul id="rep-by-cat" class="kv-list"></ul>
+          </div>
+          <div class="card">
+            <div class="card-hd"><h2 class="card-title">作廢訂單</h2></div>
+            <ul id="rep-voided" class="kv-list"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== Tab 2: Settings ========== -->
+    <section id="tab-settings" class="hidden">
+      <div class="two-col">
+        <div>
+          <div class="card">
+            <div class="card-hd">
+              <h2 class="card-title">印表機與濃度</h2>
+              <span id="s-printer-badge" class="badge badge-ok">--</span>
+            </div>
+            <div id="s-printer-status" class="hint" style="margin-top:0;margin-bottom:14px;"></div>
+
+            <div class="field">
+              <label>收執聯</label>
+              <div class="seg-track" style="grid-template-columns:repeat(3,minmax(0,1fr));">
+                <button type="button" class="seg-btn pr-mode-btn" data-mode="auto">自動(B1)</button>
+                <button type="button" class="seg-btn pr-mode-btn" data-mode="b1">藍牙</button>
+                <button type="button" class="seg-btn pr-mode-btn" data-mode="nb55">NB55 內建</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>存根聯</label>
+              <div class="seg-track" style="grid-template-columns:repeat(4,minmax(0,1fr));">
+                <button type="button" class="seg-btn pr-stub-btn" data-stub-mode="same">同收執聯</button>
+                <button type="button" class="seg-btn pr-stub-btn" data-stub-mode="nb55">NB55</button>
+                <button type="button" class="seg-btn pr-stub-btn" data-stub-mode="b1">藍牙</button>
+                <button type="button" class="seg-btn pr-stub-btn" data-stub-mode="auto">自動</button>
+              </div>
+              <div id="s-route-hint" class="callout muted"></div>
+            </div>
+
+            <div class="field">
+              <label>墨水濃度</label>
+              <div class="seg-track" style="grid-template-columns:repeat(5,minmax(0,1fr));">
+                <button type="button" class="seg-btn pr-density-btn" data-density="1">1 極淡</button>
+                <button type="button" class="seg-btn pr-density-btn" data-density="2">2 偏淡</button>
+                <button type="button" class="seg-btn pr-density-btn" data-density="3">3 標準</button>
+                <button type="button" class="seg-btn pr-density-btn" data-density="4">4 偏濃</button>
+                <button type="button" class="seg-btn pr-density-btn" data-density="5">5 極濃</button>
+              </div>
+            </div>
+
+            <div class="row" style="margin-top:14px;">
+              <button id="btn-bt-pick" type="button" class="btn btn-sm btn-soft">選擇藍牙</button>
+              <button id="btn-bt-connect" type="button" class="btn btn-sm btn-primary">連線</button>
+              <button id="btn-bt-disconnect" type="button" class="btn btn-sm btn-ghost">中斷</button>
+              <button id="btn-test-print" type="button" class="btn btn-sm btn-soft" style="margin-left:auto;">測試列印</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h2 class="card-title">收據與安全</h2></div>
+
+            <div class="toggle-row">
+              <label class="switch">
+                <input id="s-stub" type="checkbox">
+                <span>雙聯出單（收執聯＋存根聯）</span>
+              </label>
+            </div>
+
+            <div class="toggle-row">
+              <label class="switch">
+                <input id="s-watermark" type="checkbox">
+                <span>測試浮水印</span>
+              </label>
+            </div>
+
+            <div class="field" style="margin-top:12px;">
+              <label for="s-footer">收據頁尾</label>
+              <textarea id="s-footer" class="textarea" rows="3"></textarea>
+            </div>
+
+            <div class="field">
+              <label>傳輸加密（HTTPS）</label>
+              <div id="s-tls-status" class="callout muted" style="margin-top:0;word-break:break-all;">檢查中…</div>
+            </div>
+
+            <div class="field">
+              <label>網頁 PIN</label>
+              <div id="s-pin-status" class="callout muted" style="margin-top:0;">檢查中…</div>
+            </div>
+
+            <div class="field">
+              <label>外部整合 API（/api/v1）</label>
+              <div id="s-ext-api-status" class="callout muted" style="margin-top:0;">檢查中…</div>
+            </div>
+
+            <div class="field">
+              <label>備份與稽核</label>
+              <div class="row" style="gap:8px;">
+                <button id="btn-backup-export" type="button" class="btn btn-sm btn-soft">匯出備份</button>
+                <button id="btn-open-audit" type="button" class="btn btn-sm btn-soft">稽核紀錄</button>
+              </div>
+              <div class="hint">還原備份僅限於 NB55 實體機操作</div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="card">
+            <div class="card-hd">
+              <h2 class="card-title">商品與折扣碼</h2>
+              <button id="btn-open-restock" type="button" class="btn btn-sm btn-soft">＋ 快速補貨</button>
+            </div>
+
+            <div class="field">
+              <label for="s-prefix">單號前綴</label>
+              <input id="s-prefix" class="input mono" type="text" placeholder="S27">
+            </div>
+
+            <div class="field">
+              <label for="s-coupons">折扣碼</label>
+              <textarea id="s-coupons" class="textarea mono" rows="4"></textarea>
+              <div class="hint"><code>折扣碼,折抵值[,說明[,上限]]</code>（支援 <code>42</code> 或 <code>10%</code>）</div>
+            </div>
+
+            <div class="field">
+              <label for="s-catalog">商品目錄與庫存</label>
+              <textarea id="s-catalog" class="textarea mono" rows="10"></textarea>
+              <div class="hint"><code>[分類]</code> 與 <code>品名,單價[,庫存]</code>（支援 <code>0</code> 元）</div>
+            </div>
+
+            <div class="field">
+              <label for="s-staff">授權人員</label>
+              <div id="s-one-admin-warn" class="callout warn hidden" style="margin-top:0;margin-bottom:8px;">⚠ 目前僅綁定 1 張管理員卡，建議於 NB55 再綁 1 張備用卡</div>
+              <textarea id="s-staff" class="textarea mono" rows="3"></textarea>
+              <div class="row" style="justify-content:space-between;margin-top:8px;">
+                <span id="s-staff-meta" class="hint" style="margin-top:0;"></span>
+                <div class="row" style="gap:6px;">
+                  <input id="staff-csv-file" type="file" accept=".csv,.txt" class="hidden">
+                  <button id="btn-staff-import" type="button" class="btn btn-sm btn-soft">匯入 CSV</button>
+                  <button id="btn-staff-export" type="button" class="btn btn-sm btn-soft">匯出 CSV</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-actions">
+        <button id="btn-save-settings" type="button" class="btn btn-primary">儲存設定</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Mobile Sticky Checkout Summary Bar -->
+  <div id="mobile-bar" class="mobile-bar">
+    <div>
+      <div id="m-bar-count" style="font-size:12px;color:var(--muted);">0 件</div>
+      <div id="m-bar-total" class="mono" style="font-size:20px;font-weight:900;color:var(--ink);">NT$ 0</div>
+    </div>
+    <button id="btn-m-checkout" type="button" class="btn btn-primary" style="min-width:136px;height:44px;" disabled>結帳並列印</button>
+  </div>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="mobile-nav" role="tablist" aria-label="行動版主導覽">
+    <button class="mobile-tab" role="tab" data-tab="pos" aria-selected="true">結帳</button>
+    <button class="mobile-tab" role="tab" data-tab="orders" aria-selected="false">紀錄</button>
+    <button class="mobile-tab" role="tab" data-tab="settings" aria-selected="false">設定</button>
+  </nav>
+</div>
+
+<!-- ========== Native Modal Dialogs ========== -->
+
+<dialog id="dlg-custom" closedby="any" aria-labelledby="dlg-custom-title">
+  <div class="dlg-hd">
+    <h1 id="dlg-custom-title">加入其他商品</h1>
+    <button type="button" class="btn btn-sm btn-ghost" data-close-dlg="dlg-custom" aria-label="關閉">✕</button>
+  </div>
+  <form id="custom-form">
+    <div class="dlg-bd">
+      <div class="field">
+        <label for="ci-name">品名</label>
+        <input id="ci-name" class="input" type="text" placeholder="商品名稱" required autofocus>
+      </div>
+      <div class="field">
+        <label for="ci-price">單價（NT$）</label>
+        <input id="ci-price" class="input mono" type="number" inputmode="numeric" min="0" step="1" value="0" required>
+      </div>
+      <div class="field">
+        <label for="ci-qty">數量</label>
+        <input id="ci-qty" class="input mono" type="number" inputmode="numeric" min="1" step="1" value="1" required>
+      </div>
+    </div>
+    <div class="dlg-ft">
+      <button type="button" class="btn btn-ghost" data-close-dlg="dlg-custom">取消</button>
+      <button type="submit" class="btn btn-primary">加入</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-confirm" closedby="closerequest" aria-labelledby="dlg-confirm-title">
+  <div class="dlg-hd">
+    <h1 id="dlg-confirm-title">確認結帳</h1>
+    <button type="button" class="btn btn-sm btn-ghost" data-close-dlg="dlg-confirm" aria-label="關閉">✕</button>
+  </div>
+  <div class="dlg-bd"><div id="confirm-body"></div></div>
+  <div class="dlg-ft">
+    <button type="button" class="btn btn-ghost" data-close-dlg="dlg-confirm">返回</button>
+    <button id="btn-confirm-submit" type="button" class="btn btn-primary" autofocus>
+      <span>確認並列印</span>
+      <span class="kbd">↵</span>
+    </button>
+  </div>
+</dialog>
+
+<dialog id="dlg-stub" closedby="closerequest" aria-labelledby="dlg-stub-title">
+  <div class="dlg-hd"><h1 id="dlg-stub-title">收執聯已印出</h1></div>
+  <div class="dlg-bd">
+    <p id="stub-desc" style="margin:0;">請撕下收執聯後，點下方按鈕印出存根聯。</p>
+  </div>
+  <div class="dlg-ft">
+    <button id="btn-stub-skip" type="button" class="btn btn-ghost">略過</button>
+    <button id="btn-stub-print" type="button" class="btn btn-primary" autofocus>
+      <span id="stub-print-label">列印存根聯（10）</span>
+      <span class="kbd">↵</span>
+    </button>
+  </div>
+</dialog>
+
+<dialog id="dlg-preview" closedby="any" aria-labelledby="dlg-preview-title">
+  <div class="dlg-hd">
+    <h1 id="dlg-preview-title">收據預覽</h1>
+    <button type="button" class="btn btn-sm btn-ghost" data-close-dlg="dlg-preview" aria-label="關閉">✕</button>
+  </div>
+  <div class="dlg-bd" style="text-align:center;">
+    <img id="preview-img" class="preview-img" alt="收據預覽">
+  </div>
+  <div class="dlg-ft">
+    <button type="button" class="btn btn-ghost" data-close-dlg="dlg-preview">關閉</button>
+    <button id="btn-preview-reprint" type="button" class="btn btn-primary">補印</button>
+  </div>
+</dialog>
+
+<dialog id="dlg-void" closedby="closerequest" aria-labelledby="dlg-void-title">
+  <div class="dlg-hd">
+    <h1 id="dlg-void-title">作廢訂單</h1>
+    <button type="button" class="btn btn-sm btn-ghost" data-close-dlg="dlg-void" aria-label="關閉">✕</button>
+  </div>
+  <form id="void-form">
+    <div class="dlg-bd">
+      <p id="void-summary" style="margin:0 0 8px;font-weight:700;"></p>
+      <p class="hint" style="margin:0 0 14px;">作廢後將歸還庫存與折扣碼次數。</p>
+      <div class="field">
+        <label for="void-reason">作廢原因</label>
+        <input id="void-reason" class="input" type="text" placeholder="選填">
+      </div>
+      <label class="switch">
+        <input id="void-print" type="checkbox">
+        <span>同步印出作廢單</span>
+      </label>
+    </div>
+    <div class="dlg-ft">
+      <button type="button" class="btn btn-ghost" data-close-dlg="dlg-void" autofocus>保留</button>
+      <button type="submit" class="btn btn-danger">確認作廢</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-bt" closedby="any" aria-labelledby="dlg-bt-title">
+  <div class="dlg-hd">
+    <h1 id="dlg-bt-title">已配對藍牙裝置</h1>
+    <button type="button" class="btn btn-sm btn-ghost" data-close-dlg="dlg-bt" aria-label="關閉">✕</button>
+  </div>
+  <div class="dlg-bd"><div id="bt-list"></div></div>
+  <div class="dlg-ft">
+    <button type="button" class="btn btn-ghost" data-close-dlg="dlg-bt">關閉</button>
+  </div>
+</dialog>
+
+<dialog id="dlg-print-retry" closedby="closerequest" aria-labelledby="dlg-retry-title">
+  <div class="dlg-hd">
+    <h1 id="dlg-retry-title">列印失敗</h1>
+    <button type="button" class="btn btn-sm btn-ghost" data-close-dlg="dlg-print-retry" aria-label="關閉">✕</button>
+  </div>
+  <div class="dlg-bd">
+    <p id="retry-desc" style="margin:0;"></p>
+  </div>
+  <div class="dlg-ft">
+    <button type="button" class="btn btn-ghost" data-close-dlg="dlg-print-retry">稍後於紀錄補印</button>
+    <button id="btn-retry-print" type="button" class="btn btn-primary" autofocus>
+      <span>立即重試列印</span>
+      <span class="kbd">↵</span>
+    </button>
+  </div>
+</dialog>
+
+<dialog id="dlg-restock" closedby="any" aria-labelledby="dlg-restock-title" style="width:min(520px,calc(100vw - 24px));">
+  <div class="dlg-hd">
+    <h1 id="dlg-restock-title">快速補貨</h1>
+    <button type="button" class="btn btn-sm btn-ghost" data-close-dlg="dlg-restock" aria-label="關閉">✕</button>
+  </div>
+  <div class="dlg-bd"><div id="restock-list"></div></div>
+  <div class="dlg-ft">
+    <button type="button" class="btn btn-ghost" data-close-dlg="dlg-restock">關閉</button>
+  </div>
+</dialog>
+
+<dialog id="dlg-audit" closedby="any" aria-labelledby="dlg-audit-title" style="width:min(620px,calc(100vw - 24px));">
+  <div class="dlg-hd">
+    <h1 id="dlg-audit-title">操作稽核紀錄</h1>
+    <div class="row-nowrap" style="gap:6px;">
+      <button id="btn-audit-refresh" type="button" class="btn btn-sm btn-soft">重新整理</button>
+      <button type="button" class="btn btn-sm btn-ghost" data-close-dlg="dlg-audit" aria-label="關閉">✕</button>
+    </div>
+  </div>
+  <div class="dlg-bd"><ul id="audit-list" class="kv-list"></ul></div>
+  <div class="dlg-ft">
+    <button type="button" class="btn btn-ghost" data-close-dlg="dlg-audit">關閉</button>
+  </div>
+</dialog>
+
+<p class="sr-only">系統通知</p>
+<div id="sr-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+<div id="toast-region" class="toast-region" role="region" aria-label="系統通知"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const fmt = (n) => Number(n || 0).toLocaleString('zh-TW');
+  const itemKey = (cat, name) => `${cat || ''}||${name || ''}`;
+  const todayStr = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  const state = {
+    staff: null,
+    info: null,
+    tab: 'pos',
+    activeCatIdx: 0,
+    cart: new Map(),
+    coupon: null,
+    couponError: '',
+    method: '現金',
+    orders: [],
+    repMode: 'day',
+    repDate: todayStr(),
+    repCashTotal: 0,
+    previewOrderId: 0,
+    previewBlobUrl: '',
+    voidOrderId: 0,
+    pendingOrderKey: '',
+    retryPrintJob: null,
+    syncRev: 0,
+    syncRunning: false,
+    syncAbort: null,
+    syncTimer: null,
+    settingsDirty: false,
+    loginReqId: '',
+    loginTimer: null,
+    stubTimer: null,
+    stubAction: null,
+    submitting: false,
+    pendingToasts: []
+  };
+
+  function makeOrderKey() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') return `web-${window.crypto.randomUUID()}`;
+    return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  /* ---------- Theme ---------- */
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('sitcon_theme', theme);
+    $('btn-theme').textContent = theme === 'dark' ? '淺色' : '深色';
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#1A1B1E' : '#FFFFFF');
+  }
+  applyTheme(localStorage.getItem('sitcon_theme') || 'light');
+  $('btn-theme').addEventListener('click', () => {
+    applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+  });
+
+  /* ---------- Dialog light-dismiss fallback ---------- */
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const outside = (e, dialog) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+      let pressedOutside = false;
+      dialog.addEventListener('pointerdown', (e) => { pressedOutside = outside(e, dialog); });
+      dialog.addEventListener('pointerup', (e) => { if (pressedOutside && outside(e, dialog)) dialog.close(); });
+    }
+  }
+  document.querySelectorAll('[data-close-dlg]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const dlg = $(btn.dataset.closeDlg);
+      if (dlg && dlg.open) dlg.close();
+    });
+  });
+  document.querySelectorAll('dialog').forEach((dlg) => {
+    dlg.addEventListener('close', () => { dlg.returnValue = ''; flushPendingToasts(); });
+  });
+
+  function hasOpenModal() { return !!document.querySelector('dialog[open]'); }
+
+  /* ---------- Accessible Toast Notifications ---------- */
+  function toast(msg, isErr = false) {
+    if (!msg) return;
+    if (hasOpenModal()) { state.pendingToasts.push({ msg, isErr }); return; }
+    showToastNow(msg, isErr);
+  }
+  function flushPendingToasts() {
+    if (hasOpenModal() || state.pendingToasts.length === 0) return;
+    state.pendingToasts.splice(0, 3).forEach((t) => showToastNow(t.msg, t.isErr));
+  }
+  function showToastNow(msg, isErr) {
+    if (typeof document.ariaNotify === 'function') {
+      try { document.ariaNotify(msg); } catch (_) {}
+    } else {
+      const live = $('sr-live');
+      live.textContent = '';
+      setTimeout(() => { live.textContent = msg; }, 20);
+    }
+    const region = $('toast-region');
+    const el = document.createElement('div');
+    el.className = 'toast-item' + (isErr ? ' err' : '');
+    el.innerHTML = `<span>${esc(msg)}</span><button type="button" class="toast-close" aria-label="關閉">✕</button>`;
+    const remove = () => { if (el.parentNode) el.parentNode.removeChild(el); };
+    el.querySelector('.toast-close').addEventListener('click', remove);
+    region.appendChild(el);
+    let timer = setTimeout(() => { if (!el.contains(document.activeElement)) remove(); }, isErr ? 5000 : 3200);
+    el.addEventListener('focusin', () => clearTimeout(timer));
+    el.addEventListener('focusout', () => { timer = setTimeout(remove, 2000); });
+  }
+
+  /* ---------- API Helper (HttpOnly SameSite=Strict Cookie + Anti-CSRF Header) ---------- */
+  function authHeaders(extra = {}) {
+    return Object.assign({ 'X-Requested-With': 'fetch' }, extra);
+  }
+
+  async function api(path, opts = {}) {
+    const headers = authHeaders(opts.headers || {});
+    let body = opts.body;
+    if (opts.json !== undefined) {
+      headers['Content-Type'] = 'application/json; charset=utf-8';
+      body = JSON.stringify(opts.json);
+    }
+    const res = await fetch(path, {
+      method: opts.method || (opts.json !== undefined ? 'POST' : 'GET'),
+      credentials: 'same-origin',
+      headers,
+      body,
+      signal: opts.signal
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+    if (res.status === 401) {
+      if (data.needPin) {
+        showPinGate();
+      } else if (data.needWebLogin) {
+        clearSession(true);
+      }
+    }
+    return { status: res.status, data };
+  }
+
+  async function fetchAuthorizedBlob(path) {
+    const res = await fetch(path, { method: 'GET', credentials: 'same-origin', headers: authHeaders() });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+      if (res.status === 401) {
+        if (err.needPin) showPinGate();
+        else if (err.needWebLogin) clearSession(true);
+      }
+      throw new Error(err.error || `HTTP ${res.status}`);
+    }
+    const cd = res.headers.get('Content-Disposition') || '';
+    let filename = '';
+    const mStar = cd.match(/filename\*=UTF-8''([^;]+)/i);
+    if (mStar) {
+      try { filename = decodeURIComponent(mStar[1]); } catch (_) {}
+    } else {
+      const mPlain = cd.match(/filename="([^"]+)"/i);
+      if (mPlain) filename = mPlain[1];
+    }
+    return { blob: await res.blob(), filename };
+  }
+
+  async function downloadAuthorizedCsv(path, fallbackName) {
+    try {
+      const { blob, filename } = await fetchAuthorizedBlob(path);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename || fallbackName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      toast(e.message || '匯出失敗', true);
+    }
+  }
+
+  /* ---------- Auth Flow ---------- */
+  function showOnly(id) {
+    ['scr-pin', 'scr-login', 'app-shell'].forEach((k) => $(k).classList.toggle('hidden', k !== id));
+  }
+  function showPinGate() {
+    stopLoginPolling();
+    stopLiveSync();
+    showOnly('scr-pin');
+    $('pin-err').textContent = '';
+    $('pin-input').value = '';
+    setTimeout(() => $('pin-input').focus(), 50);
+  }
+  function clearSession(startLogin = true) {
+    stopLiveSync();
+    state.staff = null;
+    if (startLogin) startNb55Login();
+  }
+  function stopLoginPolling() {
+    if (state.loginTimer) { clearInterval(state.loginTimer); state.loginTimer = null; }
+  }
+
+  async function startNb55Login() {
+    stopLoginPolling();
+    showOnly('scr-login');
+    $('login-code').textContent = '----';
+    $('login-err').textContent = '';
+    $('login-state-text').textContent = '取得驗證碼中…';
+
+    const { data } = await api('/api/web-login/request', { method: 'POST', json: {} });
+    if (!data.ok) {
+      if (data.needPin) return;
+      $('login-err').textContent = data.error || '無法取得驗證碼';
+      $('login-state-text').textContent = '連線失敗';
+      return;
+    }
+    state.loginReqId = data.reqId;
+    $('login-code').textContent = data.code || '----';
+    $('login-state-text').textContent = '等待 NB55 核准中…';
+    state.loginTimer = setInterval(pollNb55Login, 1200);
+  }
+
+  async function pollNb55Login() {
+    if (!state.loginReqId) return;
+    try {
+      const { data } = await api('/api/web-login/status', {
+        method: 'POST',
+        json: { reqId: state.loginReqId }
+      });
+      if (!data.ok) return;
+      if (data.status === 'approved') {
+        stopLoginPolling();
+        state.staff = data.staff || null;
+        await bootApp();
+      } else if (data.status === 'cancelled') {
+        stopLoginPolling();
+        $('login-err').textContent = '已取消，請重新取得驗證碼';
+        $('login-state-text').textContent = '已取消';
+      } else if (data.status === 'expired') {
+        stopLoginPolling();
+        $('login-err').textContent = '驗證碼逾時，請重新取得';
+        $('login-state-text').textContent = '已逾時';
+      }
+    } catch (_) {
+      $('login-state-text').textContent = '連線中斷，重試中…';
+    }
+  }
+
+  $('btn-retry-login').addEventListener('click', startNb55Login);
+  $('pin-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pin = $('pin-input').value.trim();
+    const { data } = await api('/api/auth', { method: 'POST', json: { pin } });
+    if (!data.ok) { $('pin-err').textContent = data.error || '存取碼錯誤'; return; }
+    $('pin-input').value = '';
+    await bootApp();
+  });
+  $('btn-staff').addEventListener('click', async () => {
+    if (!confirm('確定要登出交班？')) return;
+    await api('/api/web-login/logout', { method: 'POST', json: {} }).catch(() => {});
+    clearSession(true);
+  });
+
+  /* ---------- App Boot & Sync ---------- */
+  async function bootApp() {
+    try {
+      const { data } = await api('/api/info');
+      if (data.needPin) { showPinGate(); return; }
+      if (data.needWebLogin) { startNb55Login(); return; }
+      if (!data.ok) { toast(data.error || '載入失敗', true); return; }
+      stopLoginPolling();
+      applyInfo(data, false);
+      showOnly('app-shell');
+      switchTab(state.tab || 'pos');
+      startLiveSync();
+    } catch (_) {
+      toast('無法連線至 NB55 主機', true);
+    }
+  }
+
+  function applyInfo(info, fromLiveSync = false) {
+    state.info = info;
+    if (typeof info.rev === 'number' && info.rev > 0) state.syncRev = info.rev;
+    if (info.webStaff) state.staff = info.webStaff;
+    $('btn-staff').textContent = `● ${(state.staff && state.staff.name) || '--'}`;
+
+    const stockMap = buildStockMap();
+    const priceMap = new Map();
+    for (const cat of (info.catalog || [])) {
+      for (const it of (cat.items || [])) priceMap.set(itemKey(it.cat, it.name), it.price);
+    }
+    const clampedNames = [];
+    for (const [k, line] of state.cart.entries()) {
+      if (line.custom) continue;
+      if (priceMap.has(k)) line.price = priceMap.get(k);
+      const rem = stockMap.get(k);
+      if (rem !== undefined && rem >= 0) {
+        if (rem === 0) { state.cart.delete(k); clampedNames.push(`${line.name}（已售完）`); }
+        else if (line.qty > rem) { line.qty = rem; clampedNames.push(`${line.name}→${rem}`); }
+      }
+    }
+
+    if (state.coupon && Array.isArray(info.coupons)) {
+      const cp = info.coupons.find((c) => c.code === state.coupon.code);
+      if (!cp || (cp.maxUses > 0 && cp.used >= cp.maxUses)) {
+        state.coupon = null;
+        state.couponError = cp ? `折扣碼 ${cp.code} 已達使用上限` : '折扣碼已停用或刪除';
+      } else {
+        const sub = calcSubtotal();
+        const disc = cp.isPercent ? Math.round(sub * (cp.value / 100)) : cp.value;
+        state.coupon.discount = Math.max(0, Math.min(Math.max(0, sub), disc));
+        state.coupon.label = cp.label || (cp.isPercent ? `折 ${cp.value}%` : `折 $${cp.value}`);
+        state.coupon.used = cp.used;
+        state.coupon.maxUses = cp.maxUses;
+      }
+    }
+
+    if (state.activeCatIdx >= (info.catalog || []).length) state.activeCatIdx = 0;
+    if ((info.methods || []).length > 0 && !info.methods.includes(state.method)) {
+      state.method = info.methods[0];
+    }
+
+    renderCategories();
+    renderMerchGrid();
+    renderMethods();
+    renderCouponFeedback();
+    renderCart();
+    populateSettingsForm(fromLiveSync);
+    if (fromLiveSync && clampedNames.length) {
+      toast(`庫存即時同步：${clampedNames.join('、')}`, true);
+    }
+  }
+
+  function buildStockMap() {
+    const m = new Map();
+    if (!state.info || !state.info.catalog) return m;
+    for (const cat of state.info.catalog) {
+      for (const it of cat.items) m.set(itemKey(it.cat, it.name), it.remaining);
+    }
+    return m;
+  }
+
+  function shortModeName(m) {
+    if (m === 'b1') return '藍牙';
+    if (m === 'nb55') return 'NB55';
+    if (m === 'auto') return 'B1優先';
+    return '同收執';
+  }
+
+  function updatePrinterUI(p) {
+    if (!p) return;
+    if (state.info) state.info.printer = p;
+    const stubOn = $('s-stub') ? $('s-stub').checked : !!(state.info && state.info.stub);
+    $('top-printer-dot').className = 'dot ' + (p.connected ? 'ok' : 'err');
+
+    let pillText = shortModeName(p.mode);
+    if (stubOn && p.stubMode && p.stubMode !== 'same') {
+      pillText = `收執：${shortModeName(p.mode)} · 存根：${shortModeName(p.stubMode)}`;
+    } else if (stubOn) {
+      pillText = `雙聯：${shortModeName(p.mode)}`;
+    } else {
+      pillText = shortModeName(p.mode);
+    }
+    $('top-printer-text').textContent = pillText;
+    $('top-printer').title = `${p.routingSummary || ''}｜${p.status || ''}｜濃度 ${p.densityLabel || p.density}`;
+
+    const badge = $('s-printer-badge');
+    if (badge) {
+      badge.textContent = p.connected ? '就緒' : '未連線';
+      badge.className = 'badge ' + (p.connected ? 'badge-ok' : 'badge-void');
+    }
+    if ($('s-printer-status')) {
+      const stText = p.status || '';
+      const btInfo = p.savedName && !stText.includes(p.savedName) ? ` · ${p.savedName}` : '';
+      $('s-printer-status').textContent = stText + btInfo;
+    }
+    document.querySelectorAll('.pr-mode-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.mode === p.mode);
+    });
+    document.querySelectorAll('.pr-stub-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.stubMode === (p.stubMode || 'same'));
+    });
+    document.querySelectorAll('.pr-density-btn').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.density) === Number(p.density || 3));
+    });
+
+    const rh = $('s-route-hint');
+    if (rh) {
+      if (p.splitConfigured) {
+        if (stubOn) {
+          rh.className = 'callout ok';
+          rh.textContent = `✓ 雙機分流：${p.routingSummary}`;
+        } else {
+          rh.className = 'callout warn';
+          rh.textContent = '請開啟下方「雙聯出單」才會印出存根聯';
+        }
+      } else {
+        rh.className = 'callout muted';
+        rh.textContent = p.routingSummary || '同機出紙';
+      }
+    }
+  }
+
+  /* ---------- Navigation ---------- */
+  function switchTab(tab) {
+    state.tab = tab;
+    const map = { pos: 'tab-pos', orders: 'tab-orders', settings: 'tab-settings', report: 'tab-report' };
+    Object.entries(map).forEach(([k, id]) => $(id).classList.toggle('hidden', k !== tab));
+
+    const navKey = tab === 'report' ? 'orders' : tab;
+    document.querySelectorAll('[data-tab]').forEach((b) => {
+      b.setAttribute('aria-selected', b.dataset.tab === navKey ? 'true' : 'false');
+    });
+    $('mobile-bar').classList.toggle('hidden', tab !== 'pos');
+
+    if (tab === 'orders') loadOrders();
+    if (tab === 'report') loadReport();
+    if (tab === 'settings') { state.settingsDirty = false; refreshInfoOnly(); }
+  }
+  document.querySelectorAll('[data-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  async function refreshInfoOnly() {
+    const { data } = await api('/api/info');
+    if (!data) return;
+    if (data.needPin) { showPinGate(); return; }
+    if (data.needWebLogin) { clearSession(true); return; }
+    if (data.ok) applyInfo(data);
+  }
+
+  /* ---------- POS: Categories & Merch ---------- */
+  function catSelectedQty(catName) {
+    let q = 0;
+    for (const line of state.cart.values()) if (line.cat === catName) q += line.qty;
+    return q;
+  }
+
+  function renderCategories() {
+    const bar = $('cat-bar');
+    const cats = (state.info && state.info.catalog) || [];
+    if (!cats.length) {
+      bar.innerHTML = '<span class="card-sub">尚無商品，請至「設定」新增</span>';
+      return;
+    }
+    bar.innerHTML = cats.map((c, idx) => {
+      const cnt = catSelectedQty(c.name);
+      const active = idx === state.activeCatIdx;
+      return `<button type="button" class="cat-pill${active ? ' active' : ''}" role="tab" aria-selected="${active}" data-cat-idx="${idx}">
+        <span>${esc(c.name)}</span>
+        ${cnt > 0 ? `<span class="cat-cnt">${cnt}</span>` : ''}
+      </button>`;
+    }).join('');
+    bar.querySelectorAll('[data-cat-idx]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.activeCatIdx = Number(b.dataset.catIdx);
+        renderCategories();
+        renderMerchGrid();
+      });
+    });
+  }
+
+  function renderMerchGrid() {
+    const grid = $('merch-grid');
+    const cats = (state.info && state.info.catalog) || [];
+    const cat = cats[state.activeCatIdx];
+    if (!cat || !cat.items.length) {
+      grid.innerHTML = '<div class="cart-empty" style="grid-column:1/-1;">此分類無商品</div>';
+      return;
+    }
+    grid.innerHTML = cat.items.map((it, idx) => {
+      const k = itemKey(it.cat, it.name);
+      const cur = state.cart.get(k);
+      const qty = cur ? cur.qty : 0;
+      const hasStock = it.stockLimit >= 0;
+      const rem = it.remaining;
+      const soldOut = hasStock && rem <= 0;
+      const lowStock = hasStock && rem > 0 && rem <= 5;
+      const atMax = hasStock && qty >= rem;
+
+      let badgeHtml = '';
+      if (soldOut) badgeHtml = '<span class="stock-badge out">售完</span>';
+      else if (lowStock) badgeHtml = `<span class="stock-badge low">剩 ${rem}</span>`;
+      else if (hasStock) badgeHtml = `<span class="stock-badge">剩 ${rem}</span>`;
+
+      const priceHtml = it.price === 0
+        ? '<span class="merch-price free">$0 兌換</span>'
+        : `<span class="merch-price">$${fmt(it.price)}</span>`;
+
+      return `<div class="merch-tile${qty > 0 ? ' selected' : ''}${soldOut ? ' soldout' : ''}">
+        <div class="merch-top">
+          <div class="merch-name">${esc(it.name)}</div>
+          ${badgeHtml}
+        </div>
+        <div class="merch-bottom">
+          ${priceHtml}
+          <div class="stepper">
+            <button type="button" class="step-btn" data-act="dec" data-idx="${idx}" aria-label="減少 ${esc(it.name)}" ${qty <= 0 ? 'disabled' : ''}>−</button>
+            <span class="step-qty">${qty}</span>
+            <button type="button" class="step-btn plus" data-act="inc" data-idx="${idx}" aria-label="增加 ${esc(it.name)}" ${soldOut || atMax ? 'disabled' : ''}>＋</button>
+          </div>
+        </div>
+      </div>`;
+    }).join('');
+
+    grid.querySelectorAll('.step-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const it = cat.items[Number(btn.dataset.idx)];
+        adjustItem(it, btn.dataset.act === 'inc' ? 1 : -1);
+      });
+    });
+  }
+
+  function adjustItem(it, delta) {
+    const k = itemKey(it.cat, it.name);
+    const cur = state.cart.get(k);
+    const nextQty = (cur ? cur.qty : 0) + delta;
+    if (nextQty <= 0) {
+      state.cart.delete(k);
+    } else {
+      if (it.stockLimit >= 0 && nextQty > it.remaining) {
+        toast(`${it.name} 庫存僅剩 ${it.remaining}`, true);
+        return;
+      }
+      state.cart.set(k, { cat: it.cat, name: it.name, price: it.price, qty: nextQty, custom: false });
+    }
+    onCartChanged();
+  }
+
+  /* ---------- Custom Item Modal ---------- */
+  $('btn-custom-item').addEventListener('click', () => {
+    $('ci-name').value = '';
+    $('ci-price').value = '0';
+    $('ci-qty').value = '1';
+    $('dlg-custom').showModal();
+    $('ci-name').focus();
+  });
+
+  $('custom-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = $('ci-name').value.trim();
+    const price = parseInt($('ci-price').value, 10);
+    const qty = parseInt($('ci-qty').value, 10);
+    if (!name) return;
+    if (isNaN(price) || price < 0) { toast('單價不可為負數', true); return; }
+    if (isNaN(qty) || qty <= 0) { toast('數量至少為 1', true); return; }
+    const cat = '其他';
+    const k = itemKey(cat, `${name}@${price}`);
+    const cur = state.cart.get(k);
+    state.cart.set(k, { cat, name, price, qty: (cur ? cur.qty : 0) + qty, custom: true });
+    $('dlg-custom').close();
+    onCartChanged();
+  });
+
+  /* ---------- Cart & Coupon ---------- */
+  function calcSubtotal() { let s = 0; for (const l of state.cart.values()) s += l.price * l.qty; return s; }
+  function calcDiscount(subtotal) { return state.coupon ? Math.max(0, Math.min(subtotal, state.coupon.discount || 0)) : 0; }
+  function calcTotal() { const sub = calcSubtotal(); return Math.max(0, sub - calcDiscount(sub)); }
+
+  async function onCartChanged() {
+    renderCategories();
+    renderMerchGrid();
+    renderCart();
+    if (state.coupon) {
+      if (state.cart.size === 0) {
+        state.coupon.discount = 0;
+        renderCouponFeedback();
+        renderCart();
+      } else {
+        await evaluateCoupon(state.coupon.code, true);
+      }
+    }
+  }
+
+  async function evaluateCoupon(rawCode, silent = false) {
+    const code = (rawCode || '').trim().toUpperCase();
+    if (!code) { clearCoupon(); return; }
+    const sub = calcSubtotal();
+    const { data } = await api('/api/coupon/check', { method: 'POST', json: { code, subtotal: sub } });
+    if (!data.ok) {
+      state.coupon = null;
+      state.couponError = data.error || '無效折扣碼';
+      if (!silent) toast(state.couponError, true);
+    } else {
+      state.coupon = { code: data.code, label: data.label, discount: data.discount, used: data.used, maxUses: data.maxUses };
+      state.couponError = '';
+      $('coupon-input').value = data.code;
+      if (!silent) toast(`已套用 ${data.code}（-$${fmt(data.discount)}）`);
+    }
+    renderCouponFeedback();
+    renderCart();
+  }
+
+  function clearCoupon() {
+    state.coupon = null;
+    state.couponError = '';
+    $('coupon-input').value = '';
+    renderCouponFeedback();
+    renderCart();
+  }
+
+  function renderCouponFeedback() {
+    const box = $('coupon-feedback');
+    const clearBtn = $('btn-coupon-clear');
+    if (state.coupon) {
+      const usageTxt = state.coupon.maxUses > 0 ? ` (${state.coupon.used}/${state.coupon.maxUses})` : '';
+      box.className = 'callout ok';
+      box.innerHTML = `<div class="row" style="justify-content:space-between;"><span>✓ <strong>${esc(state.coupon.code)}</strong> ${esc(state.coupon.label)}${esc(usageTxt)}</span><span class="mono">- NT$ ${fmt(state.coupon.discount)}</span></div>`;
+      clearBtn.classList.remove('hidden');
+    } else if (state.couponError) {
+      box.className = 'callout err';
+      box.textContent = state.couponError;
+      clearBtn.classList.remove('hidden');
+    } else {
+      box.className = 'hidden';
+      box.textContent = '';
+      clearBtn.classList.add('hidden');
+    }
+  }
+
+  $('btn-coupon-apply').addEventListener('click', () => evaluateCoupon($('coupon-input').value));
+  $('btn-coupon-clear').addEventListener('click', clearCoupon);
+  $('coupon-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); evaluateCoupon($('coupon-input').value); }
+  });
+
+  /* ---------- Payment Method & Cash Paid ---------- */
+  function renderMethods() {
+    const methods = (state.info && state.info.methods) || ['現金', 'LINE Pay', '轉帳', '其他'];
+    const box = $('method-pills');
+    box.innerHTML = methods.map((m) => {
+      const active = m === state.method;
+      return `<button type="button" class="seg-btn${active ? ' active' : ''}" role="radio" aria-checked="${active}" data-method="${esc(m)}">${esc(m)}</button>`;
+    }).join('');
+    box.querySelectorAll('.seg-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.method = b.dataset.method;
+        renderMethods();
+        renderCart();
+      });
+    });
+    $('cash-box').classList.toggle('hidden', state.method !== '現金');
+  }
+
+  function getCashCalc(total) {
+    if (state.method !== '現金') return { valid: true, paid: 0, change: 0, exact: true };
+    const raw = $('cash-paid').value.trim();
+    if (!raw) return { valid: true, paid: total, change: 0, exact: true };
+    const paid = parseInt(raw, 10);
+    if (isNaN(paid) || paid < 0) return { valid: false, paid: 0, change: 0, exact: false, diff: total };
+    if (paid < total) return { valid: false, paid, change: 0, exact: false, diff: total - paid };
+    return { valid: true, paid, change: paid - total, exact: false };
+  }
+
+  $('cash-paid').addEventListener('input', () => renderCart());
+
+  function renderCart() {
+    const listEl = $('cart-list');
+    let totalQty = 0;
+    const rows = [];
+    for (const [k, l] of state.cart.entries()) {
+      totalQty += l.qty;
+      rows.push(`<li class="cart-item">
+        <div class="cart-item-info">
+          <div class="cart-item-name">${esc(l.name)}</div>
+          <div class="cart-item-meta">$${fmt(l.price)} × ${l.qty}</div>
+        </div>
+        <div class="row-nowrap" style="gap:8px;">
+          <span class="cart-item-amt">$${fmt(l.price * l.qty)}</span>
+          <button type="button" class="btn btn-icon btn-ghost" data-rm-key="${esc(k)}" aria-label="移除 ${esc(l.name)}">✕</button>
+        </div>
+      </li>`);
+    }
+    listEl.innerHTML = rows.length ? rows.join('') : '<li class="cart-empty">尚未選擇商品</li>';
+    listEl.querySelectorAll('[data-rm-key]').forEach((b) => {
+      b.addEventListener('click', () => { state.cart.delete(b.dataset.rmKey); onCartChanged(); });
+    });
+
+    const sub = calcSubtotal();
+    const disc = calcDiscount(sub);
+    const total = calcTotal();
+    const cash = getCashCalc(total);
+    const hasDisc = !!(state.coupon && disc > 0);
+
+    $('cart-count').textContent = `${totalQty} 件`;
+    $('sum-subtotal').textContent = `NT$ ${fmt(sub)}`;
+    $('summary-lines').classList.toggle('no-disc', !hasDisc);
+    $('sum-sub-row').classList.toggle('hidden', !hasDisc);
+
+    if (hasDisc) {
+      $('sum-disc-row').classList.remove('hidden');
+      $('sum-disc-label').textContent = `折扣 ${state.coupon.code}`;
+      $('sum-disc-val').textContent = `- NT$ ${fmt(disc)}`;
+    } else {
+      $('sum-disc-row').classList.add('hidden');
+    }
+
+    $('sum-total').textContent = `NT$ ${fmt(total)}`;
+
+    const readout = $('change-readout');
+    const sumChRow = $('sum-change-row');
+    if (state.method === '現金' && !cash.exact) {
+      readout.classList.remove('hidden');
+      if (!cash.valid) {
+        readout.className = 'change-readout err';
+        readout.textContent = `差 NT$ ${fmt(cash.diff)}`;
+        sumChRow.classList.add('hidden');
+      } else {
+        readout.className = 'change-readout ok';
+        readout.textContent = `找零 NT$ ${fmt(cash.change)}`;
+        sumChRow.classList.remove('hidden');
+        $('sum-change-label').textContent = `實收 $${fmt(cash.paid)}`;
+        $('sum-change-val').textContent = `找零 NT$ ${fmt(cash.change)}`;
+      }
+    } else {
+      readout.className = 'change-readout hidden';
+      readout.textContent = '';
+      sumChRow.classList.add('hidden');
+    }
+
+    const canSubmit = state.cart.size > 0 && cash.valid && !state.submitting;
+    $('btn-checkout').disabled = !canSubmit;
+    $('btn-m-checkout').disabled = !canSubmit;
+    $('m-bar-count').textContent = `${totalQty} 件${state.coupon ? ` · ${state.coupon.code}` : ''}`;
+    $('m-bar-total').textContent = `NT$ ${fmt(total)}`;
+  }
+
+  function resetCart() {
+    state.cart.clear();
+    state.coupon = null;
+    state.couponError = '';
+    state.pendingOrderKey = '';
+    $('coupon-input').value = '';
+    $('cash-paid').value = '';
+    $('order-note').value = '';
+    renderCouponFeedback();
+    renderCategories();
+    renderMerchGrid();
+    renderCart();
+  }
+  $('btn-clear-cart').addEventListener('click', resetCart);
+
+  /* ---------- Checkout Confirm & Submit ---------- */
+  async function openConfirmDialog() {
+    if (state.cart.size === 0) return;
+    const rawCp = $('coupon-input').value.trim().toUpperCase();
+    if (rawCp && (!state.coupon || state.coupon.code !== rawCp)) {
+      await evaluateCoupon(rawCp, true);
+      if (!state.coupon) { toast(state.couponError || '折扣碼無效', true); return; }
+    }
+
+    const sub = calcSubtotal();
+    const disc = calcDiscount(sub);
+    const total = calcTotal();
+    const cash = getCashCalc(total);
+    if (!cash.valid) {
+      toast(`實收不足，差 NT$ ${fmt(cash.diff)}`, true);
+      $('cash-paid').focus();
+      return;
+    }
+
+    state.pendingOrderKey = makeOrderKey();
+    const note = $('order-note').value.trim();
+    let html = '<ul class="kv-list" style="margin-bottom:12px;">';
+    for (const l of state.cart.values()) {
+      html += `<li class="kv-item"><span>${esc(l.name)} × ${l.qty}</span><span class="mono">$${fmt(l.price * l.qty)}</span></li>`;
+    }
+    const hasDisc = !!(state.coupon && disc > 0);
+    html += `</ul><div class="summary-lines${hasDisc ? '' : ' no-disc'}" style="margin-bottom:0;">`;
+    if (hasDisc) {
+      html += `<div class="sum-row"><span>小計</span><span class="mono">NT$ ${fmt(sub)}</span></div>`;
+      html += `<div class="sum-row disc"><span>折扣 ${esc(state.coupon.code)}</span><span class="mono">- NT$ ${fmt(disc)}</span></div>`;
+    }
+    html += `<div class="sum-row total"><span>合計</span><span class="sum-total-amt">NT$ ${fmt(total)}</span></div>`;
+    html += `<div class="sum-row"><span>付款</span><strong>${esc(state.method)}</strong></div>`;
+    if (state.method === '現金') {
+      html += `<div class="sum-row"><span>實收 / 找零</span><span class="mono"><strong>$${fmt(cash.paid)}</strong> / <strong>$${fmt(cash.change)}</strong></span></div>`;
+    }
+    if (note) html += `<div class="sum-row"><span>備註</span><span>${esc(note)}</span></div>`;
+    html += '</div>';
+
+    $('confirm-body').innerHTML = html;
+    state.confirmOpenedAt = Date.now();
+    $('dlg-confirm').showModal();
+    requestAnimationFrame(() => $('btn-confirm-submit').focus());
+  }
+
+  function openPrintRetryDialog(orderId, orderNo, label, errMsg) {
+    state.retryPrintJob = { id: orderId, no: orderNo, label };
+    $('retry-desc').textContent = `訂單 ${orderNo} 已入帳，但「${label}」列印失敗：${errMsg}。請檢查紙張或印表機連線後點擊重試。`;
+    $('dlg-print-retry').showModal();
+    requestAnimationFrame(() => $('btn-retry-print').focus());
+  }
+
+  $('btn-retry-print').addEventListener('click', async () => {
+    const job = state.retryPrintJob;
+    if (!job) { $('dlg-print-retry').close(); return; }
+    $('btn-retry-print').disabled = true;
+    try {
+      const { data } = await api('/api/order/print', { method: 'POST', json: { id: job.id, label: job.label } });
+      if (data.printer) updatePrinterUI(data.printer);
+      if (!data.ok) {
+        $('retry-desc').textContent = `訂單 ${job.no}「${job.label}」仍列印失敗：${data.error || '未知錯誤'}。請檢查紙張後再試。`;
+      } else {
+        state.retryPrintJob = null;
+        $('dlg-print-retry').close();
+        toast(data.message || `已補印 ${job.no}`);
+      }
+    } finally {
+      $('btn-retry-print').disabled = false;
+    }
+  });
+
+  $('btn-checkout').addEventListener('click', openConfirmDialog);
+  $('btn-m-checkout').addEventListener('click', openConfirmDialog);
+
+  $('btn-confirm-submit').addEventListener('click', async () => {
+    if (state.submitting) return;
+    state.submitting = true;
+    $('btn-confirm-submit').disabled = true;
+    try {
+      const lines = Array.from(state.cart.values()).map((l) => ({
+        cat: l.cat, name: l.name, price: l.price, qty: l.qty
+      }));
+      const rawPaid = $('cash-paid').value.trim();
+      const paid = state.method === '現金' && rawPaid ? parseInt(rawPaid, 10) : 0;
+      const payload = {
+        clientOrderId: state.pendingOrderKey || makeOrderKey(),
+        method: state.method,
+        note: $('order-note').value.trim(),
+        couponCode: state.coupon ? state.coupon.code : '',
+        paid: isNaN(paid) ? 0 : paid,
+        printReceipt: true,
+        lines
+      };
+
+      const { data } = await api('/api/checkout', { method: 'POST', json: payload });
+      $('dlg-confirm').close();
+      if (!data.ok) { toast(data.error || '結帳失敗', true); return; }
+      if (data.printer) updatePrinterUI(data.printer);
+      resetCart();
+      await refreshInfoOnly();
+
+      const ord = data.order;
+      if (data.deduplicated) {
+        toast(`訂單 ${ord.no} 已入帳（已防重複送出）`);
+        return;
+      }
+      const chMsg = ord.method === '現金' && ord.changeAmt > 0 ? ` · 找零 $${fmt(ord.changeAmt)}` : '';
+      if (data.printError) {
+        openPrintRetryDialog(ord.id, ord.no, '收執聯', data.printError);
+      } else if (data.stubError) {
+        openPrintRetryDialog(ord.id, ord.no, '存根聯', data.stubError);
+      } else if (data.stubAutoPrinted) {
+        toast(`已完成 ${ord.no}${chMsg}（收執：${data.receiptVia || '--'}／存根：${data.stubVia || '--'}）${data.failoverNote || ''}`);
+      } else if (data.printed) {
+        toast(`已完成 ${ord.no}${chMsg}${data.failoverNote || ''}`);
+        if (data.stub) {
+          openStubDialog(ord.no, async () => {
+            const r = await api('/api/order/print', { method: 'POST', json: { id: ord.id, label: '存根聯' } });
+            if (r.data.printer) updatePrinterUI(r.data.printer);
+            if (!r.data.ok) openPrintRetryDialog(ord.id, ord.no, '存根聯', r.data.error || '存根聯失敗');
+            else toast(r.data.message || '存根聯已印出');
+          });
+        }
+      }
+    } finally {
+      state.submitting = false;
+      $('btn-confirm-submit').disabled = false;
+      renderCart();
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.repeat || e.isComposing || e.key !== 'Enter') return;
+    const isMod = e.metaKey || e.ctrlKey;
+    const active = document.activeElement;
+
+    if ($('dlg-confirm').open) {
+      if (!isMod && active && active.dataset && active.dataset.closeDlg === 'dlg-confirm') return;
+      if (state.submitting || Date.now() - (state.confirmOpenedAt || 0) < 150) return;
+      e.preventDefault();
+      $('btn-confirm-submit').click();
+      return;
+    }
+    if ($('dlg-stub').open) {
+      if (!isMod && active === $('btn-stub-skip')) return;
+      e.preventDefault();
+      $('btn-stub-print').click();
+      return;
+    }
+    if ($('dlg-print-retry').open) {
+      if (!isMod && active && active.dataset && active.dataset.closeDlg === 'dlg-print-retry') return;
+      if ($('btn-retry-print').disabled) return;
+      e.preventDefault();
+      $('btn-retry-print').click();
+      return;
+    }
+    if (isMod && state.tab === 'pos' && !hasOpenModal() && state.cart.size > 0 && !$('btn-checkout').disabled) {
+      e.preventDefault();
+      openConfirmDialog();
+    }
+  });
+
+  /* ---------- 10-Second Stub Countdown ---------- */
+  function clearStubTimer() { if (state.stubTimer) { clearInterval(state.stubTimer); state.stubTimer = null; } }
+  function openStubDialog(orderNo, actionFn) {
+    clearStubTimer();
+    state.stubAction = actionFn;
+    let sec = 10;
+    $('stub-desc').textContent = `${orderNo} 收執聯已印出，撕紙後點下方印出存根聯。`;
+    const lbl = $('stub-print-label');
+    if (lbl) lbl.textContent = `列印存根聯（${sec}）`;
+    $('dlg-stub').showModal();
+    requestAnimationFrame(() => $('btn-stub-print').focus());
+    state.stubTimer = setInterval(() => {
+      sec--;
+      if (sec <= 0) { clearStubTimer(); if ($('dlg-stub').open) $('dlg-stub').close(); }
+      else if (lbl) lbl.textContent = `列印存根聯（${sec}）`;
+    }, 1000);
+  }
+  $('btn-stub-skip').addEventListener('click', () => { clearStubTimer(); $('dlg-stub').close(); });
+  $('btn-stub-print').addEventListener('click', async () => {
+    clearStubTimer();
+    $('dlg-stub').close();
+    if (state.stubAction) { const fn = state.stubAction; state.stubAction = null; await fn(); }
+  });
+  $('dlg-stub').addEventListener('close', clearStubTimer);
+
+  /* ---------- Orders Tab ---------- */
+  let searchDebounce = null;
+  $('ord-search').addEventListener('input', () => { clearTimeout(searchDebounce); searchDebounce = setTimeout(loadOrders, 220); });
+  $('btn-ord-refresh').addEventListener('click', loadOrders);
+  $('btn-ord-csv').addEventListener('click', () => downloadAuthorizedCsv('/api/export/orders.csv', 'SITCON2027_orders.csv'));
+  $('btn-open-day-report').addEventListener('click', () => { state.repMode = 'day'; state.repDate = todayStr(); switchTab('report'); });
+  $('btn-open-all-report').addEventListener('click', () => { state.repMode = 'all'; switchTab('report'); });
+
+  async function loadOrders() {
+    const q = $('ord-search').value.trim();
+    const { data } = await api(`/api/orders?q=${encodeURIComponent(q)}&limit=300`);
+    if (!data.ok) { toast(data.error || '讀取失敗', true); return; }
+
+    state.orders = data.orders || [];
+    const ts = data.todayStats || { total: 0, cash: 0, count: 0 };
+    const as = data.allStats || { total: 0, cash: 0, count: 0 };
+    $('ord-today-total').textContent = `NT$ ${fmt(ts.total)}`;
+    $('ord-today-sub').textContent = `${ts.count} 筆 · 現金 $${fmt(ts.cash)}`;
+    $('ord-all-total').textContent = `NT$ ${fmt(as.total)}`;
+    $('ord-all-sub').textContent = `${as.count} 筆 · 現金 $${fmt(as.cash)}`;
+
+    $('ord-cat-chips').innerHTML = (data.byCategory || []).map((c) =>
+      `<span class="chip">${esc(c.name)} <span class="mono">$${fmt(c.total)}</span></span>`
+    ).join('');
+
+    const tbody = $('orders-tbody');
+    if (!state.orders.length) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:26px;">尚無訂單</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = state.orders.map((o) => {
+      const itemsSummary = (o.lines || []).map((l) => `${l.name} ×${l.qty}`).join('、');
+      const cpBadge = o.couponCode ? `<span class="badge badge-cp">${esc(o.couponCode)} -$${fmt(o.discount)}</span>` : '';
+      const voidBadge = o.voided ? '<span class="badge badge-void">作廢</span>' : '';
+      const noteTxt = o.note ? `<div class="card-sub">備註：${esc(o.note)}</div>` : '';
+      const voidByPart = o.voidBy ? `（${o.voidBy}）` : '';
+      const voidReasonTxt = o.voided && (o.voidReason || o.voidBy)
+        ? `<div class="card-sub" style="color:var(--danger);">作廢${esc(voidByPart)}${o.voidReason ? `：${esc(o.voidReason)}` : ''}</div>` : '';
+      const cashMeta = o.method === '現金' && o.paid > 0 && o.changeAmt > 0
+        ? `<div class="card-sub">實收 $${fmt(o.paid)} · 找零 $${fmt(o.changeAmt)}</div>` : '';
+
+      return `<tr class="${o.voided ? 'is-void' : ''}">
+        <th scope="row">${esc(o.no)}${cpBadge}${voidBadge}</th>
+        <td class="mono col-time">${esc(o.timeStr)}</td>
+        <td><div>${esc(itemsSummary)}</div>${noteTxt}${voidReasonTxt}</td>
+        <td><div style="white-space:nowrap;">${esc(o.method)} · ${esc(o.cashier || '--')}</div>${cashMeta}</td>
+        <td class="mono col-num${o.voided ? ' amt-void' : ''}" style="font-weight:800;">$${fmt(o.total)}</td>
+        <td class="col-act">
+          <div class="row-nowrap" style="gap:6px;">
+            <button type="button" class="btn btn-sm btn-soft" data-ord-act="preview" data-id="${o.id}">預覽</button>
+            <button type="button" class="btn btn-sm btn-soft" data-ord-act="print" data-id="${o.id}">補印</button>
+            ${o.voided ? '' : `<button type="button" class="btn btn-sm btn-ghost" style="color:var(--danger);" data-ord-act="void" data-id="${o.id}">作廢</button>`}
+          </div>
+        </td>
+      </tr>`;
+    }).join('');
+
+    tbody.querySelectorAll('[data-ord-act]').forEach((b) => {
+      b.addEventListener('click', () => handleOrderAction(b.dataset.ordAct, Number(b.dataset.id)));
+    });
+  }
+
+  async function handleOrderAction(act, id) {
+    const o = state.orders.find((x) => x.id === id);
+    if (!o) return;
+    if (act === 'preview') {
+      state.previewOrderId = id;
+      $('dlg-preview-title').textContent = `預覽 · ${o.no}`;
+      const label = o.voided ? '作廢單' : '收執聯';
+      try {
+        const qs = new URLSearchParams({ id: String(id), label }).toString();
+        const { blob } = await fetchAuthorizedBlob(`/api/order/preview?${qs}`);
+        if (state.previewBlobUrl) URL.revokeObjectURL(state.previewBlobUrl);
+        state.previewBlobUrl = URL.createObjectURL(blob);
+        $('preview-img').src = state.previewBlobUrl;
+        $('dlg-preview').showModal();
+      } catch (e) {
+        toast(e.message || '無法載入收據預覽', true);
+      }
+    } else if (act === 'print') {
+      const label = o.voided ? '作廢單' : '收執聯・補印';
+      const { data } = await api('/api/order/print', { method: 'POST', json: { id, label } });
+      if (data.printer) updatePrinterUI(data.printer);
+      if (!data.ok) toast(data.error || '補印失敗', true);
+      else toast(data.message || '補印完成');
+    } else if (act === 'void') {
+      state.voidOrderId = id;
+      $('void-summary').textContent = `${o.no} · NT$ ${fmt(o.total)}（${o.method}）`;
+      $('void-reason').value = '';
+      $('void-print').checked = false;
+      $('dlg-void').showModal();
+    }
+  }
+
+  $('btn-preview-reprint').addEventListener('click', async () => {
+    const id = state.previewOrderId;
+    if (!id) return;
+    const o = state.orders.find((x) => x.id === id);
+    const label = o && o.voided ? '作廢單' : '收執聯・補印';
+    const { data } = await api('/api/order/print', { method: 'POST', json: { id, label } });
+    $('dlg-preview').close();
+    if (data.printer) updatePrinterUI(data.printer);
+    if (!data.ok) toast(data.error || '補印失敗', true);
+    else toast(data.message || '補印完成');
+  });
+  $('dlg-preview').addEventListener('close', () => {
+    if (state.previewBlobUrl) {
+      URL.revokeObjectURL(state.previewBlobUrl);
+      state.previewBlobUrl = '';
+      $('preview-img').removeAttribute('src');
+    }
+  });
+
+  $('void-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = state.voidOrderId;
+    if (!id) return;
+    const { data } = await api('/api/order/void', {
+      method: 'POST',
+      json: { id, reason: $('void-reason').value.trim(), print: $('void-print').checked }
+    });
+    $('dlg-void').close();
+    if (!data.ok) { toast(data.error || '作廢失敗', true); return; }
+    toast(data.message || '已作廢');
+    await Promise.all([loadOrders(), refreshInfoOnly()]);
+  });
+
+  /* ---------- Closing Report ---------- */
+  function shiftDate(ymd, deltaDays) {
+    const [y, m, d] = ymd.split('-').map(Number);
+    const dt = new Date(y, m - 1, d + deltaDays);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  }
+  $('btn-rep-back').addEventListener('click', () => switchTab('orders'));
+  $('btn-rep-mode-day').addEventListener('click', () => { state.repMode = 'day'; loadReport(); });
+  $('btn-rep-mode-all').addEventListener('click', () => { state.repMode = 'all'; loadReport(); });
+  $('btn-rep-prev').addEventListener('click', () => { state.repDate = shiftDate(state.repDate, -1); loadReport(); });
+  $('btn-rep-next').addEventListener('click', () => { state.repDate = shiftDate(state.repDate, 1); loadReport(); });
+  $('btn-rep-csv').addEventListener('click', () => {
+    const qs = new URLSearchParams({ mode: state.repMode, date: state.repDate }).toString();
+    downloadAuthorizedCsv(`/api/export/report.csv?${qs}`, `SITCON2027_report_${state.repDate}.csv`);
+  });
+  function updateDrawerReconcile() {
+    const fl = Math.max(0, parseInt($('rep-cash-float').value, 10) || 0);
+    const expected = fl + (state.repCashTotal || 0);
+    const rawC = $('rep-cash-counted').value.trim();
+    const badge = $('rep-drawer-result');
+    if (!rawC) {
+      badge.className = 'badge badge-ok';
+      badge.textContent = `應有現金 NT$ ${fmt(expected)}`;
+      return;
+    }
+    const counted = Math.max(0, parseInt(rawC, 10) || 0);
+    const diff = counted - expected;
+    if (diff === 0) {
+      badge.className = 'badge badge-ok';
+      badge.textContent = `應有 $${fmt(expected)} · ✓ 帳實相符 ($0)`;
+    } else if (diff > 0) {
+      badge.className = 'badge badge-cp';
+      badge.textContent = `應有 $${fmt(expected)} · 溢款 +NT$ ${fmt(diff)}`;
+    } else {
+      badge.className = 'badge badge-void';
+      badge.textContent = `應有 $${fmt(expected)} · 短款 -NT$ ${fmt(-diff)}`;
+    }
+  }
+  $('rep-cash-float').addEventListener('input', updateDrawerReconcile);
+  $('rep-cash-counted').addEventListener('input', updateDrawerReconcile);
+  $('rep-cash-float').addEventListener('change', async () => {
+    const cf = Math.max(0, parseInt($('rep-cash-float').value, 10) || 0);
+    await api('/api/report/cash-float', { method: 'POST', json: { cashFloat: cf } });
+  });
+
+  $('btn-rep-print').addEventListener('click', async () => {
+    const cf = Math.max(0, parseInt($('rep-cash-float').value, 10) || 0);
+    const rawC = $('rep-cash-counted').value.trim();
+    const countedCash = rawC ? Math.max(0, parseInt(rawC, 10) || 0) : null;
+    const { data } = await api('/api/report/print', {
+      method: 'POST',
+      json: { mode: state.repMode, date: state.repDate, cashFloat: cf, countedCash }
+    });
+    if (data.printer) updatePrinterUI(data.printer);
+    if (!data.ok) toast(data.error || '報表列印失敗', true);
+    else toast(data.message || '報表已列印');
+  });
+
+  async function loadReport(preserveInputs = false) {
+    $('btn-rep-mode-day').className = state.repMode === 'day' ? 'btn btn-primary' : 'btn btn-soft';
+    $('btn-rep-mode-all').className = state.repMode === 'all' ? 'btn btn-primary' : 'btn btn-soft';
+    $('rep-date-nav').classList.toggle('hidden', state.repMode === 'all');
+    $('rep-date-label').textContent = state.repDate;
+
+    const { data } = await api(`/api/report?mode=${state.repMode}&date=${encodeURIComponent(state.repDate)}`);
+    if (!data.ok) { if (!preserveInputs) toast(data.error || '讀取報表失敗', true); return; }
+
+    state.repCashTotal = data.cashTotal || 0;
+    if (!preserveInputs || document.activeElement !== $('rep-cash-float')) {
+      $('rep-cash-float').value = data.cashFloat > 0 ? String(data.cashFloat) : '';
+    }
+    updateDrawerReconcile();
+
+    $('rep-period').textContent = `${data.title} · ${data.period}`;
+    $('rep-total').textContent = `NT$ ${fmt(data.total)}`;
+    $('rep-valid-sub').textContent = `${data.validCount} 筆 · ${data.totalQty} 件`;
+    $('rep-cash').textContent = `NT$ ${fmt(data.cashTotal)}`;
+    $('rep-range').textContent = data.firstNo ? `${data.firstNo} ～ ${data.lastNo}` : '尚無訂單';
+    $('rep-disc').textContent = `- NT$ ${fmt(data.totalDiscount)}`;
+    $('rep-void-sub').textContent = `作廢 ${data.voidCount} 筆（$${fmt(data.voidTotal)}）`;
+
+    const emptyLi = '<li class="kv-item" style="color:var(--muted);">尚無資料</li>';
+    $('rep-by-method').innerHTML = (data.byMethod || []).length
+      ? data.byMethod.map((m) => `<li class="kv-item"><span>${esc(m.name)}（${m.count} 筆）</span><span class="mono"><strong>NT$ ${fmt(m.total)}</strong></span></li>`).join('')
+      : emptyLi;
+    $('rep-by-coupon').innerHTML = (data.byCoupon || []).length
+      ? data.byCoupon.map((c) => `<li class="kv-item"><span class="mono"><strong>${esc(c.code)}</strong> × ${c.count}</span><span class="mono" style="color:var(--accent);">- NT$ ${fmt(c.discount)}</span></li>`).join('')
+      : emptyLi;
+    $('rep-by-hour').innerHTML = (data.byHour || []).length
+      ? data.byHour.map((h) => `<li class="kv-item"><span class="mono">${esc(h.hour)}（${h.count} 筆）</span><span class="mono">NT$ ${fmt(h.total)}</span></li>`).join('')
+      : emptyLi;
+
+    const catHtml = [];
+    for (const c of (data.byCategory || [])) {
+      catHtml.push(`<li class="kv-item kv-head"><span>${esc(c.name)}</span><span class="mono">NT$ ${fmt(c.total)}</span></li>`);
+      for (const it of (c.items || [])) {
+        const remTag = it.remaining >= 0
+          ? `<span class="stock-badge${it.remaining === 0 ? ' out' : (it.remaining <= 5 ? ' low' : '')}" style="margin-left:6px;">剩 ${it.remaining}</span>`
+          : '';
+        catHtml.push(`<li class="kv-item"><span>${esc(it.name)} × ${it.qty}${remTag}</span><span class="mono">$${fmt(it.total)}</span></li>`);
+      }
+    }
+    $('rep-by-cat').innerHTML = catHtml.length ? catHtml.join('') : emptyLi;
+    $('rep-voided').innerHTML = (data.voided || []).length
+      ? data.voided.map((v) => {
+          const who = v.voidBy ? `（${v.voidBy}）` : '';
+          return `<li class="kv-item"><span><strong class="mono">${esc(v.no)}</strong>${esc(who)} ${esc(v.voidReason || '')}</span><span class="mono amt-void">$${fmt(v.total)}</span></li>`;
+        }).join('')
+      : '<li class="kv-item" style="color:var(--muted);">無</li>';
+  }
+
+  /* ---------- Settings Tab ---------- */
+  function setInputSafe(id, val, fromLiveSync) {
+    const el = $(id);
+    if (!el) return;
+    if (fromLiveSync && (state.settingsDirty || document.activeElement === el)) return;
+    if (el.value !== val) el.value = val;
+  }
+
+  function populateSettingsForm(fromLiveSync = false) {
+    const info = state.info;
+    if (!info) return;
+    setInputSafe('s-prefix', info.prefix || 'S27', fromLiveSync);
+    setInputSafe('s-coupons', info.couponsRaw || '', fromLiveSync);
+    setInputSafe('s-catalog', info.catalogRaw || '', fromLiveSync);
+    setInputSafe('s-staff', info.staffRaw || '', fromLiveSync);
+    setInputSafe('s-footer', info.footer || '', fromLiveSync);
+    $('s-staff-meta').textContent = `已建 ${info.staffCount || 0} 人 · 已綁卡 ${info.boundCardCount || 0} 人`;
+    const oneWarn = $('s-one-admin-warn');
+    if (oneWarn) oneWarn.classList.toggle('hidden', info.boundCardCount !== 1);
+    if (!fromLiveSync || !state.settingsDirty) {
+      $('s-stub').checked = !!info.stub;
+      $('s-watermark').checked = !!info.testWatermark;
+    }
+    const tlsEl = $('s-tls-status');
+    if (tlsEl) {
+      const wlWeb = info.webHasAllowlist ? ' · 已設網頁 IP 白名單' : '';
+      if (info.webTlsActive) {
+        tlsEl.className = 'callout ok';
+        const fpShort = info.tlsFingerprint ? `（指紋 ${info.tlsFingerprint.slice(0, 23)}…）` : '';
+        tlsEl.textContent = `已啟用內建 HTTPS / TLS${fpShort}${wlWeb}`;
+      } else {
+        tlsEl.className = 'callout warn';
+        tlsEl.textContent = `明文 HTTP 模式${wlWeb}（共用 Wi-Fi 請於 NB55 開啟 HTTPS）`;
+      }
+    }
+    const pinEl = $('s-pin-status');
+    if (pinEl) {
+      if (info.pinEnabled) {
+        pinEl.className = 'callout ok';
+        pinEl.textContent = '已啟用（僅限於 NB55 手持機變更或清除）';
+      } else {
+        pinEl.className = 'callout warn';
+        pinEl.textContent = '未啟用（建議於 NB55 設定 PIN）';
+      }
+    }
+    const extEl = $('s-ext-api-status');
+    if (extEl) {
+      if (info.extApiEnabled) {
+        const sc = Array.isArray(info.extApiScopes) && info.extApiScopes.length ? info.extApiScopes.join('、') : '無權限';
+        const mode = info.extApiRequireHmac ? '強制 HMAC 防重放' : 'HMAC/Bearer';
+        const wl = info.extApiHasAllowlist ? ' · IP 白名單' : '';
+        extEl.className = 'callout ok';
+        extEl.textContent = `已啟用（${mode} · ${sc}${wl}；金鑰僅限 NB55 管理）`;
+      } else {
+        extEl.className = 'callout muted';
+        extEl.textContent = '已關閉（僅限於 NB55 手持機開啟與管理金鑰）';
+      }
+    }
+    updatePrinterUI(info.printer);
+  }
+
+  ['s-prefix', 's-coupons', 's-catalog', 's-staff', 's-footer'].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener('input', () => { state.settingsDirty = true; });
+  });
+  $('s-stub').addEventListener('change', () => {
+    state.settingsDirty = true;
+    if (state.info && state.info.printer) updatePrinterUI(state.info.printer);
+  });
+  $('s-watermark').addEventListener('change', () => { state.settingsDirty = true; });
+
+  $('btn-save-settings').addEventListener('click', async () => {
+    const prefix = $('s-prefix').value.trim();
+    if (!prefix) { toast('請輸入單號前綴', true); return; }
+    const { data } = await api('/api/settings', {
+      method: 'POST',
+      json: {
+        prefix,
+        coupons: $('s-coupons').value,
+        catalog: $('s-catalog').value,
+        staffRaw: $('s-staff').value,
+        stub: $('s-stub').checked,
+        testWatermark: $('s-watermark').checked,
+        footer: $('s-footer').value.trim()
+      }
+    });
+    if (!data.ok) { toast(data.error || '儲存失敗', true); return; }
+    state.settingsDirty = false;
+    if (data.info) applyInfo(data.info, false);
+    toast(data.message || '已儲存');
+  });
+
+  $('btn-staff-export').addEventListener('click', () => downloadAuthorizedCsv('/api/export/staff.csv', 'SITCON2027_staff.csv'));
+  $('btn-staff-import').addEventListener('click', () => $('staff-csv-file').click());
+  $('staff-csv-file').addEventListener('change', async (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    const buf = await f.arrayBuffer();
+    const { data } = await api('/api/staff/import', {
+      method: 'POST', headers: { 'Content-Type': 'text/csv; charset=utf-8' }, body: buf
+    });
+    if (!data.ok) { toast(data.error || '匯入失敗', true); return; }
+    toast(data.message || '匯入完成');
+    await refreshInfoOnly();
+  });
+
+  document.querySelectorAll('.pr-mode-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const { data } = await api('/api/printer/config', { method: 'POST', json: { mode: btn.dataset.mode } });
+      if (data.printer) updatePrinterUI(data.printer);
+      toast(`收執聯：${btn.textContent}`);
+    });
+  });
+
+  document.querySelectorAll('.pr-stub-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const { data } = await api('/api/printer/config', { method: 'POST', json: { stubMode: btn.dataset.stubMode } });
+      if (data.printer) updatePrinterUI(data.printer);
+      toast(`存根聯：${btn.textContent}`);
+    });
+  });
+
+  document.querySelectorAll('.pr-density-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const d = Number(btn.dataset.density);
+      const { data } = await api('/api/printer/config', { method: 'POST', json: { density: d } });
+      if (data.printer) updatePrinterUI(data.printer);
+      toast(`濃度：${btn.textContent}`);
+    });
+  });
+
+  $('btn-bt-pick').addEventListener('click', async () => {
+    const { data } = await api('/api/printer/bt-devices');
+    if (!data.ok) { toast(data.error || '無法讀取藍牙清單', true); return; }
+    if (data.printer) updatePrinterUI(data.printer);
+    const devs = data.devices || [];
+    const box = $('bt-list');
+    if (!devs.length) {
+      box.innerHTML = '<p class="hint">尚無已配對裝置，請先於系統藍牙完成配對。</p>';
+    } else {
+      box.innerHTML = devs.map((d, i) => `
+        <div class="kv-item">
+          <div>
+            <strong>${esc(d.name || '未命名')}</strong>
+            <div class="card-sub mono">${esc(d.address)}</div>
+          </div>
+          <button type="button" class="btn btn-sm btn-primary" data-bt-idx="${i}">連線</button>
+        </div>
+      `).join('');
+      box.querySelectorAll('[data-bt-idx]').forEach((b) => {
+        b.addEventListener('click', async () => {
+          const dev = devs[Number(b.dataset.btIdx)];
+          $('dlg-bt').close();
+          toast(`連線 ${dev.name || dev.address}…`);
+          const r = await api('/api/printer/config', {
+            method: 'POST', json: { btAddr: dev.address, btName: dev.name, connect: true }
+          });
+          if (r.data.printer) updatePrinterUI(r.data.printer);
+          toast(r.data.printer && r.data.printer.connected ? `已連線 ${dev.name}` : '已嘗試連線');
+        });
+      });
+    }
+    $('dlg-bt').showModal();
+  });
+
+  $('btn-bt-connect').addEventListener('click', async () => {
+    toast('連線藍牙中…');
+    const { data } = await api('/api/printer/config', { method: 'POST', json: { connect: true } });
+    if (data.printer) updatePrinterUI(data.printer);
+    toast(data.printer ? data.printer.status : '已送出連線');
+  });
+
+  $('btn-bt-disconnect').addEventListener('click', async () => {
+    const { data } = await api('/api/printer/config', { method: 'POST', json: { disconnect: true } });
+    if (data.printer) updatePrinterUI(data.printer);
+    toast('已中斷藍牙');
+  });
+
+  $('btn-test-print').addEventListener('click', async () => {
+    const { data } = await api('/api/printer/test', { method: 'POST', json: { label: '收執聯' } });
+    if (data.printer) updatePrinterUI(data.printer);
+    if (!data.ok) { toast(data.error || '測試列印失敗', true); return; }
+    toast(data.message || '已列印測試收據');
+    if (data.stub) {
+      openStubDialog(data.no || 'TEST', async () => {
+        const r = await api('/api/printer/test', { method: 'POST', json: { label: '存根聯' } });
+        if (r.data.printer) updatePrinterUI(r.data.printer);
+        if (!r.data.ok) toast(r.data.error || '存根聯失敗', true);
+        else toast(r.data.message || '已列印測試存根聯');
+      });
+    }
+  });
+
+  /* ---------- Quick Restock, Backup/Restore, Audit Log & Live Stock Sync ---------- */
+  function renderRestockList() {
+    const box = $('restock-list');
+    const cats = (state.info && state.info.catalog) || [];
+    const items = [];
+    for (const c of cats) for (const it of c.items) items.push(it);
+    if (!items.length) {
+      box.innerHTML = '<p class="hint">尚無商品</p>';
+      return;
+    }
+    box.innerHTML = items.map((it, idx) => {
+      const st = it.stockLimit >= 0 ? `剩 ${it.remaining} / ${it.stockLimit}` : '不限庫存';
+      return `<div class="kv-item" style="align-items:center;">
+        <div>
+          <strong>${esc(it.name)}</strong>
+          <div class="card-sub">${esc(it.cat)} · ${esc(st)}</div>
+        </div>
+        <div class="row-nowrap" style="gap:6px;">
+          <button type="button" class="btn btn-sm btn-soft" data-rs-idx="${idx}" data-rs-delta="5">+5</button>
+          <button type="button" class="btn btn-sm btn-soft" data-rs-idx="${idx}" data-rs-delta="10">+10</button>
+          <button type="button" class="btn btn-sm btn-primary" data-rs-idx="${idx}" data-rs-delta="0">自訂</button>
+        </div>
+      </div>`;
+    }).join('');
+    box.querySelectorAll('[data-rs-idx]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const it = items[Number(b.dataset.rsIdx)];
+        let delta = Number(b.dataset.rsDelta);
+        if (delta === 0) {
+          const raw = prompt(`輸入「${it.name}」補貨數量（負數可扣減）：`, '20');
+          if (raw === null) return;
+          delta = parseInt(raw.trim(), 10);
+          if (isNaN(delta) || delta === 0) { toast('請輸入非零整數', true); return; }
+        }
+        const { data } = await api('/api/restock', {
+          method: 'POST',
+          json: { cat: it.cat, name: it.name, delta }
+        });
+        if (!data.ok) { toast(data.error || '補貨失敗', true); return; }
+        if (data.info) applyInfo(data.info);
+        renderRestockList();
+        toast(data.message || '補貨完成');
+      });
+    });
+  }
+  $('btn-open-restock').addEventListener('click', () => {
+    renderRestockList();
+    $('dlg-restock').showModal();
+  });
+
+  $('btn-backup-export').addEventListener('click', () => {
+    downloadAuthorizedCsv('/api/backup/export', `SITCON2027_backup_${todayStr()}.json`);
+  });
+
+  async function loadAudits() {
+    const ul = $('audit-list');
+    ul.innerHTML = '<li class="kv-item" style="color:var(--muted);">載入中…</li>';
+    const { data } = await api('/api/audits?limit=120');
+    if (!data.ok) { ul.innerHTML = `<li class="kv-item" style="color:var(--danger);">${esc(data.error || '讀取失敗')}</li>`; return; }
+    const list = data.audits || [];
+    if (!list.length) { ul.innerHTML = '<li class="kv-item" style="color:var(--muted);">尚無操作紀錄</li>'; return; }
+    ul.innerHTML = list.map((a) => `
+      <li class="kv-item" style="flex-direction:column;align-items:stretch;gap:3px;">
+        <div class="row" style="justify-content:space-between;font-size:12px;">
+          <span><span class="badge badge-cp" style="margin-left:0;margin-right:6px;">${esc(a.action)}</span><strong>${esc(a.actor || '-')}</strong>${a.source ? ` <span class="card-sub mono">@${esc(a.source)}</span>` : ''}</span>
+          <span class="card-sub mono">${esc(a.timeStr)}</span>
+        </div>
+        <div style="font-size:13px;color:var(--ink-2);">${esc(a.detail)}</div>
+      </li>
+    `).join('');
+  }
+  $('btn-open-audit').addEventListener('click', () => {
+    $('dlg-audit').showModal();
+    loadAudits();
+  });
+  $('btn-audit-refresh').addEventListener('click', loadAudits);
+
+  function stopLiveSync() {
+    state.syncRunning = false;
+    if (state.syncTimer) { clearTimeout(state.syncTimer); state.syncTimer = null; }
+    if (state.syncAbort) { try { state.syncAbort.abort(); } catch (_) {} state.syncAbort = null; }
+  }
+
+  function startLiveSync() {
+    if (state.syncRunning || document.hidden || $('app-shell').classList.contains('hidden')) return;
+    state.syncRunning = true;
+    liveSyncLoop();
+  }
+
+  async function liveSyncLoop() {
+    if (!state.syncRunning || document.hidden || $('app-shell').classList.contains('hidden')) {
+      state.syncRunning = false;
+      return;
+    }
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    state.syncAbort = ctrl;
+    let nextDelay = 80;
+    try {
+      const { status, data } = await api(
+        `/api/sync?since=${encodeURIComponent(state.syncRev || 0)}&wait=12`,
+        { signal: ctrl ? ctrl.signal : undefined }
+      );
+      if (status === 401 || status === 403) {
+        stopLiveSync();
+        return;
+      }
+      if (status === 200 && data && data.ok) {
+        if (typeof data.rev === 'number' && data.rev > 0) state.syncRev = data.rev;
+        if (data.changed && data.info) {
+          applyInfo(data.info, true);
+          const flags = data.flags || 0;
+          if (state.tab === 'orders' && (flags & 3)) loadOrders().catch(() => {});
+          if (state.tab === 'report' && (flags & 19)) loadReport(true).catch(() => {});
+          if ($('dlg-restock').open) renderRestockList();
+          if ($('dlg-audit').open) loadAudits().catch(() => {});
+        }
+        if (typeof data.retryMs === 'number' && data.retryMs > 0) nextDelay = data.retryMs;
+      } else {
+        nextDelay = 2000;
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      nextDelay = 2500;
+    } finally {
+      if (state.syncAbort === ctrl) state.syncAbort = null;
+    }
+    if (state.syncRunning && !document.hidden && !$('app-shell').classList.contains('hidden')) {
+      state.syncTimer = setTimeout(liveSyncLoop, nextDelay);
+    } else {
+      state.syncRunning = false;
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      stopLiveSync();
+    } else if (!$('app-shell').classList.contains('hidden')) {
+      refreshInfoOnly().then(() => startLiveSync()).catch(() => startLiveSync());
+    }
+  });
+
+  bootApp();
+})();
+</script>
+</body>
+</html>

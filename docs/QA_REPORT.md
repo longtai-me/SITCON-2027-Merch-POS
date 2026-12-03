@@ -1,0 +1,44 @@
+# SITCON 2027 紀念品攤位 POS — 標準化商業測試報告（v2.0.0）
+
+- **測試執行時間**：`2026-12-03 22:21:03`
+- **受測版本**：`org.sitcon.merch` v2.0.0（`versionCode: 2`）
+- **正式發行檔**：`sitcon-merch-release.apk`（`230,217` bytes）
+- **APK SHA-256**：`2468ee03063abf26ace484dcc7c024e83838ffbc1480a8640b7639427bc3ed26`
+- **正式簽章憑證 SHA-256**：`855e4a2cc84808e6b7d2ba2909478fd62f65526d2da10273787aff7d04087da9`
+- **測試結果總計**：**20 / 20 PASS（100% 通過，0 失敗）**
+
+---
+
+## 測試明細總表
+
+| 測試編號 | 測試分類 | 測試項目 | 驗證結果 | 實測佐證 |
+| --- | --- | --- | --- | --- |
+| `QA-PKG-01` | Packaging | Release APK 檔案存在與雜湊計算 | **PASS** | 230,217 bytes, SHA-256=2468ee03063abf26... |
+| `QA-PKG-02` | Packaging | APK 4-byte zipalign 對齊檢查 | **PASS** | Verification successful |
+| `QA-PKG-03` | Packaging | 正式簽章金鑰驗證（RSA-4096 / APK v3） | **PASS** | CN=SITCON 2027 Merch POS, cert=855e4a2cc84808e6... |
+| `QA-PKG-04` | Packaging | Manifest 版本與商業合規（v2.0.0 / non-debuggable） | **PASS** | org.sitcon.merch v2.0.0 (code 2), minSdk 29 / targetSdk 33 |
+| `QA-PKG-05` | Packaging | APK 資源完整性檢查 | **PASS** | 12 entries verified |
+| `QA-BIZ-01` | Core & Crypto | 雙層憑證約束、IPv4/IPv6 CIDR 與業務不變量單元測試 | **PASS** | cA=FALSE / KeyUsage / /0 拒絕 / 標籤白名單全數通過 |
+| `QA-CRYPTO-01` | Core & Crypto | 跨語言 HMAC-SHA256 請求簽章向量比對（4 組） | **PASS** | Java ↔ Python UTF-8/CJK 簽章位元級一致 |
+| `QA-TLS-01` | TLS & SDK | AEAD 強加密套件白名單與 TLS 1.2/1.3 強制檢查 | **PASS** | 6 suites verified, zero CBC/SHA1/RSA |
+| `QA-TLS-02` | TLS & SDK | OpenSSL 雙層 Root CA → Leaf 憑證鏈嚴格驗證 | **PASS** | openssl verify -CAfile: OK |
+| `QA-SDK-01` | TLS & SDK | 官方 Python SDK 實機 TLS 1.3 + Pinning + HMAC 驗簽 | **PASS** | TLSv1.3 / TLS_AES_256_GCM_SHA384 / hmacOk=True |
+| `QA-SDK-02` | TLS & SDK | 官方 Python SDK 假憑證指紋阻斷測試（負向測試） | **PASS** | 正確拋出 ssl.SSLError 阻絕 MITM |
+| `QA-SDK-03` | TLS & SDK | 官方 Node.js SDK 實機 TLS 1.3 + Pinning + HMAC 驗簽 | **PASS** | TLSv1.3 / TLS_AES_256_GCM_SHA384 / hmacOk=True |
+| `QA-SDK-04` | TLS & SDK | 官方 Node.js SDK 假憑證指紋阻斷測試（負向測試） | **PASS** | 正確中斷連線阻絕 MITM |
+| `QA-TLS-03` | TLS & SDK | curl --cacert 實機 TLS 1.3 互通驗證 | **PASS** | TLSv1.3 / TLS_AES_256_GCM_SHA384 |
+| `QA-SEC-01` | Security Matrix | WebServer 協定硬化、抗 Slowloris、TOCTOU 與 __Host- Cookie 驗證 | **PASS** | 全數通過（含 TLS 前置過濾與 415/408/403） |
+| `QA-SEC-02` | Security Matrix | KeyStore AAD 隔離、Fail-Closed 金鑰、原子鎖與藍牙白名單驗證 | **PASS** | 全數通過（兩輪共 14 項審查規則 100% 覆蓋） |
+| `QA-API-01` | API Contract | 商業外部整合 API 與預留接口完整度檢查 | **PASS** | 11 條現行＋預留端點（含 501 RESERVED_INTERFACE） |
+| `QA-WEB-01` | Frontend & Docs | 網頁 POS 前端 JS 語法與零前端憑證檢查 | **PASS** | node --check PASS, zero sessionStorage tokens |
+| `QA-DOC-01` | Frontend & Docs | 官方 Python / Node.js 參考 SDK 語法檢查 | **PASS** | py_compile + node --check PASS |
+| `QA-DOC-02` | Frontend & Docs | 商業文件套件完整性檢查（手冊／API／OpenAPI 3.1／發行說明） | **PASS** | 4 份正式文件與 12 個 OpenAPI 路徑契約一致 |
+
+---
+
+## 商業上線簽核結論
+
+- **簽章與打包**：已通過 `zipalign -c 4`、`apksigner verify`（RSA-4096 / APK v3）與非偵錯（non-debuggable）發行合規檢查。
+- **安全與協定**：已通過兩輪白箱深度審查共 14 項安全控制點、雙層 CA/Leaf TLS 1.3 實機握手、以及官方 Python／Node.js SDK 正負向 Certificate Pinning 與 HMAC-SHA256 驗簽測試。
+- **接口與文件**：現行與預留商業接口（含 `501 RESERVED_INTERFACE`）與 `docs/openapi-v1.yaml`、`API.md`、`docs/USER_MANUAL.md` 完全對齊。
+- **簽核狀態**：**核准發行（APPROVED FOR PRODUCTION RELEASE）**。

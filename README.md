@@ -1,0 +1,93 @@
+# SITCON 2027 紀念品攤位 POS 系統
+
+[![CI](https://github.com/longtai-me/SITCON-2027-Merch-POS/actions/workflows/ci.yml/badge.svg)](https://github.com/longtai-me/SITCON-2027-Merch-POS/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/longtai-me/SITCON-2027-Merch-POS)](https://github.com/longtai-me/SITCON-2027-Merch-POS/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+[![Android](https://img.shields.io/badge/Android-10%2B%20(API%2029%E2%80%9333)-3DDC84.svg)](./AndroidManifest.xml)
+
+零外部第三方依賴、可完全離線運作於會場現場的商用級 **Android 手持 POS（NB55）＋ 內嵌 HTTPS 網頁 POS ＋ 外部庫存／折扣碼整合 API（`/api/v1`）** 系統。
+
+---
+
+## 核心特色
+
+- **雙端毫秒級即時同步**：NB55 手持 POS 作為單一可信主機與 SQLite 資料庫核心，筆電／平板透過內建 **HTTPS（TLS 1.2/1.3）** 連線網頁收銀端，結帳、作廢、補貨、折扣碼與印表機狀態皆透過 Long-Poll（`/api/sync`）即時同步。
+- **筆電全鍵盤極速免滑鼠結帳**：`⌘/Ctrl + Enter` 開啟確認、`Enter` 直接結帳列印／印存根聯／失敗重試，內建連點防護與單次冪等鍵。
+- **雙印表機智慧分流與容錯**：支援「B1 / ESC/POS 經典藍牙出單機印收執聯 ＋ NB55 內建機同步印存根聯」免等撕紙，搭配 5 段墨水濃度與斷線自動備援。
+- **共用 Wi-Fi 企業級資安防護（通過兩輪白箱深度審查）**：
+  - 雙層本機臨時 Root CA（簽發後即銷毀 CA 私鑰）＋ 純伺服器葉憑證（ECDSA P-256、`cA=FALSE`、`digitalSignature`、`serverAuth`、IP SAN）＋ 6 組純 AEAD 加密套件白名單。
+  - 強制 `AndroidKeyStore` AES-256-GCM 硬體保護與用途 AAD 隔離（`tls_privkey` / `card_hmac_key` / `ext_api_key`），零明文降級。
+  - 實體 NFC 卡片管理員登入鎖、NB55 實體核准網頁登入（支援多筆待核准清單）、PBKDF2 100,000 次、`__Host-` HttpOnly SameSite=Strict Cookie、全 `/api/*` 強制 `X-Requested-With: fetch`。
+  - 抗 Slowloris 5 秒精準逾時、TLS 前置 IPv4/IPv6 CIDR 白名單攔截、單飛 TOCTOU 鎖、`Semaphore(2)` PBKDF2 保護、以及獨立節流 `security_log`（絕不洗掉核心業務 `audit_log`）。
+- **商業外部系統整合接口（`/api/v1/*`）**：
+  - 強制 **HTTPS + HMAC-SHA256 + Timestamp（±60s）+ Nonce 防重放**，涵蓋庫存管理、單一 SKU 查詢、目錄同步、折扣碼 CRUD、唯讀營收摘要（`/api/v1/summary`）與增量事件流（`/api/v1/events`）。
+  - 已預留 `/api/v1/webhooks` 與 `/api/v1/payments` 商業擴充接口（標準 `501 RESERVED_INTERFACE`），附完整 **OpenAPI 3.1 規格**與零依賴 Python／Node.js SDK。
+
+---
+
+## 系統架構
+
+```text
+┌─────────────────────────────┐         HTTPS (TLS 1.3 AEAD)        ┌────────────────────────────┐
+│  筆電 / 平板 網頁 POS 端     │ ◀──── __Host- HttpOnly Cookie ────▶ │   NB55 手持 POS（主機）     │
+│  (assets/web/index.html)    │ ◀────── Long-Poll /api/sync ─────── │  ・Android App + NFC 讀卡   │
+└─────────────────────────────┘                                     │  ・內建 58mm 熱感印表機     │
+                                                                    │  ・SQLite (audit + sec log) │
+┌─────────────────────────────┐   HTTPS + CA Pin + HMAC-SHA256      │  ・AndroidKeyStore Vault    │
+│  外部庫存 / 折扣碼 / ERP 系統 │ ◀─────── /api/v1/* (隔離) ────────▶ │  ・WebServer (Port 8081)    │
+│  (examples/pos_client.*)    │                                     └─────────────┬──────────────┘
+└─────────────────────────────┘                                                   │ Bluetooth SPP
+                                                                                  ▼
+                                                                    ┌────────────────────────────┐
+                                                                    │ B1 / 商用 ESC/POS 出單機    │
+                                                                    └────────────────────────────┘
+```
+
+---
+
+## 快速開始
+
+### 1. 下載正式版安裝（推薦）
+
+直接前往 [Releases](https://github.com/longtai-me/SITCON-2027-Merch-POS/releases) 下載最新 `SITCON-Merch-POS-v2.0.0.zip`（含正式簽章 `sitcon-merch-release.apk`、`SHA256SUMS.txt`、使用手冊、API 文件與參考 SDK）：
+
+```bash
+shasum -a 256 -c SHA256SUMS.txt
+adb -d install sitcon-merch-release.apk
+```
+
+### 2. 從原始碼編譯與執行標準化商業 QA
+
+環境需求：JDK 11+、Android SDK Command-line Tools（`build-tools;34.0.0`、`platforms;android-33`）、Python 3.10+、Node.js 18+、OpenSSL。
+
+```bash
+# 編譯開發版 APK（若無 debug.keystore 會自動建立本機暫用金鑰）
+./build.sh
+
+# 產生獨立 RSA-4096 正式簽章金鑰（絕勿提交至 Git）
+./gen-release-key.sh
+
+# 一鍵編譯正式版 + 執行 20 項商業 QA 測試 + 打包 dist/ 發行壓縮包
+./package-release.sh
+```
+
+---
+
+## 完整文件與資源
+
+| 文件 | 說明 |
+| --- | --- |
+| [操作使用說明手冊](./docs/USER_MANUAL.md) | 首次初始化、NFC 管理員綁卡、雙機分流列印、共用 Wi-Fi 安全設定、鍵盤結帳流、交班對帳與現場排障 |
+| [外部系統整合 API 文件](./API.md) | `/api/v1/*` HMAC-SHA256 簽章規範、端點範例、權限 Scope 與預留接口契約 |
+| [OpenAPI 3.1 機器規格](./docs/openapi-v1.yaml) | 可直接匯入 Postman / Swagger / API Gateway 之完整規格檔 |
+| [標準化商業測試報告](./docs/QA_REPORT.md) | 20 / 20 項打包簽章、TLS 1.3、SDK Pinning、HMAC、資安矩陣測試紀錄 |
+| [版本發行說明](./RELEASE_NOTES.md) | v2.0.0 商業交付清單與安全基線 |
+| [安全政策](./SECURITY.md) | 威脅模型、金鑰保管架構與漏洞通報方式 |
+| [Python 參考 SDK](./examples/pos_client.py) | 零依賴 Python 3 客戶端（CA + Leaf Pinning + HMAC-SHA256） |
+| [Node.js 參考 SDK](./examples/pos_client.mjs) | 零依賴 Node.js 18+ 客戶端（CA + Leaf Pinning + HMAC-SHA256） |
+
+---
+
+## 授權條款
+
+本專案採用 [MIT License](./LICENSE) 授權。

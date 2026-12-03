@@ -1,0 +1,159 @@
+package org.sitcon.merch;
+
+import java.io.BufferedReader;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
+
+public class CommercialQaRunner {
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError("QA FAILED: " + msg);
+    }
+
+    public static void main(String[] args) throws Exception {
+        String mode = args[0];
+        if ("unit".equals(mode)) {
+            runUnitSuite();
+        } else if ("tls-server".equals(mode)) {
+            runTlsEchoServer(args[1], args[2], args[3], Integer.parseInt(args[4]));
+        } else {
+            throw new IllegalArgumentException("Unknown mode: " + mode);
+        }
+    }
+
+    private static void runUnitSuite() throws Exception {
+        // 1. Two-tier X.509 v3 certificate & AEAD suite whitelist
+        LocalTls.TlsBundle b = LocalTls.generateEphemeral(Arrays.asList("192.168.1.108", "10.0.0.5"));
+        b.cert.verify(b.caCert.getPublicKey());
+        b.caCert.verify(b.caCert.getPublicKey());
+        check(b.caCert.getBasicConstraints() == 0, "Root CA must have cA=TRUE, pathLen=0");
+        check(b.cert.getBasicConstraints() == -1, "Server Leaf must have cA=FALSE");
+        boolean[] ku = b.cert.getKeyUsage();
+        check(ku != null && ku[0] && !ku[2], "Leaf KeyUsage must be digitalSignature=true, keyEncipherment=false");
+        check(b.cert.getExtendedKeyUsage() != null && b.cert.getExtendedKeyUsage().contains("1.3.6.1.5.5.7.3.1"),
+                "Leaf EKU must include serverAuth");
+        check(b.sanIps.contains("127.0.0.1") && b.sanIps.contains("192.168.1.108") && b.sanIps.contains("10.0.0.5"),
+                "SAN IPs missing expected addresses");
+        check(b.sha256Hex.length() == 64 && b.pem.contains("BEGIN CERTIFICATE"), "Fingerprint/PEM malformed");
+
+        // 2. IPv4 / IPv6 / IPv4-mapped / CIDR / wildcard rejection / hostname rejection
+        check(AppCore.matchIpAllowlist("", "203.0.113.5"), "Empty allowlist should allow");
+        check(AppCore.matchIpAllowlist("192.168.1.50, 10.0.0.0/24", "10.0.0.99"), "IPv4 CIDR match failed");
+        check(!AppCore.matchIpAllowlist("192.168.1.50, 10.0.0.0/24", "10.0.1.99"), "IPv4 CIDR miss failed");
+        check(AppCore.matchIpAllowlist("192.168.1.50", "::ffff:192.168.1.50"), "IPv4-mapped IPv6 match failed");
+        check(AppCore.matchIpAllowlist("fe80::/64", "fe80::1a2b:3c4d%wlan0"), "IPv6 CIDR with zone match failed");
+        check(!AppCore.matchIpAllowlist("fe80::/64", "fd00::1"), "IPv6 CIDR miss failed");
+        check(AppCore.matchIpAllowlist("127.0.0.1, ::1", "0:0:0:0:0:0:0:1"), "IPv6 loopback match failed");
+        check(!AppCore.matchIpAllowlist("0.0.0.0/0", "192.168.1.50"), "IPv4 /0 wildcard MUST be rejected");
+        check(!AppCore.matchIpAllowlist("::/0", "fe80::1"), "IPv6 /0 wildcard MUST be rejected");
+        check(!AppCore.matchIpAllowlist("10.0.0.0/33", "10.0.0.1"), "Invalid IPv4 prefix >32 MUST be rejected");
+        check(!AppCore.matchIpAllowlist("fe80::/129", "fe80::1"), "Invalid IPv6 prefix >128 MUST be rejected");
+        check(!AppCore.matchIpAllowlist("localhost, evil.example.com", "127.0.0.1"), "Hostnames MUST be rejected");
+
+        // 3. Prefix sanitization, receipt label allowlist, formatting & Line math
+        check("S27".equals(Db.sanitizePrefix("s27")), "Prefix uppercase failed");
+        check("S27-POS_1".equals(Db.sanitizePrefix("s27-pos_1;!")), "Prefix sanitize special chars failed");
+        String longSan = Db.sanitizePrefix("s27-pos_1; DROP TABLE");
+        check(longSan.length() == 12 && longSan.matches("[A-Z0-9_-]{12}"), "Prefix max-length & charset failed: " + longSan);
+        check("S27".equals(Db.sanitizePrefix("!!!")), "Empty fallback prefix failed");
+        check("收執聯".equals(AppCore.normalizeReceiptLabel("收執聯", "收執聯")), "Valid receipt label failed");
+        check("存根聯".equals(AppCore.normalizeReceiptLabel("存根聯", "收執聯")), "Valid stub label failed");
+        check("收執聯".equals(AppCore.normalizeReceiptLabel("偽造免費兌換券", "收執聯")), "Spoofed receipt label MUST fall back");
+        check(AppCore.isStubLabel("存根聯") && !AppCore.isStubLabel("收執聯"), "isStubLabel failed");
+        Db.Line line = new Db.Line("服飾", "紀念T", 500, 3, 50);
+        check(line.amount() == 1500 && "服飾\u0001紀念T".equals(line.key()), "Db.Line calculation failed");
+        check("12,500".equals(ReceiptRenderer.fmt(12500)), "ReceiptRenderer.fmt failed");
+        check("2.0.0".equals(AppCore.APP_VERSION) && "v1".equals(AppCore.API_VERSION), "Version constants mismatch");
+
+        // 4. Cross-language HMAC-SHA256 vectors printed for Python verification
+        byte[] key = "sitcon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".getBytes("UTF-8");
+        String[][] vecs = {
+                {"GET", "/api/v1/health", ""},
+                {"GET", "/api/v1/events?sinceId=42&limit=100", ""},
+                {"POST", "/api/v1/inventory/adjust", "{\"cat\":\"服飾\",\"name\":\"SITCON 2027 紀念 T (M)\",\"delta\":15}"},
+                {"DELETE", "/api/v1/coupons/VIP2027", ""}
+        };
+        for (int i = 0; i < vecs.length; i++) {
+            String h = AppCore.computeExtHmacHex(key, vecs[i][0], vecs[i][1], "1796245000", "a1b2c3d4e5f60718293a4b5c6d7e8f90", vecs[i][2].getBytes("UTF-8"));
+            System.out.println("VEC_" + i + "=" + h);
+        }
+        System.out.println("UNIT_QA=PASS");
+    }
+
+    private static void runTlsEchoServer(String caPemPath, String leafDerPath, String apiKey, int maxConns) throws Exception {
+        LocalTls.TlsBundle b = LocalTls.generateEphemeral(Arrays.asList("192.168.1.108", "10.0.0.5"));
+        try (FileOutputStream fos = new FileOutputStream(caPemPath)) {
+            fos.write(b.pem.getBytes("UTF-8"));
+        }
+        try (FileOutputStream fos = new FileOutputStream(leafDerPath)) {
+            fos.write(b.certDer);
+        }
+        SSLContext sc = LocalTls.createSslContext(b);
+        SSLServerSocket ss = (SSLServerSocket) sc.getServerSocketFactory()
+                .createServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+        LocalTls.hardenServerSocket(ss);
+
+        System.out.println("PORT=" + ss.getLocalPort());
+        System.out.println("FP_HEX=" + b.sha256Hex);
+        System.out.println("PROTOS=" + Arrays.toString(ss.getEnabledProtocols()));
+        System.out.println("SUITES=" + Arrays.toString(ss.getEnabledCipherSuites()));
+        System.out.flush();
+
+        byte[] keyBytes = apiKey.getBytes("UTF-8");
+        for (int i = 0; i < maxConns; i++) {
+            try (SSLSocket s = (SSLSocket) ss.accept()) {
+                s.setSoTimeout(5000);
+                s.startHandshake();
+                BufferedReader br = new BufferedReader(new InputStreamReader(s.getInputStream(), "ISO-8859-1"));
+                String reqLine = br.readLine();
+                if (reqLine == null) continue;
+                String[] parts = reqLine.split(" ");
+                String method = parts.length >= 1 ? parts[0] : "GET";
+                String target = parts.length >= 2 ? parts[1] : "/";
+                Map<String, String> hdrs = new HashMap<String, String>();
+                String ln;
+                while ((ln = br.readLine()) != null && ln.length() > 0) {
+                    int c = ln.indexOf(':');
+                    if (c > 0) hdrs.put(ln.substring(0, c).trim().toLowerCase(Locale.US), ln.substring(c + 1).trim());
+                }
+                int cl = hdrs.containsKey("content-length") ? Integer.parseInt(hdrs.get("content-length")) : 0;
+                char[] cb = new char[cl];
+                int got = 0;
+                while (got < cl) {
+                    int n = br.read(cb, got, cl - got);
+                    if (n < 0) break;
+                    got += n;
+                }
+                byte[] bodyBytes = new String(cb, 0, got).getBytes("ISO-8859-1");
+                String xTs = hdrs.getOrDefault("x-timestamp", "");
+                String xNonce = hdrs.getOrDefault("x-nonce", "");
+                String xSig = hdrs.getOrDefault("x-signature", "");
+                boolean hmacOk = false;
+                if (xSig.length() == 64 && xTs.length() > 0 && xNonce.length() >= 16) {
+                    String expected = AppCore.computeExtHmacHex(keyBytes, method, target, xTs, xNonce, bodyBytes);
+                    hmacOk = expected.equalsIgnoreCase(xSig);
+                }
+                String body = "{\"ok\":true,\"hmacOk\":" + hmacOk
+                        + ",\"tls\":\"" + s.getSession().getProtocol()
+                        + "\",\"cipher\":\"" + s.getSession().getCipherSuite()
+                        + "\",\"target\":\"" + target + "\"}";
+                byte[] outBytes = body.getBytes("UTF-8");
+                String resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: "
+                        + outBytes.length + "\r\nConnection: close\r\n\r\n";
+                s.getOutputStream().write(resp.getBytes("ISO-8859-1"));
+                s.getOutputStream().write(outBytes);
+                s.getOutputStream().flush();
+            } catch (Exception ignored) {
+                // Negative pin-mismatch tests intentionally abort TLS connection right after handshake
+            }
+        }
+        ss.close();
+    }
+}

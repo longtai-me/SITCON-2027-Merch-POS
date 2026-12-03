@@ -1,0 +1,406 @@
+package org.sitcon.merch;
+
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.DashPathEffect;
+import android.graphics.Paint;
+import android.graphics.Typeface;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+
+/** SITCON 2027 紀念品攤位 58mm（384 dots）熱感紙收據與結帳報表繪製器。 */
+public class ReceiptRenderer {
+    static final int W = 384, M = 8, INDENT = M + 12;
+
+    final Canvas c;
+    final Bitmap bmp;
+    int y = 0;
+    final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private ReceiptRenderer() { this(2400); }
+
+    private ReceiptRenderer(int maxH) {
+        bmp = Bitmap.createBitmap(W, maxH, Bitmap.Config.ARGB_8888);
+        bmp.eraseColor(Color.WHITE);
+        c = new Canvas(bmp);
+        p.setColor(Color.BLACK);
+    }
+
+    public static Bitmap render(Db.Order o, String copyLabel, String title, String footer, Bitmap logo, boolean testWatermark) {
+        return render(o, copyLabel, title, footer, logo, testWatermark, Printer.DEFAULT_DENSITY);
+    }
+
+    public static Bitmap render(Db.Order o, String copyLabel, String title, String footer, Bitmap logo, boolean testWatermark, int density) {
+        int footerLines = (footer != null && footer.length() > 0) ? (footer.split("\n").length + 2) : 1;
+        int estH = Math.max(1200, Math.min(16000, o.lines.size() * 84 + footerLines * 32 + 760));
+        ReceiptRenderer x = new ReceiptRenderer(estH);
+        try {
+            x.y = 0;
+            if (logo != null) {
+                x.c.drawBitmap(logo, (W - logo.getWidth()) / 2f, x.y, null);
+                x.y += logo.getHeight() + 6;
+            } else if (title != null && title.length() > 0) {
+                x.center(title, 26, true);
+                x.y += 4;
+            }
+            x.center("紀念品購買明細", 32, true);
+            if (copyLabel != null && copyLabel.length() > 0) x.center("（" + copyLabel + "）", 20, false);
+            x.y += 4;
+            x.kv("單號", o.no, 22, true);
+            x.kv("時間", new SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.TAIWAN).format(new Date(o.ts)), 20, false);
+            x.dash();
+
+            String lastCat = null;
+            int totalQty = 0;
+            for (Db.Line l : o.lines) {
+                totalQty += l.qty;
+                if (l.cat.length() > 0 && !l.cat.equals(lastCat)) {
+                    if (lastCat != null) x.y += 6;
+                    x.leftAt(M, "【" + l.cat + "】", 19, true);
+                    x.y += 2;
+                }
+                lastCat = l.cat;
+                int itemX = l.cat.length() > 0 ? INDENT : M;
+                x.kvAt(itemX, l.name, "$" + fmt(l.amount()), 23, false);
+                if (l.qty != 1) {
+                    x.y -= 2;
+                    x.leftAt(itemX, "$" + fmt(l.price) + " × " + l.qty, 19, false);
+                }
+                x.y += 3;
+            }
+
+            x.solid();
+            if (o.discount > 0 || (o.couponCode != null && o.couponCode.length() > 0)) {
+                x.kvAt(M, "小計（共 " + totalQty + " 件）", "$" + fmt(o.subtotal), 21, false);
+                String dLbl = (o.couponCode != null && o.couponCode.length() > 0)
+                        ? ("折扣碼 " + o.couponCode)
+                        : "折扣優惠";
+                x.kvAt(M, dLbl, "-$" + fmt(o.discount), 21, false);
+            } else {
+                x.kvAt(M, "商品件數", "共 " + totalQty + " 件", 20, false);
+            }
+            x.kvFit("合計", "NT$ " + fmt(o.total), 32, 22, true);
+            x.kvAt(M, "付款方式", o.method, 22, false);
+            if ("現金".equals(o.method) && o.paid > 0) {
+                x.kvAt(M, "實收金額", "$" + fmt(o.paid), 21, false);
+                x.kvAt(M, "找零", "$" + fmt(o.changeAmt), 23, true);
+            }
+            if (o.cashier.length() > 0) x.kvAt(M, "攤位人員", o.cashier, 20, false);
+            if (o.note.length() > 0) x.wrap("備註：" + o.note, 20);
+            x.dash();
+            if (footer != null && footer.length() > 0) x.wrapCenter(footer, 18);
+            if (o.voided) {
+                x.y += 8;
+                x.box("作　廢", 44);
+                if (o.voidReason.length() > 0) x.center("原因：" + o.voidReason, 20, false);
+                if (o.voidBy != null && o.voidBy.length() > 0) x.center("作廢人員：" + o.voidBy, 18, false);
+            }
+            x.y += 4;
+            int outH = Math.max(1, Math.min(x.y, x.bmp.getHeight()));
+            Bitmap out = Bitmap.createBitmap(x.bmp, 0, 0, W, outH);
+            applyInkDensity(out, density);
+            if (testWatermark) applyWatermark(out, "測試");
+            return out;
+        } finally {
+            if (!x.bmp.isRecycled()) x.bmp.recycle();
+        }
+    }
+
+    public static Bitmap renderDoc(java.util.List<Object[]> ops, Bitmap logo, boolean testWatermark) {
+        return renderDoc(ops, logo, testWatermark, Printer.DEFAULT_DENSITY);
+    }
+
+    public static Bitmap renderDoc(java.util.List<Object[]> ops, Bitmap logo, boolean testWatermark, int density) {
+        ReceiptRenderer x = new ReceiptRenderer(Math.min(16000, Math.max(900, ops.size() * 64 + 600)));
+        try {
+            x.y = 0;
+            if (logo != null) { x.c.drawBitmap(logo, (W - logo.getWidth()) / 2f, x.y, null); x.y += logo.getHeight() + 6; }
+            for (Object[] o : ops) {
+                String k = (String) o[0];
+                if (k.equals("center")) x.center((String) o[1], ((Number) o[2]).floatValue(), (Boolean) o[3]);
+                else if (k.equals("left")) x.left((String) o[1], ((Number) o[2]).floatValue());
+                else if (k.equals("kv")) x.kv((String) o[1], (String) o[2], ((Number) o[3]).floatValue(), (Boolean) o[4]);
+                else if (k.equals("wrap")) x.wrap((String) o[1], ((Number) o[2]).floatValue());
+                else if (k.equals("dash")) x.dash();
+                else if (k.equals("solid")) x.solid();
+                else if (k.equals("gap")) x.y += ((Number) o[1]).intValue();
+                if (x.y > x.bmp.getHeight() - 80) break;
+            }
+            x.y += 4;
+            int outH = Math.max(1, Math.min(x.y, x.bmp.getHeight()));
+            Bitmap out = Bitmap.createBitmap(x.bmp, 0, 0, W, outH);
+            applyInkDensity(out, density);
+            if (testWatermark) applyWatermark(out, "測試");
+            return out;
+        } finally {
+            if (!x.bmp.isRecycled()) x.bmp.recycle();
+        }
+    }
+
+    /**
+     * 依 1..5 級墨水濃度將抗鋸齒灰階收據轉為純 1-bit 黑白點陣：
+     * - 低濃度（1/2）收緊二值化門檻，消除抗鋸齒肥邊，並僅對粗筆畫內部（非細筆畫邊緣）減熱防糊，讓中文字極度銳利。
+     * - 標準（3）維持清晰實心筆畫；高濃度（4/5）放寬門檻加粗筆畫，適合淡色熱感紙。
+     */
+    public static void applyInkDensity(Bitmap bmp, int density) {
+        if (bmp == null) return;
+        int d = Math.max(1, Math.min(5, density));
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        if (w <= 0 || h <= 0) return;
+
+        int threshold;
+        switch (d) {
+            case 1: threshold = 58; break;   // 極淡銳利（僅留筆畫核心，不肥邊）
+            case 2: threshold = 88; break;   // 偏淡清晰（推薦熱感紙預設）
+            case 3: threshold = 118; break;  // 標準
+            case 4: threshold = 158; break;  // 偏濃
+            default: threshold = 202; break; // 極濃
+        }
+
+        int[] px = new int[w * h];
+        bmp.getPixels(px, 0, w, 0, 0, w, h);
+        boolean[] blk = new boolean[w * h];
+        for (int i = 0; i < px.length; i++) {
+            int c = px[i];
+            int lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000;
+            blk[i] = lum < threshold;
+        }
+
+        if (d <= 2) {
+            // 僅對 4 鄰域全黑的「粗筆畫／色塊內部」進行防熱擴散散點，完全保留所有 1~2px 細筆畫
+            boolean[] out = blk.clone();
+            for (int y = 1; y < h - 1; y++) {
+                int row = y * w;
+                for (int x = 1; x < w - 1; x++) {
+                    int i = row + x;
+                    if (!blk[i]) continue;
+                    if (blk[i - 1] && blk[i + 1] && blk[i - w] && blk[i + w]) {
+                        boolean lighten = (d == 1)
+                                ? (((x + y) & 1) == 1)             // 級別 1：粗心內部 50% 減熱
+                                : ((x & 1) == 1 && (y & 1) == 1);  // 級別 2：粗心內部 75% 減熱
+                        if (lighten) out[i] = false;
+                    }
+                }
+            }
+            blk = out;
+        } else if (d == 5) {
+            // 極濃：對原灰階極暗核心做輕微水平補墨（僅當相鄰已有筆畫）
+            boolean[] out = blk.clone();
+            for (int y = 0; y < h; y++) {
+                int row = y * w;
+                for (int x = 1; x < w; x++) {
+                    int i = row + x;
+                    if (!blk[i] && blk[i - 1]) {
+                        int c = px[i];
+                        int lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000;
+                        if (lum < 230) out[i] = true;
+                    }
+                }
+            }
+            blk = out;
+        }
+
+        for (int i = 0; i < px.length; i++) {
+            px[i] = blk[i] ? Color.BLACK : Color.WHITE;
+        }
+        bmp.setPixels(px, 0, w, 0, 0, w, h);
+    }
+
+    public static void applyWatermark(Bitmap bmp, String label) {
+        if (bmp == null || label == null || label.length() == 0) return;
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        if (w <= 0 || h <= 0) return;
+
+        Bitmap mask = Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8);
+        Canvas mc = new Canvas(mask);
+        Paint mp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        mp.setColor(Color.BLACK);
+        mp.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        mp.setTextSize(128f);
+        mp.setTextAlign(Paint.Align.CENTER);
+        mp.setLetterSpacing(0.12f);
+
+        Paint.FontMetrics fm = mp.getFontMetrics();
+        float yOff = -(fm.ascent + fm.descent) / 2f;
+
+        int stepY = 270;
+        int startY = h < 320 ? (h / 2) : 175;
+        for (int cy = startY; cy < h - 40 || cy == startY; cy += stepY) {
+            mc.save();
+            mc.translate(w / 2f, cy);
+            mc.rotate(-28f);
+            mc.drawText(label, 0, yOff, mp);
+            mc.restore();
+            if (h < 320) break;
+        }
+
+        java.nio.ByteBuffer mBuf = java.nio.ByteBuffer.allocate(w * h);
+        mask.copyPixelsToBuffer(mBuf);
+        byte[] mBytes = mBuf.array();
+        mask.recycle();
+
+        int[] px = new int[w * h];
+        bmp.getPixels(px, 0, w, 0, 0, w, h);
+        boolean[] fg = new boolean[w * h];
+        for (int i = 0; i < px.length; i++) {
+            int c = px[i];
+            int lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000;
+            fg[i] = lum < 210;
+        }
+
+        for (int y = 0; y < h; y++) {
+            int row = y * w;
+            for (int x = 0; x < w; x++) {
+                int idx = row + x;
+                if ((mBytes[idx] & 0xFF) < 128) continue;
+                if (fg[idx]
+                        || (x > 0 && fg[idx - 1]) || (x + 1 < w && fg[idx + 1])
+                        || (y > 0 && fg[idx - w]) || (y + 1 < h && fg[idx + w])) {
+                    continue;
+                }
+                boolean edge = (x < 2 || x >= w - 2 || y < 2 || y >= h - 2)
+                        || (mBytes[idx - 2] & 0xFF) < 128 || (mBytes[idx + 2] & 0xFF) < 128
+                        || (mBytes[idx - 2 * w] & 0xFF) < 128 || (mBytes[idx + 2 * w] & 0xFF) < 128;
+                boolean dot = edge ? (((x + y) & 1) == 0) : ((x & 1) == 0 && (y & 1) == 0);
+                if (dot) px[idx] = Color.BLACK;
+            }
+        }
+        bmp.setPixels(px, 0, w, 0, 0, w, h);
+    }
+
+    static String fmt(int n) { return String.format(Locale.US, "%,d", n); }
+
+    void font(float size, boolean bold) {
+        p.setTextSize(size);
+        p.setTypeface(Typeface.create(Typeface.SANS_SERIF, bold ? Typeface.BOLD : Typeface.NORMAL));
+        p.setFakeBoldText(false);
+    }
+
+    float base(float size) { Paint.FontMetrics fm = p.getFontMetrics(); return -fm.ascent + (size * 1.3f - (fm.descent - fm.ascent)) / 2f; }
+
+    void center(String s, float size, boolean bold) {
+        font(size, bold); p.setTextAlign(Paint.Align.CENTER);
+        c.drawText(fit(s, W - 2 * M), W / 2f, y + base(size), p);
+        y += Math.round(size * 1.3f);
+    }
+
+    /** 補償全形左括號（如【、（、「）字型內建左側留白，讓視覺墨水邊緣精準貼齊目標欄位。 */
+    float opticalLeftX(String s, float targetX) {
+        if (s == null || s.length() == 0) return targetX;
+        char ch = s.charAt(0);
+        if (ch == '【' || ch == '（' || ch == '「' || ch == '『' || ch == '〔') {
+            android.graphics.Rect r = new android.graphics.Rect();
+            p.getTextBounds(s, 0, 1, r);
+            if (r.left > 0) return Math.max(0f, targetX - r.left);
+        }
+        return targetX;
+    }
+
+    void left(String s, float size) {
+        if (s != null && s.startsWith("  ")) {
+            leftAt(INDENT, s.trim(), size, false);
+        } else {
+            leftAt(M, s == null ? "" : s, size, false);
+        }
+    }
+
+    void leftAt(float xPos, String s, float size, boolean bold) {
+        font(size, bold); p.setTextAlign(Paint.Align.LEFT);
+        float drawX = opticalLeftX(s, xPos);
+        c.drawText(fit(s, W - M - drawX), drawX, y + base(size), p);
+        y += Math.round(size * 1.3f);
+    }
+
+    void kv(String k, String v, float size, boolean bold) {
+        if (k != null && k.startsWith("  ")) {
+            kvAt(INDENT, k.trim(), v, size, bold);
+        } else {
+            kvAt(M, k == null ? "" : k, v, size, bold);
+        }
+    }
+
+    void kvAt(float xPos, String k, String v, float size, boolean bold) {
+        font(size, bold);
+        float vw = p.measureText(v);
+        p.setTextAlign(Paint.Align.RIGHT);
+        c.drawText(v, W - M, y + base(size), p);
+        p.setTextAlign(Paint.Align.LEFT);
+        float drawX = opticalLeftX(k, xPos);
+        c.drawText(fit(k, Math.max(20f, W - M - drawX - vw - 12f)), drawX, y + base(size), p);
+        y += Math.round(size * 1.3f);
+    }
+
+    /** 左右對齊且自動微調字級，確保重要欄位（如合計金額）絕不被截斷成「…」。 */
+    void kvFit(String k, String v, float size, float minSize, boolean bold) {
+        float s = size;
+        float maxW = W - 2 * M;
+        while (s > minSize) {
+            font(s, bold);
+            if (p.measureText(k) + 12f + p.measureText(v) <= maxW) break;
+            s -= 2f;
+        }
+        kvAt(M, k, v, s, bold);
+    }
+
+    void wrap(String s, float size) {
+        font(size, false); p.setTextAlign(Paint.Align.LEFT);
+        for (String para : s.split("\n")) {
+            int st = 0;
+            while (st < para.length()) {
+                int n = p.breakText(para, st, para.length(), true, W - 2 * M, null);
+                if (n <= 0) n = 1;
+                c.drawText(para, st, st + n, M, y + base(size), p);
+                y += Math.round(size * 1.3f);
+                st += n;
+            }
+        }
+    }
+
+    void wrapCenter(String s, float size) {
+        font(size, false); p.setTextAlign(Paint.Align.CENTER);
+        for (String para : s.split("\n")) {
+            int st = 0;
+            while (st < para.length()) {
+                int n = p.breakText(para, st, para.length(), true, W - 2 * M, null);
+                if (n <= 0) n = 1;
+                c.drawText(para, st, st + n, W / 2f, y + base(size), p);
+                y += Math.round(size * 1.3f);
+                st += n;
+            }
+        }
+    }
+
+    String fit(String s, float w) {
+        if (p.measureText(s) <= w) return s;
+        int n = p.breakText(s, true, w - p.measureText("…"), null);
+        return s.substring(0, Math.max(0, n)) + "…";
+    }
+
+    void dash() {
+        y += 6;
+        Paint d = new Paint(); d.setColor(Color.BLACK); d.setStrokeWidth(2);
+        d.setPathEffect(new DashPathEffect(new float[]{8, 6}, 0));
+        c.drawLine(M, y, W - M, y, d);
+        y += 10;
+    }
+
+    void solid() {
+        y += 6;
+        Paint d = new Paint(); d.setColor(Color.BLACK); d.setStrokeWidth(3);
+        c.drawLine(M, y, W - M, y, d);
+        y += 10;
+    }
+
+    void box(String s, float size) {
+        font(size, true); p.setTextAlign(Paint.Align.CENTER);
+        float tw = p.measureText(s) + 40, h = size * 1.5f;
+        Paint d = new Paint(); d.setColor(Color.BLACK); d.setStyle(Paint.Style.STROKE); d.setStrokeWidth(4);
+        c.drawRect((W - tw) / 2f, y, (W + tw) / 2f, y + h, d);
+        Paint.FontMetrics fm = p.getFontMetrics();
+        c.drawText(s, W / 2f, y + h / 2f - (fm.ascent + fm.descent) / 2f, p);
+        y += Math.round(h) + 6;
+    }
+}

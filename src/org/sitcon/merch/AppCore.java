@@ -1,0 +1,2721 @@
+package org.sitcon.merch;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.database.sqlite.SQLiteDatabase;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Date;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+import javax.crypto.Mac;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+import javax.crypto.spec.SecretKeySpec;
+
+/**
+ * SITCON 2027 紀念品攤位共享核心：
+ * 統一管理商品目錄（含庫存）、優惠券折扣碼、SQLite 訂單、結帳報表、B1 優先雙向容錯印表機與網頁主機。
+ */
+public class AppCore {
+    public static final String APP_VERSION = "2.0.0";
+    public static final String API_VERSION = "v1";
+    public static final String ORG = "SITCON 2027 學生計算機年會 · 紀念品攤位";
+    public static final String[] METHODS = {"現金", "LINE Pay", "轉帳", "其他"};
+    public static final int DEFAULT_WEB_PORT = 8081;
+    public static final long WEB_RELOCK_MS = 10 * 60 * 1000L;
+    public static final long WEB_SESSION_MAX_MS = 12 * 60 * 60 * 1000L;
+    public static final long WEB_LOGIN_POLL_TTL_MS = 18 * 1000L;
+    public static final int MAX_PENDING_LOGINS = 8;
+    public static final long LOGIN_REQ_COOLDOWN_MS = 3000L;
+    public static final int MAX_ITEM_PRICE = 100000;
+    public static final int MAX_ITEM_QTY = 999;
+    public static final int MAX_ORDER_LINES = 100;
+    public static final int MAX_ORDER_TOTAL = 100000000;
+    private static final int PIN_PBKDF2_ITERS_LEGACY = 10000;
+    private static final int PIN_PBKDF2_ITERS = 100000;
+    private static final String PIN_HASH_V2_PREFIX = "p2:";
+    private static final String CARD_HASH_PREFIX = "h1:";
+
+    public static final int REV_ORDERS   = 1;
+    public static final int REV_CATALOG  = 2;
+    public static final int REV_COUPONS  = 4;
+    public static final int REV_PRINTER  = 8;
+    public static final int REV_SETTINGS = 16;
+    public static final int REV_STAFF    = 32;
+    public static final int REV_ALL      = 0x3F;
+
+    public interface WebLoginListener {
+        void onWebLoginStateChanged();
+    }
+
+    public interface DataChangeListener {
+        void onDataChanged(long rev, int flags);
+    }
+
+    public static class StateChangeSnapshot {
+        public final long rev;
+        public final int flags;
+        public StateChangeSnapshot(long rev, int flags) {
+            this.rev = rev;
+            this.flags = flags;
+        }
+    }
+
+    public static class Category {
+        public String name;
+        public List<Db.Line> items = new ArrayList<Db.Line>();
+    }
+
+    public static class Coupon {
+        public String code;
+        public boolean isPercent;
+        public int value;      // 固定折抵金額，或百分比（例如 10 代表折抵 10% = 九折）
+        public String label;
+        public int maxUses;    // <= 0 表示不限次數
+    }
+
+    public static class CouponResult {
+        public boolean ok;
+        public String code = "";
+        public String label = "";
+        public int discount;
+        public int used;
+        public int maxUses;
+        public String error = "";
+    }
+
+    public static class PendingWebLogin {
+        public static final String ST_PENDING = "pending";
+        public static final String ST_APPROVED = "approved";
+        public static final String ST_CANCELLED = "cancelled";
+
+        public final String reqId;
+        public final String code;
+        public final String clientIp;
+        public final long createdAt;
+        public volatile long lastPollAt;
+        public volatile String status = ST_PENDING;
+        public volatile String sessionToken = "";
+        public volatile boolean tokenConsumed;
+        public volatile String staffSid = "";
+        public volatile String staffName = "";
+
+        public PendingWebLogin(String reqId, String code, String clientIp, long now) {
+            this.reqId = reqId;
+            this.code = code;
+            this.clientIp = clientIp == null ? "" : clientIp;
+            this.createdAt = now;
+            this.lastPollAt = now;
+        }
+    }
+
+    public static class PollResult {
+        public final String status;
+        public final String code;
+        public final String sessionToken;
+        public final String staffSid;
+        public final String staffName;
+
+        public PollResult(String status, String code, String sessionToken, String staffSid, String staffName) {
+            this.status = status;
+            this.code = code;
+            this.sessionToken = sessionToken;
+            this.staffSid = staffSid;
+            this.staffName = staffName;
+        }
+    }
+
+    public static class WebSession {
+        public final String token;
+        public final String sid;
+        public final String name;
+        public final String clientIp;
+        public final long createdAt;
+        public volatile long lastActiveAt;
+
+        public WebSession(String token, String sid, String name, String clientIp, long now) {
+            this.token = token;
+            this.sid = sid;
+            this.name = name;
+            this.clientIp = clientIp == null ? "" : clientIp;
+            this.createdAt = now;
+            this.lastActiveAt = now;
+        }
+    }
+
+    public static class CheckoutException extends Exception {
+        public CheckoutException(String msg) { super(msg); }
+    }
+
+    public static class CheckoutOutcome {
+        public final Db.Order order;
+        public final boolean deduplicated;
+
+        public CheckoutOutcome(Db.Order order, boolean deduplicated) {
+            this.order = order;
+            this.deduplicated = deduplicated;
+        }
+    }
+
+    private static class IdempEntry {
+        final long orderId;
+        final long createdAt;
+        IdempEntry(long orderId, long createdAt) {
+            this.orderId = orderId;
+            this.createdAt = createdAt;
+        }
+    }
+
+    public static class Report {
+        public String title, period;
+        public boolean allTime;
+        public long from, to;
+        public List<Db.Order> all = new ArrayList<Db.Order>();
+        public List<Db.Order> valid = new ArrayList<Db.Order>();
+        public List<Db.Order> voided = new ArrayList<Db.Order>();
+        public int total, cashTotal, totalDiscount, totalQty, voidTotal;
+        public Map<String, int[]> byMethod = new LinkedHashMap<String, int[]>(); // {筆數, 金額}
+        public Map<String, Map<String, int[]>> byCategory = new LinkedHashMap<String, Map<String, int[]>>(); // {售出數, 金額, 剩餘庫存(-1不限)}
+        public Map<String, int[]> byCoupon = new LinkedHashMap<String, int[]>(); // {次數, 折抵總額}
+        public Map<String, int[]> byHour = new TreeMap<String, int[]>();         // HH:00 -> {筆數, 金額}
+        public String firstNo = "", lastNo = "";
+    }
+
+    private static volatile AppCore instance;
+
+    public final Context ctx;
+    public final Db db;
+    public final Printer printer;
+    public final SharedPreferences sp;
+    public final Bitmap logoBw;
+
+    private volatile Db.Staff currentStaff;
+    private volatile WebServer webServer;
+    private volatile boolean webRunning;
+    private volatile int webPort = DEFAULT_WEB_PORT;
+    private volatile String webError = "";
+
+    private static class PinGrant {
+        final String clientIp;
+        final int pinVersion;
+        final long createdAt;
+        PinGrant(String clientIp, int pinVersion, long createdAt) {
+            this.clientIp = clientIp == null ? "" : clientIp;
+            this.pinVersion = pinVersion;
+            this.createdAt = createdAt;
+        }
+    }
+
+    private final SecureRandom rng = new SecureRandom();
+    private final Object webAuthLock = new Object();
+    private final Object checkoutLock = new Object();
+    private final Map<String, PendingWebLogin> pendingLogins = new LinkedHashMap<String, PendingWebLogin>();
+    private final Map<String, Long> lastLoginReqByIp = new HashMap<String, Long>();
+    private final Map<String, WebSession> webSessions = new LinkedHashMap<String, WebSession>();
+    private final Map<String, PinGrant> pinGrants = new LinkedHashMap<String, PinGrant>();
+    private volatile int pinVersion = 1;
+    private final Map<String, IdempEntry> recentIdempKeys = new LinkedHashMap<String, IdempEntry>();
+    private volatile String latestPendingReqId = "";
+    private volatile WebLoginListener webLoginListener;
+    private volatile DataChangeListener dataChangeListener;
+    private final Object stateChangeLock = new Object();
+    private long stateRev = 1L;
+    private final int[] revHistoryFlags = new int[64];
+    private volatile long localIpCacheAt;
+    private volatile Set<String> localIpCache = Collections.emptySet();
+    private volatile LocalTls.TlsBundle tlsBundle;
+
+    private AppCore(Context c) {
+        this.ctx = c.getApplicationContext();
+        this.db = new Db(this.ctx);
+        this.sp = this.ctx.getSharedPreferences("sitcon_cfg", Context.MODE_PRIVATE);
+        this.printer = new Printer();
+        this.printer.bind(this.ctx);
+        this.printer.setStateListener(new Runnable() {
+            @Override public void run() { notifyDataChanged(REV_PRINTER); }
+        });
+        Bitmap bw = null;
+        try { bw = BitmapFactory.decodeStream(this.ctx.getAssets().open("logo_bw.png")); } catch (Exception ignored) {}
+        this.logoBw = bw;
+        migrateLegacySecurity();
+    }
+
+    public static AppCore get(Context c) {
+        if (instance == null) {
+            synchronized (AppCore.class) {
+                if (instance == null) instance = new AppCore(c);
+            }
+        }
+        return instance;
+    }
+
+    public void setCurrentStaff(Db.Staff st) { this.currentStaff = st; }
+    public Db.Staff getCurrentStaff() { return this.currentStaff; }
+    public String currentStaffName() {
+        Db.Staff s = this.currentStaff;
+        if (s == null) return "";
+        return (s.name != null && s.name.length() > 0) ? s.name : s.sid;
+    }
+
+    // ---------- 網頁主機生命週期與內建 HTTPS (TLS 1.2/1.3) ----------
+
+    public boolean webTlsEnabled() { return sp.getBoolean("web_tls_enabled", true); }
+
+    public void setWebTlsEnabled(boolean enabled, String actor, String source) {
+        sp.edit().putBoolean("web_tls_enabled", enabled).apply();
+        audit(actor, source, "WEB_TLS_TOGGLE", enabled ? "啟用內建 HTTPS (TLS)" : "切換為明文 HTTP");
+        notifyDataChanged(REV_SETTINGS);
+    }
+
+    public synchronized LocalTls.TlsBundle ensureTlsBundle() throws Exception {
+        if (tlsBundle == null) {
+            tlsBundle = LocalTls.loadOrCreate(ctx, sp, getLocalIpSet());
+        }
+        return tlsBundle;
+    }
+
+    public synchronized LocalTls.TlsBundle regenerateTlsCert(String actor, String source) throws Exception {
+        localIpCacheAt = 0L;
+        tlsBundle = LocalTls.regenerate(ctx, sp, getLocalIpSet());
+        String fpShort = tlsBundle.sha256Colon.length() > 23 ? (tlsBundle.sha256Colon.substring(0, 23) + "…") : tlsBundle.sha256Colon;
+        audit(actor, source, "TLS_CERT_ROTATE", "重建 HTTPS 憑證（" + fpShort + "）");
+        notifyDataChanged(REV_SETTINGS);
+        return tlsBundle;
+    }
+
+    public String getTlsFingerprintColon() {
+        try { return ensureTlsBundle().sha256Colon; } catch (Exception e) { return ""; }
+    }
+
+    public String getTlsFingerprintHex() {
+        try { return ensureTlsBundle().sha256Hex; } catch (Exception e) { return ""; }
+    }
+
+    public String getTlsPem() throws Exception {
+        return ensureTlsBundle().pem;
+    }
+
+    public boolean tlsCertMissingCurrentLanIp() {
+        try {
+            Set<String> san = ensureTlsBundle().sanIps;
+            for (String ip : getLanIpList()) {
+                if (!san.contains(ip)) return true;
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    public String webIpAllowlist() { return sp.getString("web_ip_allowlist", "").trim(); }
+
+    public void setWebIpAllowlist(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        if (s.length() > 2048) s = s.substring(0, 2048);
+        sp.edit().putString("web_ip_allowlist", s).apply();
+        notifyDataChanged(REV_SETTINGS);
+    }
+
+    /** 驗證來源 IP 是否符合網頁 POS 白名單（留空不限；本機 127.0.0.1/::1 永遠放行以利 USB adb forward）。 */
+    public boolean isWebIpAllowed(String clientIp) {
+        String raw = webIpAllowlist();
+        if (raw.length() == 0) return true;
+        if (matchIpAllowlist("127.0.0.1, ::1", clientIp)) return true;
+        return matchIpAllowlist(raw, clientIp);
+    }
+
+    public synchronized void startWebServer() throws Exception {
+        if (webRunning && webServer != null && webServer.isRunning()) return;
+        restartWebServer();
+    }
+
+    public synchronized void restartWebServer() throws Exception {
+        stopWebServer();
+        boolean useTls = webTlsEnabled();
+        LocalTls.TlsBundle bundle = useTls ? ensureTlsBundle() : null;
+        WebServer ws = new WebServer(this);
+        ws.start(DEFAULT_WEB_PORT, useTls, bundle);
+        this.webServer = ws;
+        this.webPort = ws.getPort();
+        this.webRunning = true;
+        this.webError = "";
+    }
+
+    public synchronized void stopWebServer() {
+        webRunning = false;
+        synchronized (stateChangeLock) { stateChangeLock.notifyAll(); }
+        if (webServer != null) {
+            try { webServer.stop(); } catch (Exception ignored) {}
+            webServer = null;
+        }
+        logoutAllWebSessions();
+    }
+
+    // ---------- 雙向即時狀態同步匯流排（NB55 ⇄ 網頁 POS ⇄ 外部 API） ----------
+
+    public void setDataChangeListener(DataChangeListener l) { this.dataChangeListener = l; }
+
+    public long getStateRev() {
+        synchronized (stateChangeLock) { return stateRev; }
+    }
+
+    public void notifyDataChanged(int flags) {
+        if (flags == 0) return;
+        long nextRev;
+        synchronized (stateChangeLock) {
+            nextRev = ++stateRev;
+            revHistoryFlags[(int) (nextRev & 63)] = flags;
+            stateChangeLock.notifyAll();
+        }
+        DataChangeListener l = this.dataChangeListener;
+        if (l != null) {
+            try { l.onDataChanged(nextRev, flags); } catch (Exception ignored) {}
+        }
+    }
+
+    /** 阻塞等待直到狀態版本號大於 sinceRev 或逾時（供網頁 /api/sync 長輪詢即時推送使用）。 */
+    public StateChangeSnapshot waitForStateChange(long sinceRev, long maxWaitMs) {
+        long deadline = System.currentTimeMillis() + Math.max(0L, maxWaitMs);
+        synchronized (stateChangeLock) {
+            while (stateRev == sinceRev && webRunning) {
+                long rem = deadline - System.currentTimeMillis();
+                if (rem <= 0L) break;
+                try { stateChangeLock.wait(rem); } catch (InterruptedException ie) { break; }
+            }
+            if (stateRev == sinceRev) return new StateChangeSnapshot(stateRev, 0);
+            int merged = 0;
+            if (sinceRev <= 0L || stateRev - sinceRev >= 64L) {
+                merged = REV_ALL;
+            } else {
+                for (long r = sinceRev + 1L; r <= stateRev; r++) {
+                    merged |= revHistoryFlags[(int) (r & 63)];
+                }
+            }
+            return new StateChangeSnapshot(stateRev, merged);
+        }
+    }
+
+    public boolean isWebRunning() { return webRunning && webServer != null && webServer.isRunning(); }
+    public boolean isWebTlsActive() { return isWebRunning() && webServer.isTlsActive(); }
+    public int getWebPort() { return webPort; }
+    public String getWebError() { return webError; }
+    public void setWebError(String err) { this.webError = err == null ? "" : err; }
+
+    // ---------- 安全性：PIN PBKDF2 雜湊、NFC 卡號 HMAC 雜湊、舊資料自動遷移 ----------
+
+    private void migrateLegacySecurity() {
+        // 1. 確保本機 NFC HMAC 金鑰存在
+        ensureCardHmacKey();
+        // 2. 遷移舊版明文 web_pin -> 鹽值 PBKDF2-HMAC-SHA256
+        String legacyPin = sp.getString("web_pin", "");
+        if (legacyPin != null && legacyPin.trim().length() > 0 && sp.getString("web_pin_hash", "").length() == 0) {
+            setWebPinInternal(legacyPin.trim(), false);
+        } else if (sp.contains("web_pin")) {
+            sp.edit().remove("web_pin").apply();
+        }
+        // 3. 遷移 SQLite 內舊版明文 NFC 卡號 -> 本機 HMAC 雜湊
+        try {
+            List<Db.Staff> all = db.allStaff();
+            boolean needMig = false;
+            for (Db.Staff s : all) {
+                if (s.card != null && s.card.length() > 0 && !s.card.startsWith(CARD_HASH_PREFIX)) {
+                    needMig = true;
+                    break;
+                }
+            }
+            if (needMig) {
+                SQLiteDatabase w = db.getWritableDatabase();
+                w.beginTransaction();
+                try {
+                    for (Db.Staff s : all) {
+                        if (s.card != null && s.card.length() > 0 && !s.card.startsWith(CARD_HASH_PREFIX)) {
+                            db.upsertStaff(s.sid, s.name, hashCardUid(s.card));
+                        }
+                    }
+                    w.setTransactionSuccessful();
+                } finally {
+                    w.endTransaction();
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static final String AAD_CARD_HMAC = "card_hmac_key";
+    private static final String AAD_EXT_API_KEY = "ext_api_key";
+
+    private synchronized byte[] ensureCardHmacKey() {
+        String enc = sp.getString("card_hmac_key_enc", "");
+        if (enc.length() > 0) {
+            byte[] k = LocalTls.unwrapSecret(ctx, sp, enc, AAD_CARD_HMAC);
+            if (k != null && k.length == 32) {
+                if (!LocalTls.isV2Blob(enc)) {
+                    try {
+                        sp.edit()
+                                .putString("card_hmac_key_enc", LocalTls.wrapSecret(ctx, sp, k, AAD_CARD_HMAC))
+                                .remove("vault_fb_aes_v1")
+                                .apply();
+                    } catch (Exception ignored) {}
+                }
+                return k;
+            }
+            // 絕不覆寫既有的 card_hmac_key_enc，避免暫時性 KeyStore 異常造成所有已綁卡管理員永久鎖死
+            throw new IllegalStateException("無法解密既有本機 NFC 金鑰，拒絕覆蓋以免鎖死管理員卡片");
+        }
+        // 遷移舊版明文 card_hmac_key -> AndroidKeyStore AES-GCM（v2 + AAD）加密保存
+        String legacyHex = sp.getString("card_hmac_key", "");
+        byte[] k = null;
+        if (legacyHex.length() == 64) {
+            byte[] parsed = fromHex(legacyHex);
+            if (parsed != null && parsed.length == 32) k = parsed;
+        }
+        if (k == null) {
+            k = new byte[32];
+            rng.nextBytes(k);
+        }
+        try {
+            String wrapped = LocalTls.wrapSecret(ctx, sp, k, AAD_CARD_HMAC);
+            sp.edit().putString("card_hmac_key_enc", wrapped).remove("card_hmac_key").remove("vault_fb_aes_v1").apply();
+        } catch (Exception e) {
+            throw new IllegalStateException("無法安全保護本機 NFC 金鑰", e);
+        }
+        return k;
+    }
+
+    public String hashCardUid(String rawUid) {
+        if (rawUid == null) return "";
+        String trimmed = rawUid.trim();
+        if (trimmed.length() == 0) return "";
+        if (trimmed.startsWith(CARD_HASH_PREFIX)) return trimmed;
+        String norm = trimmed.replace(":", "").replace("-", "").replace(" ", "").toUpperCase(Locale.US);
+        if (norm.length() == 0) return "";
+        byte[] key = ensureCardHmacKey();
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key, "HmacSHA256"));
+            byte[] out = mac.doFinal(norm.getBytes("UTF-8"));
+            return CARD_HASH_PREFIX + toHex(out);
+        } catch (Exception e) {
+            throw new IllegalStateException("NFC 卡號雜湊失敗", e);
+        } finally {
+            java.util.Arrays.fill(key, (byte) 0);
+        }
+    }
+
+    public Db.Staff staffByCardUid(String rawUid) {
+        if (rawUid == null || rawUid.trim().length() == 0) return null;
+        String hashed = hashCardUid(rawUid);
+        Db.Staff st = db.staffByCard(hashed);
+        if (st != null) return st;
+        // 相容備援：若仍有未遷移的舊明文列，命中即升級為雜湊
+        String norm = rawUid.trim().replace(":", "").replace(" ", "").toUpperCase(Locale.US);
+        st = db.staffByCard(norm);
+        if (st != null) {
+            db.upsertStaff(st.sid, st.name, hashed);
+            st.card = hashed;
+        }
+        return st;
+    }
+
+    public void bindStaffCard(String sid, String name, String rawUid) {
+        db.upsertStaff(sid, name, hashCardUid(rawUid));
+        notifyDataChanged(REV_STAFF);
+    }
+
+    public boolean hasWebPin() {
+        return sp.getString("web_pin_hash", "").length() > 0 && sp.getString("web_pin_salt", "").length() > 0;
+    }
+
+    public void setWebPin(String pin) {
+        setWebPinInternal(pin, true);
+    }
+
+    private void setWebPinInternal(String pin, boolean revokeSessions) {
+        String p = pin == null ? "" : pin.trim();
+        if (p.length() == 0) {
+            sp.edit().remove("web_pin").remove("web_pin_hash").remove("web_pin_salt").apply();
+        } else {
+            byte[] salt = new byte[16];
+            rng.nextBytes(salt);
+            byte[] hash = derivePinHash(p, salt, PIN_PBKDF2_ITERS);
+            sp.edit()
+                    .remove("web_pin")
+                    .putString("web_pin_salt", toHex(salt))
+                    .putString("web_pin_hash", PIN_HASH_V2_PREFIX + toHex(hash))
+                    .apply();
+        }
+        synchronized (webAuthLock) {
+            pinVersion++;
+            pinGrants.clear();
+        }
+        if (revokeSessions) logoutAllWebSessions();
+        notifyDataChanged(REV_SETTINGS | REV_STAFF);
+    }
+
+    public boolean verifyWebPin(String candidate) {
+        String storedHash = sp.getString("web_pin_hash", "");
+        String saltHex = sp.getString("web_pin_salt", "");
+        if (storedHash.length() == 0 || saltHex.length() == 0) return true;
+        if (candidate == null) return false;
+        String c = candidate.trim();
+        if (c.length() == 0 || c.length() > 128) return false;
+        boolean isV2 = storedHash.startsWith(PIN_HASH_V2_PREFIX);
+        String expectedHex = isV2 ? storedHash.substring(PIN_HASH_V2_PREFIX.length()) : storedHash;
+        byte[] salt = fromHex(saltHex);
+        byte[] expected = fromHex(expectedHex);
+        if (salt == null || expected == null || expected.length != 32) return false;
+        try {
+            byte[] actual = derivePinHash(c, salt, isV2 ? PIN_PBKDF2_ITERS : PIN_PBKDF2_ITERS_LEGACY);
+            boolean ok = MessageDigest.isEqual(expected, actual);
+            if (ok && !isV2) {
+                // 無縫升級舊版 10,000 次 PBKDF2 雜湊至 100,000 次
+                byte[] newSalt = new byte[16];
+                rng.nextBytes(newSalt);
+                byte[] newHash = derivePinHash(c, newSalt, PIN_PBKDF2_ITERS);
+                sp.edit()
+                        .putString("web_pin_salt", toHex(newSalt))
+                        .putString("web_pin_hash", PIN_HASH_V2_PREFIX + toHex(newHash))
+                        .apply();
+            }
+            return ok;
+        } catch (Exception e) {
+            // Fail-Closed：任何密碼學異常一律拒絕驗證
+            return false;
+        }
+    }
+
+    /** 簽發單次 PIN 驗證後的高熵 Grant Token（綁定來源 IP 與 PIN 版本，後續請求不再重跑 PBKDF2 也不傳明文 PIN）。 */
+    public String issuePinGrant(String clientIp) {
+        long now = System.currentTimeMillis();
+        String ip = clientIp == null ? "" : clientIp.trim();
+        String tok = randomHex(24);
+        synchronized (webAuthLock) {
+            java.util.Iterator<Map.Entry<String, PinGrant>> it = pinGrants.entrySet().iterator();
+            while (it.hasNext()) {
+                PinGrant g = it.next().getValue();
+                if (g.pinVersion != pinVersion || now - g.createdAt > WEB_SESSION_MAX_MS) it.remove();
+            }
+            if (pinGrants.size() >= 64) {
+                java.util.Iterator<String> first = pinGrants.keySet().iterator();
+                if (first.hasNext()) { first.next(); first.remove(); }
+            }
+            pinGrants.put(tok, new PinGrant(ip, pinVersion, now));
+        }
+        return tok;
+    }
+
+    public boolean verifyPinGrant(String token, String clientIp) {
+        if (!hasWebPin()) return true;
+        if (token == null || token.trim().length() == 0) return false;
+        long now = System.currentTimeMillis();
+        String ip = clientIp == null ? "" : clientIp.trim();
+        synchronized (webAuthLock) {
+            PinGrant g = pinGrants.get(token.trim());
+            if (g == null) return false;
+            if (g.pinVersion != pinVersion || now - g.createdAt > WEB_SESSION_MAX_MS) {
+                pinGrants.remove(token.trim());
+                return false;
+            }
+            return g.clientIp.length() == 0 || g.clientIp.equals(ip);
+        }
+    }
+
+    private static byte[] derivePinHash(String pin, byte[] salt, int iters) {
+        try {
+            PBEKeySpec spec = new PBEKeySpec(pin.toCharArray(), salt, iters, 256);
+            SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            byte[] out = skf.generateSecret(spec).getEncoded();
+            if (out == null || out.length != 32) throw new IllegalStateException("PBKDF2 length error");
+            return out;
+        } catch (Exception e) {
+            throw new IllegalStateException("PBKDF2 衍生失敗", e);
+        }
+    }
+
+    private static String toHex(byte[] b) {
+        StringBuilder sb = new StringBuilder(b.length * 2);
+        for (byte x : b) sb.append(String.format(Locale.US, "%02x", x & 0xFF));
+        return sb.toString();
+    }
+
+    private static byte[] fromHex(String hex) {
+        if (hex == null || (hex.length() & 1) != 0) return null;
+        int n = hex.length() / 2;
+        byte[] out = new byte[n];
+        try {
+            for (int i = 0; i < n; i++) {
+                out[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+            }
+            return out;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public Set<String> getLocalIpSet() {
+        long now = System.currentTimeMillis();
+        if (now - localIpCacheAt < 3000L && !localIpCache.isEmpty()) return localIpCache;
+        Set<String> set = new HashSet<String>();
+        set.add("127.0.0.1");
+        set.add("localhost");
+        set.add("::1");
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp()) continue;
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    String h = addr.getHostAddress();
+                    if (h != null) {
+                        int pct = h.indexOf('%');
+                        if (pct >= 0) h = h.substring(0, pct);
+                        set.add(h.toLowerCase(Locale.US));
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        localIpCache = set;
+        localIpCacheAt = now;
+        return set;
+    }
+
+    public List<String> getLanIpList() {
+        List<String> preferred = new ArrayList<String>();
+        List<String> others = new ArrayList<String>();
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback() || nif.isVirtual()) continue;
+                String name = nif.getName() == null ? "" : nif.getName().toLowerCase(Locale.US);
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                        String host = addr.getHostAddress();
+                        if (host == null || host.startsWith("169.254.")) continue;
+                        if (name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("eth") || name.startsWith("swlan")) {
+                            preferred.add(host);
+                        } else {
+                            others.add(host);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        List<String> out = new ArrayList<String>(preferred);
+        out.addAll(others);
+        return out;
+    }
+
+    public List<String> getLanUrls() {
+        int port = getWebPort();
+        String scheme = (isWebRunning() ? isWebTlsActive() : webTlsEnabled()) ? "https://" : "http://";
+        List<String> out = new ArrayList<String>();
+        for (String host : getLanIpList()) {
+            out.add(scheme + host + ":" + port);
+        }
+        return out;
+    }
+
+    // ---------- 網頁工作人員 NB55 授權與 Session ----------
+
+    public void setWebLoginListener(WebLoginListener l) { this.webLoginListener = l; }
+
+    private void notifyWebLoginChanged() {
+        WebLoginListener l = this.webLoginListener;
+        if (l != null) {
+            try { l.onWebLoginStateChanged(); } catch (Exception ignored) {}
+        }
+    }
+
+    public String randomHex(int bytes) {
+        byte[] b = new byte[bytes];
+        rng.nextBytes(b);
+        return toHex(b);
+    }
+
+    private void pruneWebAuthLocked(long now) {
+        java.util.Iterator<Map.Entry<String, PendingWebLogin>> it = pendingLogins.entrySet().iterator();
+        while (it.hasNext()) {
+            PendingWebLogin p = it.next().getValue();
+            if (PendingWebLogin.ST_PENDING.equals(p.status)) {
+                if (now - p.lastPollAt > WEB_LOGIN_POLL_TTL_MS || now - p.createdAt > 5 * 60 * 1000L) it.remove();
+            } else if (p.tokenConsumed || now - p.lastPollAt > 30 * 1000L) {
+                it.remove();
+            }
+        }
+        java.util.Iterator<Map.Entry<String, Long>> rit = lastLoginReqByIp.entrySet().iterator();
+        while (rit.hasNext()) {
+            if (now - rit.next().getValue().longValue() > 60 * 1000L) rit.remove();
+        }
+        java.util.Iterator<Map.Entry<String, WebSession>> sit = webSessions.entrySet().iterator();
+        while (sit.hasNext()) {
+            WebSession ws = sit.next().getValue();
+            if (now - ws.lastActiveAt > WEB_RELOCK_MS || now - ws.createdAt > WEB_SESSION_MAX_MS) sit.remove();
+        }
+        if (latestPendingReqId.length() > 0 && !pendingLogins.containsKey(latestPendingReqId)) {
+            latestPendingReqId = "";
+            for (PendingWebLogin p : pendingLogins.values()) {
+                if (PendingWebLogin.ST_PENDING.equals(p.status)) latestPendingReqId = p.reqId;
+            }
+        }
+    }
+
+    /** 建立網頁登入請求：限制同 IP 頻率與每 IP 僅保留 1 筆，全域上限防洪；達上限回傳 null。 */
+    public PendingWebLogin createWebLoginRequest(String clientIp) {
+        String ip = clientIp == null ? "" : clientIp.trim();
+        long now = System.currentTimeMillis();
+        PendingWebLogin req;
+        synchronized (webAuthLock) {
+            pruneWebAuthLocked(now);
+            Long prevAt = lastLoginReqByIp.get(ip);
+            if (prevAt != null && now - prevAt.longValue() < LOGIN_REQ_COOLDOWN_MS) {
+                for (PendingWebLogin existing : pendingLogins.values()) {
+                    if (PendingWebLogin.ST_PENDING.equals(existing.status) && existing.clientIp.equals(ip)) {
+                        existing.lastPollAt = now;
+                        return existing;
+                    }
+                }
+            }
+            // 移除同 IP 舊的未完成請求，避免單一裝置洗版
+            java.util.Iterator<Map.Entry<String, PendingWebLogin>> it = pendingLogins.entrySet().iterator();
+            while (it.hasNext()) {
+                PendingWebLogin p = it.next().getValue();
+                if (p.clientIp.equals(ip) && PendingWebLogin.ST_PENDING.equals(p.status)) it.remove();
+            }
+            int activePending = 0;
+            for (PendingWebLogin p : pendingLogins.values()) {
+                if (PendingWebLogin.ST_PENDING.equals(p.status)) activePending++;
+            }
+            if (activePending >= MAX_PENDING_LOGINS) return null;
+
+            req = new PendingWebLogin(randomHex(16), String.format(Locale.US, "%04d", rng.nextInt(10000)), ip, now);
+            pendingLogins.put(req.reqId, req);
+            lastLoginReqByIp.put(ip, Long.valueOf(now));
+            latestPendingReqId = req.reqId;
+        }
+        notifyWebLoginChanged();
+        return req;
+    }
+
+    /** 輪詢登入狀態：必須吻合原請求 IP；核准後的 sessionToken 僅發放一次即銷毀。 */
+    public PollResult pollWebLoginRequest(String reqId, String clientIp) {
+        String ip = clientIp == null ? "" : clientIp.trim();
+        long now = System.currentTimeMillis();
+        synchronized (webAuthLock) {
+            pruneWebAuthLocked(now);
+            PendingWebLogin p = (reqId != null && reqId.length() > 0) ? pendingLogins.get(reqId) : null;
+            if (p == null) return null;
+            if (p.clientIp.length() > 0 && !p.clientIp.equals(ip)) return null;
+            p.lastPollAt = now;
+            if (PendingWebLogin.ST_PENDING.equals(p.status)) {
+                return new PollResult(p.status, p.code, "", "", "");
+            }
+            if (PendingWebLogin.ST_APPROVED.equals(p.status)) {
+                if (p.tokenConsumed || p.sessionToken == null || p.sessionToken.length() == 0) {
+                    pendingLogins.remove(p.reqId);
+                    return null;
+                }
+                String tok = p.sessionToken;
+                String sid = p.staffSid;
+                String nm = p.staffName;
+                p.sessionToken = "";
+                p.tokenConsumed = true;
+                pendingLogins.remove(p.reqId);
+                return new PollResult(PendingWebLogin.ST_APPROVED, p.code, tok, sid, nm);
+            }
+            String st = p.status;
+            String code = p.code;
+            pendingLogins.remove(p.reqId);
+            return new PollResult(st, code, "", "", "");
+        }
+    }
+
+    public PendingWebLogin getActivePendingWebLogin() {
+        long now = System.currentTimeMillis();
+        synchronized (webAuthLock) {
+            pruneWebAuthLocked(now);
+            if (latestPendingReqId.length() > 0) {
+                PendingWebLogin p = pendingLogins.get(latestPendingReqId);
+                if (p != null && PendingWebLogin.ST_PENDING.equals(p.status)) return p;
+            }
+            PendingWebLogin latest = null;
+            for (PendingWebLogin p : pendingLogins.values()) {
+                if (PendingWebLogin.ST_PENDING.equals(p.status)) latest = p;
+            }
+            return latest;
+        }
+    }
+
+    /** 回傳目前所有待核准之網頁登入請求（依時間新至舊），供 NB55 精準挑選核對。 */
+    public List<PendingWebLogin> getPendingWebLogins() {
+        long now = System.currentTimeMillis();
+        List<PendingWebLogin> out = new ArrayList<PendingWebLogin>();
+        synchronized (webAuthLock) {
+            pruneWebAuthLocked(now);
+            for (PendingWebLogin p : pendingLogins.values()) {
+                if (PendingWebLogin.ST_PENDING.equals(p.status)) out.add(p);
+            }
+        }
+        Collections.reverse(out);
+        return out;
+    }
+
+    /** 嚴格核准指定 reqId：絕不自動退回核准其他請求，杜絕登入劫持。 */
+    public WebSession approveWebLogin(String reqId, Db.Staff staff) {
+        if (reqId == null || reqId.trim().length() == 0) return null;
+        long now = System.currentTimeMillis();
+        String sid = (staff != null && staff.sid != null && staff.sid.length() > 0) ? staff.sid : "STAFF";
+        String name = (staff != null && staff.name != null && staff.name.length() > 0) ? staff.name : sid;
+        WebSession sess;
+        synchronized (webAuthLock) {
+            pruneWebAuthLocked(now);
+            PendingWebLogin target = pendingLogins.get(reqId.trim());
+            if (target == null || !PendingWebLogin.ST_PENDING.equals(target.status)) return null;
+            String tok = randomHex(24);
+            sess = new WebSession(tok, sid, name, target.clientIp, now);
+            webSessions.put(tok, sess);
+            target.sessionToken = tok;
+            target.staffSid = sid;
+            target.staffName = name;
+            target.status = PendingWebLogin.ST_APPROVED;
+            if (target.reqId.equals(latestPendingReqId)) latestPendingReqId = "";
+        }
+        notifyWebLoginChanged();
+        return sess;
+    }
+
+    public void cancelWebLogin(String reqId) {
+        if (reqId == null || reqId.trim().length() == 0) return;
+        synchronized (webAuthLock) {
+            PendingWebLogin target = pendingLogins.get(reqId.trim());
+            if (target != null && PendingWebLogin.ST_PENDING.equals(target.status)) {
+                target.status = PendingWebLogin.ST_CANCELLED;
+                if (target.reqId.equals(latestPendingReqId)) latestPendingReqId = "";
+            }
+        }
+        notifyWebLoginChanged();
+    }
+
+    /** 驗證網頁 Session：綁定來源 IP、檢查閒置/總期限，並確認人員仍在授權名單內。 */
+    public WebSession verifyWebSession(String token, String clientIp) {
+        return verifyWebSession(token, clientIp, true);
+    }
+
+    /** touchSession=false 供背景庫存輪詢使用，避免重置 10 分鐘閒置自動鎖定計時器。 */
+    public WebSession verifyWebSession(String token, String clientIp, boolean touchSession) {
+        if (token == null || token.trim().length() == 0) return null;
+        String tok = token.trim();
+        String ip = clientIp == null ? "" : clientIp.trim();
+        long now = System.currentTimeMillis();
+        LinkedHashSet<String> allowedStaff = staffList();
+        synchronized (webAuthLock) {
+            pruneWebAuthLocked(now);
+            WebSession s = webSessions.get(tok);
+            if (s == null) return null;
+            if (now - s.lastActiveAt > WEB_RELOCK_MS || now - s.createdAt > WEB_SESSION_MAX_MS) {
+                webSessions.remove(tok);
+                return null;
+            }
+            if (s.clientIp.length() > 0 && !s.clientIp.equals(ip)) {
+                return null;
+            }
+            if (!allowedStaff.isEmpty() && !allowedStaff.contains(s.sid)) {
+                webSessions.remove(tok);
+                return null;
+            }
+            if (touchSession) s.lastActiveAt = now;
+            return s;
+        }
+    }
+
+    public void logoutWebSession(String token) {
+        if (token == null) return;
+        synchronized (webAuthLock) { webSessions.remove(token.trim()); }
+        notifyWebLoginChanged();
+        notifyDataChanged(REV_STAFF);
+    }
+
+    public void logoutAllWebSessions() {
+        synchronized (webAuthLock) {
+            webSessions.clear();
+            pendingLogins.clear();
+            latestPendingReqId = "";
+        }
+        notifyWebLoginChanged();
+        notifyDataChanged(REV_STAFF);
+    }
+
+    public List<WebSession> getActiveWebSessions() {
+        long now = System.currentTimeMillis();
+        synchronized (webAuthLock) {
+            pruneWebAuthLocked(now);
+            return new ArrayList<WebSession>(webSessions.values());
+        }
+    }
+
+    // ---------- SITCON 2027 設定、商品目錄、折扣碼 ----------
+
+    public String prefix() { return Db.sanitizePrefix(sp.getString("prefix", "S27")); }
+    public String catalogRaw() { return sp.getString("catalog", defaultCatalog()); }
+    public String couponsRaw() { return sp.getString("coupons", defaultCoupons()); }
+    public String footer() { return sp.getString("footer", defaultFooter()); }
+    public boolean stubEnabled() { return sp.getBoolean("stub", false); }
+    public boolean testWatermarkEnabled() { return sp.getBoolean("watermark_test", false); }
+    public int cashFloat() { return Math.max(0, sp.getInt("cash_float", 0)); }
+    public void setCashFloat(int amt) {
+        sp.edit().putInt("cash_float", Math.max(0, Math.min(1000000, amt))).apply();
+        notifyDataChanged(REV_SETTINGS);
+    }
+
+    public void audit(String actor, String source, String action, String detail) {
+        db.addAudit(actor, source, action, detail);
+    }
+
+    /** 網路層拒絕／鎖定／重放等安全事件獨立記入 security_log，絕不擠出核心財務稽核 audit_log。 */
+    public void auditSecurity(String actor, String source, String action, String detail) {
+        db.addSecurityLog(actor, source, action, detail);
+    }
+
+    public static String defaultCatalog() {
+        return "[服飾]\n" +
+                "SITCON 2027 紀念 T (S),500,30\n" +
+                "SITCON 2027 紀念 T (M),500,50\n" +
+                "SITCON 2027 紀念 T (L),500,50\n" +
+                "SITCON 2027 紀念 T (XL),500,30\n\n" +
+                "[周邊小物]\n" +
+                "主題 42 貼紙組,100\n" +
+                "SITCON 帆布提袋,250,40\n" +
+                "42 金屬徽章,150,40\n" +
+                "識別證掛繩,100\n\n" +
+                "[套組與兌換]\n" +
+                "年會超值紀念包,750,20\n" +
+                "大會紀念貼紙（兌換）,0";
+    }
+
+    public static String defaultCoupons() {
+        return "SITCON42,42,主題 42 折抵\n" +
+                "SPEAKER,100,講者紀念品折抵\n" +
+                "STAFF,50,工作人員優惠\n" +
+                "EARLY10,10%,九折優惠";
+    }
+
+    public static String defaultFooter() {
+        return "2027.03.13 中央研究院人文社會科學館\n如果 42 是答案，帶著問題來吧 · sitcon.org\n本單為紀念品購買明細，非統一發票";
+    }
+
+    public LinkedHashSet<String> staffList() {
+        LinkedHashSet<String> o = new LinkedHashSet<String>();
+        for (String x : sp.getString("staff_list", "").split("[\\s,，、]+")) {
+            if (x.trim().length() > 0) o.add(x.trim().toUpperCase(Locale.US));
+        }
+        return o;
+    }
+
+    public void saveStaffList(Collection<String> o) {
+        LinkedHashSet<String> norm = new LinkedHashSet<String>();
+        StringBuilder b = new StringBuilder();
+        for (String x : o) {
+            if (x == null) continue;
+            String s = x.trim().toUpperCase(Locale.US);
+            if (s.length() == 0) continue;
+            if (norm.add(s)) {
+                if (b.length() > 0) b.append('\n');
+                b.append(s);
+            }
+        }
+        sp.edit().putString("staff_list", b.toString()).apply();
+        // 立即撤銷已被移除授權人員的既有網頁 Session
+        if (!norm.isEmpty()) {
+            boolean changed = false;
+            synchronized (webAuthLock) {
+                java.util.Iterator<Map.Entry<String, WebSession>> it = webSessions.entrySet().iterator();
+                while (it.hasNext()) {
+                    if (!norm.contains(it.next().getValue().sid)) {
+                        it.remove();
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) notifyWebLoginChanged();
+        }
+        notifyDataChanged(REV_STAFF);
+    }
+
+    /** 原子化結帳建立訂單（含冪等鍵防重複入帳、目錄價格強制校驗、合併庫存、折扣碼上限與金額溢位防護）。 */
+    public CheckoutOutcome createOrderAtomic(List<Db.Line> rawLines, String methodRaw, String couponRaw,
+                                             int paidInput, String noteRaw, String cashierName,
+                                             boolean enforceCatalogPrice, String clientOrderId) throws Exception {
+        if (rawLines == null || rawLines.isEmpty()) throw new CheckoutException("請選擇商品");
+        if (rawLines.size() > MAX_ORDER_LINES) throw new CheckoutException("單筆商品列數過多");
+
+        String validMethod = null;
+        String mReq = methodRaw == null ? "" : methodRaw.trim();
+        for (String m : METHODS) {
+            if (m.equals(mReq)) { validMethod = m; break; }
+        }
+        if (validMethod == null) throw new CheckoutException("無效的付款方式");
+
+        String note = noteRaw == null ? "" : noteRaw.trim();
+        if (note.length() > 200) note = note.substring(0, 200);
+        String couponCode = couponRaw == null ? "" : couponRaw.trim().toUpperCase(Locale.US);
+        String idemp = clientOrderId == null ? "" : clientOrderId.trim();
+        if (idemp.length() > 80) idemp = idemp.substring(0, 80);
+
+        synchronized (checkoutLock) {
+            long now = System.currentTimeMillis();
+            java.util.Iterator<Map.Entry<String, IdempEntry>> iit = recentIdempKeys.entrySet().iterator();
+            while (iit.hasNext()) {
+                if (now - iit.next().getValue().createdAt > 5 * 60 * 1000L) iit.remove();
+            }
+            if (idemp.length() > 0) {
+                IdempEntry prev = recentIdempKeys.get(idemp);
+                if (prev != null) {
+                    Db.Order existing = db.getOrder(prev.orderId);
+                    if (existing != null) return new CheckoutOutcome(existing, true);
+                }
+            }
+
+            Map<String, Db.Line> catalogByKey = new HashMap<String, Db.Line>();
+            Set<String> catalogNormNames = new HashSet<String>();
+            for (Category c : loadCatalog()) {
+                for (Db.Line it : c.items) {
+                    catalogByKey.put(it.key(), it);
+                    catalogNormNames.add(normalizeItemName(it.name));
+                }
+            }
+            Map<String, Integer> remStock = remainingStockMap();
+            Map<String, Integer> aggQty = new HashMap<String, Integer>();
+            List<Db.Line> cleanLines = new ArrayList<Db.Line>();
+            StringBuilder customAuditItems = new StringBuilder();
+            long subtotalLong = 0L;
+
+            for (Db.Line inLine : rawLines) {
+                if (inLine == null) continue;
+                String cat = inLine.cat == null ? "" : inLine.cat.trim();
+                String nm = inLine.name == null ? "" : inLine.name.trim();
+                if (cat.length() > 40) cat = cat.substring(0, 40);
+                if (nm.length() > 80) nm = nm.substring(0, 80);
+                if (nm.length() == 0) continue;
+
+                int qty = inLine.qty;
+                if (qty <= 0 || qty > MAX_ITEM_QTY) throw new CheckoutException(nm + " 數量超出合理範圍");
+
+                Db.Line catDef = catalogByKey.get(cat + "\u0001" + nm);
+                int price;
+                if (catDef != null) {
+                    if (enforceCatalogPrice && inLine.price != catDef.price) {
+                        throw new CheckoutException(nm + " 價格與商品目錄不符，請重新整理後再結帳");
+                    }
+                    price = catDef.price;
+                } else {
+                    if (enforceCatalogPrice && catalogNormNames.contains(normalizeItemName(nm))) {
+                        throw new CheckoutException("「" + nm + "」為目錄商品，請從目錄點選（禁止以自訂品項繞過定價與庫存）");
+                    }
+                    if (inLine.price < 0 || inLine.price > MAX_ITEM_PRICE) {
+                        throw new CheckoutException(nm + " 單價超出合理範圍");
+                    }
+                    price = inLine.price;
+                    if (customAuditItems.length() > 0) customAuditItems.append("、");
+                    customAuditItems.append(nm).append(" $").append(price).append("×").append(qty);
+                }
+
+                Db.Line clean = new Db.Line(cat, nm, price, qty);
+                String k = clean.key();
+                Integer prevQ = aggQty.get(k);
+                int nextAgg = (prevQ == null ? 0 : prevQ.intValue()) + qty;
+                if (nextAgg > MAX_ITEM_QTY) throw new CheckoutException(nm + " 累計數量過多");
+                aggQty.put(k, Integer.valueOf(nextAgg));
+
+                Integer rem = remStock.get(k);
+                if (rem != null && rem.intValue() >= 0 && nextAgg > rem.intValue()) {
+                    throw new CheckoutException(nm + " 庫存不足（目前剩餘 " + rem + "）");
+                }
+
+                subtotalLong += (long) price * (long) qty;
+                if (subtotalLong > MAX_ORDER_TOTAL) throw new CheckoutException("訂單金額超出上限");
+                cleanLines.add(clean);
+            }
+            if (cleanLines.isEmpty()) throw new CheckoutException("請選擇商品");
+
+            int subtotal = (int) subtotalLong;
+            int discount = 0;
+            String appliedCode = "";
+            if (couponCode.length() > 0) {
+                CouponResult cr = evalCoupon(couponCode, subtotal);
+                if (!cr.ok) throw new CheckoutException(cr.error);
+                discount = cr.discount;
+                appliedCode = cr.code;
+            }
+            int total = Math.max(0, subtotal - discount);
+
+            int finalPaid = 0, changeAmt = 0;
+            if ("現金".equals(validMethod)) {
+                if (paidInput < 0 || paidInput > MAX_ORDER_TOTAL) throw new CheckoutException("實收金額無效");
+                if (paidInput > 0) {
+                    if (paidInput < total) {
+                        throw new CheckoutException("實收金額不足（應收 NT$ " + total + "，尚差 NT$ " + (total - paidInput) + "）");
+                    }
+                    finalPaid = paidInput;
+                    changeAmt = paidInput - total;
+                } else {
+                    finalPaid = total;
+                    changeAmt = 0;
+                }
+            }
+
+            Db.Order order = new Db.Order();
+            order.ts = now;
+            order.method = validMethod;
+            order.cashier = cashierName == null ? "" : cashierName.trim();
+            order.note = note;
+            order.couponCode = appliedCode;
+            order.subtotal = subtotal;
+            order.discount = discount;
+            order.total = total;
+            order.paid = finalPaid;
+            order.changeAmt = changeAmt;
+            order.lines = cleanLines;
+
+            SQLiteDatabase w = db.getWritableDatabase();
+            w.beginTransaction();
+            try {
+                order.no = db.nextNo(prefix());
+                db.insert(order);
+                w.setTransactionSuccessful();
+            } finally {
+                w.endTransaction();
+            }
+            if (idemp.length() > 0) {
+                if (recentIdempKeys.size() >= 128) {
+                    java.util.Iterator<String> first = recentIdempKeys.keySet().iterator();
+                    if (first.hasNext()) { first.next(); first.remove(); }
+                }
+                recentIdempKeys.put(idemp, new IdempEntry(order.id, now));
+            }
+            if (customAuditItems.length() > 0) {
+                audit(order.cashier, enforceCatalogPrice ? "WEB" : "NB55", "CUSTOM_ITEM_ORDER",
+                        order.no + " 含自訂品項：" + customAuditItems);
+            }
+            emitOrderEvent("ORDER_CREATED", order);
+            notifyDataChanged(REV_ORDERS | REV_CATALOG | REV_COUPONS);
+            return new CheckoutOutcome(order, false);
+        }
+    }
+
+    private static String normalizeItemName(String s) {
+        if (s == null) return "";
+        return s.trim().replaceAll("\\s+", "").toLowerCase(Locale.US);
+    }
+
+    /** 原子化作廢訂單（與結帳／庫存共用 checkoutLock，避免併發競態）。 */
+    public Db.Order voidOrderAtomic(long orderId, String reasonRaw, String actor, String source) throws CheckoutException {
+        String reason = reasonRaw == null ? "" : reasonRaw.trim();
+        if (reason.length() > 200) reason = reason.substring(0, 200);
+        String who = actor == null ? "" : actor.trim();
+        synchronized (checkoutLock) {
+            Db.Order o = db.getOrder(orderId);
+            if (o == null) return null;
+            if (o.voided || !db.setVoid(orderId, reason, who)) {
+                throw new CheckoutException("此訂單已作廢");
+            }
+            o.voided = true;
+            o.voidReason = reason;
+            o.voidBy = who;
+            o.voidAt = System.currentTimeMillis();
+            audit(who, source, "ORDER_VOID", o.no + " $" + o.total + (reason.length() > 0 ? "（" + reason + "）" : ""));
+            emitOrderVoidedEvent(o);
+            return o;
+        }
+    }
+
+    /** 原子化儲存設定（與結帳／補貨／外部 API 共用 checkoutLock，消除覆寫遺失競態）。 */
+    public String saveSettingsAtomic(String rawPrefix, String catalog, String coupons, String footer,
+                                     boolean stubOn, boolean watermarkOn, String staffRaw,
+                                     Collection<String> mustKeepStaffIds, String actor, String source) {
+        String rawP = rawPrefix == null ? "" : rawPrefix.trim();
+        if (rawP.length() == 0) throw new IllegalArgumentException("請輸入單號前綴");
+        String pref = Db.sanitizePrefix(rawP);
+        if (!pref.equalsIgnoreCase(rawP)) {
+            throw new IllegalArgumentException("單號前綴僅支援英文、數字、- 與 _（上限 12 字）");
+        }
+        String catStr = catalog == null ? "" : catalog;
+        String cpStr = coupons == null ? "" : coupons;
+        String ftStr = footer == null ? "" : footer.trim();
+        String stStr = staffRaw == null ? "" : staffRaw;
+        if (catStr.length() > 65536 || cpStr.length() > 32768 || ftStr.length() > 500 || stStr.length() > 65536) {
+            throw new IllegalArgumentException("設定內容超出長度上限");
+        }
+        if (containsForbiddenControl(catStr) || containsForbiddenControl(cpStr)
+                || containsForbiddenControl(ftStr) || containsForbiddenControl(stStr)) {
+            throw new IllegalArgumentException("設定內容包含不允許的控制字元");
+        }
+        validateCatalogText(catStr);
+        validateCouponsText(cpStr);
+        synchronized (checkoutLock) {
+            LinkedHashSet<String> stSet = new LinkedHashSet<String>();
+            for (String x : stStr.split("[\\s,，、]+")) {
+                if (x.trim().length() > 0) stSet.add(x.trim().toUpperCase(Locale.US));
+            }
+            if (mustKeepStaffIds != null) {
+                for (String keep : mustKeepStaffIds) {
+                    if (keep != null && keep.trim().length() > 0) stSet.add(keep.trim().toUpperCase(Locale.US));
+                }
+            }
+            saveStaffList(stSet);
+            sp.edit()
+                    .putString("prefix", pref)
+                    .putString("catalog", catStr)
+                    .putString("coupons", cpStr)
+                    .putBoolean("stub", stubOn)
+                    .putBoolean("watermark_test", watermarkOn)
+                    .putString("footer", ftStr)
+                    .apply();
+            List<Category> cats = loadCatalog();
+            int itemCnt = 0;
+            for (Category c : cats) itemCnt += c.items.size();
+            int cpCnt = loadCoupons().size();
+            audit(actor, source, "SETTINGS_SAVE", "前綴 " + pref + "、" + itemCnt + " 項商品、" + cpCnt + " 組折扣碼");
+            emitConfigChangedEvents(true, true, source);
+            return "已儲存：" + cats.size() + " 個分類、" + itemCnt + " 項商品、" + cpCnt + " 組折扣碼";
+        }
+    }
+
+    /** 快速補貨／調整單一商品庫存上限（與結帳共用鎖避免競態，並寫入稽核日誌）。 */
+    public String restockItem(String targetCat, String targetName, int delta, String actor, String source) throws Exception {
+        if (targetName == null || targetName.trim().length() == 0) throw new IllegalArgumentException("請指定商品名稱");
+        if (delta == 0 || Math.abs(delta) > 9999) throw new IllegalArgumentException("補貨數量須為非零且 ±9999 以內");
+        String wantCat = targetCat == null ? "" : targetCat.trim();
+        String wantName = targetName.trim();
+
+        synchronized (checkoutLock) {
+            Map<String, Integer> soldMap = db.soldCountsByKey();
+            String[] lines = catalogRaw().split("\n", -1);
+            String curCat = "紀念品";
+            boolean found = false;
+            int newLimit = 0;
+            int soldCnt = 0;
+
+            for (int i = 0; i < lines.length; i++) {
+                String orig = lines[i];
+                String s = orig.trim().replace('，', ',').replace('［', '[').replace('］', ']');
+                if (s.length() == 0) continue;
+                if (s.startsWith("[") && s.endsWith("]")) {
+                    curCat = s.substring(1, s.length() - 1).trim();
+                    if (curCat.length() == 0) curCat = "紀念品";
+                    continue;
+                }
+                String[] parts = s.split(",");
+                if (parts.length < 2) continue;
+                String nm = parts[0].trim();
+                String ps = parts[1].trim();
+                if (!nm.equals(wantName)) continue;
+                if (wantCat.length() > 0 && !curCat.equals(wantCat)) continue;
+
+                Integer sObj = soldMap.get(curCat + "\u0001" + nm);
+                soldCnt = sObj == null ? 0 : sObj.intValue();
+                int oldLimit = -1;
+                if (parts.length >= 3 && parts[2].trim().length() > 0) {
+                    try { oldLimit = Integer.parseInt(parts[2].trim()); } catch (Exception ignored) {}
+                }
+                if (oldLimit < 0) {
+                    newLimit = Math.max(soldCnt, soldCnt + delta);
+                } else {
+                    newLimit = Math.max(soldCnt, oldLimit + delta);
+                }
+                lines[i] = nm + "," + ps + "," + newLimit;
+                found = true;
+                break;
+            }
+            if (!found) throw new IllegalArgumentException("在商品目錄中找不到：" + wantName);
+
+            StringBuilder rebuilt = new StringBuilder();
+            for (int i = 0; i < lines.length; i++) {
+                if (i > 0) rebuilt.append('\n');
+                rebuilt.append(lines[i]);
+            }
+            sp.edit().putString("catalog", rebuilt.toString()).apply();
+            int rem = Math.max(0, newLimit - soldCnt);
+            String sign = delta > 0 ? ("+" + delta) : String.valueOf(delta);
+            String summary = wantName + " " + sign + "（剩餘 " + rem + " / 總量 " + newLimit + "）";
+            audit(actor, source, "STOCK_RESTOCK", summary);
+            emitSimpleSyncEvent("INVENTORY_CHANGED", "inventory", source, summary);
+            notifyDataChanged(REV_CATALOG);
+            return summary;
+        }
+    }
+
+    /** 驗證並正規化收據抬頭，防止遠端偽造任意文字。 */
+    public static String normalizeReceiptLabel(String raw, String fallback) {
+        String s = raw == null ? "" : raw.trim();
+        if ("收執聯".equals(s) || "收執聯・補印".equals(s) || "存根聯".equals(s) || "作廢單".equals(s)) {
+            return s;
+        }
+        return fallback;
+    }
+
+    private static boolean containsForbiddenControl(String s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if ((ch < 0x20 && ch != '\n' && ch != '\r' && ch != '\t') || ch == 0x7F) return true;
+        }
+        return false;
+    }
+
+    private static void validateCatalogText(String raw) {
+        int itemCount = 0;
+        for (String ln : raw.split("\n")) {
+            String s = ln.trim().replace('，', ',').replace('［', '[').replace('］', ']');
+            if (s.length() == 0) continue;
+            if (s.startsWith("[") && s.endsWith("]")) {
+                String catName = s.substring(1, s.length() - 1).trim();
+                if (catName.length() > 40) throw new IllegalArgumentException("分類名稱過長（上限 40 字）：" + catName);
+                continue;
+            }
+            String[] parts = s.split(",");
+            if (parts.length < 2) continue;
+            String name = parts[0].trim();
+            String ps = parts[1].trim();
+            if (name.length() == 0 || ps.length() == 0) continue;
+            if (name.length() > 80) throw new IllegalArgumentException("商品名稱過長（上限 80 字）：" + name);
+            int price;
+            try { price = Integer.parseInt(ps); } catch (Exception e) {
+                throw new IllegalArgumentException("商品「" + name + "」單價格式無效");
+            }
+            if (price < 0 || price > MAX_ITEM_PRICE) {
+                throw new IllegalArgumentException("商品「" + name + "」單價須介於 0～" + MAX_ITEM_PRICE);
+            }
+            if (parts.length >= 3 && parts[2].trim().length() > 0) {
+                int st;
+                try { st = Integer.parseInt(parts[2].trim()); } catch (Exception e) {
+                    throw new IllegalArgumentException("商品「" + name + "」庫存格式無效");
+                }
+                if (st < 0 || st > 1000000) {
+                    throw new IllegalArgumentException("商品「" + name + "」庫存須介於 0～1000000");
+                }
+            }
+            if (++itemCount > 200) throw new IllegalArgumentException("商品項目數量超出上限（最多 200 項）");
+        }
+    }
+
+    private static void validateCouponsText(String raw) {
+        int cpCount = 0;
+        for (String ln : raw.split("\n")) {
+            String s = ln.trim().replace('，', ',');
+            if (s.length() == 0 || s.startsWith("#")) continue;
+            String[] p = s.split(",");
+            if (p.length < 2) continue;
+            String code = p[0].trim().toUpperCase(Locale.US);
+            String valStr = p[1].trim().replace(" ", "");
+            if (code.length() == 0 || valStr.length() == 0) continue;
+            if (code.length() > 32) throw new IllegalArgumentException("折扣碼過長（上限 32 字）：" + code);
+            if (valStr.endsWith("%")) {
+                int pct;
+                try { pct = Integer.parseInt(valStr.substring(0, valStr.length() - 1)); } catch (Exception e) {
+                    throw new IllegalArgumentException("折扣碼「" + code + "」百分比格式無效");
+                }
+                if (pct <= 0 || pct > 100) throw new IllegalArgumentException("折扣碼「" + code + "」折抵百分比須為 1～100%");
+            } else {
+                int amt;
+                try { amt = Integer.parseInt(valStr); } catch (Exception e) {
+                    throw new IllegalArgumentException("折扣碼「" + code + "」折抵金額格式無效");
+                }
+                if (amt < 0 || amt > MAX_ORDER_TOTAL) {
+                    throw new IllegalArgumentException("折扣碼「" + code + "」折抵金額須介於 0～" + MAX_ORDER_TOTAL);
+                }
+            }
+            if (p.length >= 3 && p[2].trim().length() > 60) {
+                throw new IllegalArgumentException("折扣碼「" + code + "」說明過長（上限 60 字）");
+            }
+            if (p.length >= 4 && p[3].trim().length() > 0) {
+                int maxU;
+                try { maxU = Integer.parseInt(p[3].trim()); } catch (Exception e) {
+                    throw new IllegalArgumentException("折扣碼「" + code + "」次數上限格式無效");
+                }
+                if (maxU < 0 || maxU > 1000000) throw new IllegalArgumentException("折扣碼「" + code + "」次數上限超出範圍");
+            }
+            if (++cpCount > 200) throw new IllegalArgumentException("折扣碼數量超出上限（最多 200 組）");
+        }
+    }
+
+    /** 解析商品目錄：支援 [分類] 與「名稱,金額」或「名稱,金額,庫存」（支援 0 元品項）。 */
+    public List<Category> loadCatalog() {
+        List<Category> cats = new ArrayList<Category>();
+        Category cur = null;
+        int totalItems = 0;
+        for (String ln : catalogRaw().split("\n")) {
+            String s = ln.trim().replace('，', ',').replace('［', '[').replace('］', ']');
+            if (s.length() == 0) continue;
+            if (s.startsWith("[") && s.endsWith("]")) {
+                cur = new Category();
+                cur.name = s.substring(1, s.length() - 1).trim();
+                if (cur.name.length() == 0) cur.name = "紀念品";
+                if (cur.name.length() > 40) cur.name = cur.name.substring(0, 40);
+                cats.add(cur);
+                continue;
+            }
+            String[] parts = s.split(",");
+            if (parts.length < 2) continue;
+            String name = parts[0].trim();
+            String ps = parts[1].trim();
+            if (name.length() == 0 || ps.length() == 0) continue;
+            if (name.length() > 80) name = name.substring(0, 80);
+            int price;
+            try { price = Integer.parseInt(ps); } catch (Exception e) { continue; }
+            if (price < 0 || price > MAX_ITEM_PRICE) continue;
+            int stock = -1;
+            if (parts.length >= 3 && parts[2].trim().length() > 0) {
+                try {
+                    int st = Integer.parseInt(parts[2].trim());
+                    if (st >= 0 && st <= 1000000) stock = st;
+                } catch (Exception ignored) {}
+            }
+            if (cur == null) { cur = new Category(); cur.name = "紀念品"; cats.add(cur); }
+            if (++totalItems > 200) break;
+            cur.items.add(new Db.Line(cur.name, name, price, 0, stock));
+        }
+        return cats;
+    }
+
+    /** 解析優惠券折扣碼：格式為「折扣碼,折抵值[,說明[,次數上限]]」（折抵值可為 50 或 10%）。 */
+    public List<Coupon> loadCoupons() {
+        List<Coupon> list = new ArrayList<Coupon>();
+        for (String ln : couponsRaw().split("\n")) {
+            String s = ln.trim().replace('，', ',');
+            if (s.length() == 0 || s.startsWith("#")) continue;
+            String[] p = s.split(",");
+            if (p.length < 2) continue;
+            String code = p[0].trim().toUpperCase(Locale.US);
+            String valStr = p[1].trim().replace(" ", "");
+            if (code.length() == 0 || valStr.length() == 0) continue;
+            Coupon c = new Coupon();
+            c.code = code;
+            if (valStr.endsWith("%")) {
+                c.isPercent = true;
+                try { c.value = Integer.parseInt(valStr.substring(0, valStr.length() - 1)); } catch (Exception e) { continue; }
+                if (c.value <= 0 || c.value > 100) continue;
+            } else {
+                c.isPercent = false;
+                try { c.value = Integer.parseInt(valStr); } catch (Exception e) { continue; }
+                if (c.value < 0 || c.value > MAX_ORDER_TOTAL) continue;
+            }
+            c.label = p.length >= 3 ? p[2].trim() : "";
+            c.maxUses = 0;
+            if (p.length >= 4 && p[3].trim().length() > 0) {
+                try { c.maxUses = Math.max(0, Math.min(1000000, Integer.parseInt(p[3].trim()))); } catch (Exception ignored) {}
+            }
+            list.add(c);
+            if (list.size() >= 200) break;
+        }
+        return list;
+    }
+
+    /** 驗證優惠券折扣碼並計算折抵金額。 */
+    public CouponResult evalCoupon(String rawCode, int subtotal) {
+        CouponResult res = new CouponResult();
+        String code = rawCode == null ? "" : rawCode.trim().toUpperCase(Locale.US);
+        if (code.length() == 0) {
+            res.error = "請輸入折扣碼";
+            return res;
+        }
+        Coupon found = null;
+        for (Coupon c : loadCoupons()) {
+            if (c.code.equals(code)) { found = c; break; }
+        }
+        if (found == null) {
+            res.error = "無效的折扣碼：" + code;
+            return res;
+        }
+        Map<String, Integer> usage = db.couponUsageCounts();
+        Integer u = usage.get(code);
+        int used = u == null ? 0 : u.intValue();
+        res.used = used;
+        res.maxUses = found.maxUses;
+        if (found.maxUses > 0 && used >= found.maxUses) {
+            res.error = "折扣碼 " + code + " 已達使用上限（" + used + "/" + found.maxUses + "）";
+            return res;
+        }
+        int disc = found.isPercent
+                ? (int) Math.round(subtotal * (found.value / 100.0))
+                : found.value;
+        disc = Math.max(0, Math.min(Math.max(0, subtotal), disc));
+
+        res.ok = true;
+        res.code = found.code;
+        res.label = found.label.length() > 0
+                ? found.label
+                : (found.isPercent ? ("折 " + found.value + "%") : ("折 $" + found.value));
+        res.discount = disc;
+        return res;
+    }
+
+    /** 計算商品目錄各項目的剩餘庫存（key -> remaining，-1 代表不限庫存）。 */
+    public Map<String, Integer> remainingStockMap() {
+        Map<String, Integer> sold = db.soldCountsByKey();
+        Map<String, Integer> rem = new LinkedHashMap<String, Integer>();
+        for (Category cat : loadCatalog()) {
+            for (Db.Line it : cat.items) {
+                if (it.stockLimit < 0) {
+                    rem.put(it.key(), -1);
+                } else {
+                    Integer s = sold.get(it.key());
+                    rem.put(it.key(), Math.max(0, it.stockLimit - (s == null ? 0 : s.intValue())));
+                }
+            }
+        }
+        return rem;
+    }
+
+    // ---------- 結帳對帳報表與列印 ----------
+
+    public Report buildReport(Calendar dayStart, boolean allTime) {
+        Report r = new Report();
+        r.allTime = allTime;
+        if (allTime) {
+            r.from = 0;
+            r.to = Long.MAX_VALUE;
+            r.title = "全場結帳總報表";
+            r.period = "SITCON 2027 全場累計";
+        } else {
+            Calendar s = (Calendar) dayStart.clone();
+            s.set(Calendar.HOUR_OF_DAY, 0); s.set(Calendar.MINUTE, 0);
+            s.set(Calendar.SECOND, 0); s.set(Calendar.MILLISECOND, 0);
+            Calendar e = (Calendar) s.clone();
+            e.add(Calendar.DAY_OF_MONTH, 1);
+            r.from = s.getTimeInMillis();
+            r.to = e.getTimeInMillis();
+            r.title = "當日結帳報表";
+            r.period = new SimpleDateFormat("yyyy/MM/dd（E）", Locale.TAIWAN).format(s.getTime());
+        }
+        r.all = db.query(null, r.from, r.to, 0);
+        Collections.reverse(r.all);
+        for (String m : METHODS) r.byMethod.put(m, new int[2]);
+        Map<String, Integer> remMap = remainingStockMap();
+        for (Category cat : loadCatalog()) r.byCategory.put(cat.name, new LinkedHashMap<String, int[]>());
+
+        SimpleDateFormat hf = new SimpleDateFormat("HH:00", Locale.TAIWAN);
+        for (Db.Order x : r.all) {
+            if (r.firstNo.length() == 0) r.firstNo = x.no;
+            r.lastNo = x.no;
+            if (x.voided) {
+                r.voided.add(x);
+                r.voidTotal += x.total;
+                continue;
+            }
+            r.valid.add(x);
+            r.total += x.total;
+            r.totalDiscount += x.discount;
+            if ("現金".equals(x.method)) r.cashTotal += x.total;
+
+            int[] m = r.byMethod.get(x.method);
+            if (m == null) { m = new int[2]; r.byMethod.put(x.method, m); }
+            m[0]++; m[1] += x.total;
+
+            if (x.couponCode != null && x.couponCode.length() > 0) {
+                int[] cp = r.byCoupon.get(x.couponCode);
+                if (cp == null) { cp = new int[2]; r.byCoupon.put(x.couponCode, cp); }
+                cp[0]++; cp[1] += x.discount;
+            }
+
+            String hr = hf.format(new Date(x.ts));
+            int[] hh = r.byHour.get(hr);
+            if (hh == null) { hh = new int[2]; r.byHour.put(hr, hh); }
+            hh[0]++; hh[1] += x.total;
+
+            for (Db.Line l : x.lines) {
+                r.totalQty += l.qty;
+                String catName = l.cat.length() > 0 ? l.cat : "其他";
+                Map<String, int[]> cm = r.byCategory.get(catName);
+                if (cm == null) { cm = new LinkedHashMap<String, int[]>(); r.byCategory.put(catName, cm); }
+                int[] it = cm.get(l.name);
+                if (it == null) {
+                    Integer rem = remMap.get(l.key());
+                    it = new int[]{0, 0, rem == null ? -1 : rem.intValue()};
+                    cm.put(l.name, it);
+                }
+                it[0] += l.qty;
+                it[1] += l.amount();
+            }
+        }
+        return r;
+    }
+
+    public static int sumCategory(Map<String, int[]> cm) {
+        int t = 0;
+        for (int[] v : cm.values()) t += v[1];
+        return t;
+    }
+
+    public List<Object[]> buildReportOps(Report r, String cashierName) {
+        return buildReportOps(r, cashierName, cashFloat(), -1);
+    }
+
+    public List<Object[]> buildReportOps(Report r, String cashierName, int openFloat, int countedCash) {
+        List<Object[]> ops = new ArrayList<Object[]>();
+        ops.add(new Object[]{"center", r.title, 30, true});
+        ops.add(new Object[]{"center", r.period, 21, false});
+        ops.add(new Object[]{"dash"});
+        ops.add(new Object[]{"kv", "有效訂單", r.valid.size() + " 筆（" + r.totalQty + " 件）", 21, false});
+        ops.add(new Object[]{"kv", "營業淨額", "NT$ " + ReceiptRenderer.fmt(r.total), 28, true});
+        ops.add(new Object[]{"kv", "現金應收（錢箱）", "NT$ " + ReceiptRenderer.fmt(r.cashTotal), 24, true});
+        if (openFloat > 0 || countedCash >= 0) {
+            int expectedDrawer = Math.max(0, openFloat) + r.cashTotal;
+            ops.add(new Object[]{"kv", "開攤零用金", "$" + ReceiptRenderer.fmt(Math.max(0, openFloat)), 20, false});
+            ops.add(new Object[]{"kv", "錢箱應有現金", "NT$ " + ReceiptRenderer.fmt(expectedDrawer), 21, true});
+            if (countedCash >= 0) {
+                int diff = countedCash - expectedDrawer;
+                String diffStr = diff == 0 ? "相符 ($0)"
+                        : (diff > 0 ? ("溢款 +$" + ReceiptRenderer.fmt(diff)) : ("短款 -$" + ReceiptRenderer.fmt(-diff)));
+                ops.add(new Object[]{"kv", "實點現金", "NT$ " + ReceiptRenderer.fmt(countedCash), 21, false});
+                ops.add(new Object[]{"kv", "盤點溢短款", diffStr, 21, true});
+            }
+        }
+        if (r.totalDiscount > 0) ops.add(new Object[]{"kv", "折扣折抵合計", "-$" + ReceiptRenderer.fmt(r.totalDiscount), 20, false});
+        if (r.all.size() > 0) {
+            ops.add(new Object[]{"kv", "單號", r.firstNo + "～" + r.lastNo.substring(r.lastNo.lastIndexOf('-') + 1), 19, false});
+        }
+        ops.add(new Object[]{"solid"});
+        ops.add(new Object[]{"left", "【付款方式】", 21});
+        for (Map.Entry<String, int[]> e : r.byMethod.entrySet()) {
+            if (e.getValue()[0] > 0) {
+                ops.add(new Object[]{"kv", "  " + e.getKey() + "（" + e.getValue()[0] + " 筆）", "$" + ReceiptRenderer.fmt(e.getValue()[1]), 21, false});
+            }
+        }
+        if (!r.byCoupon.isEmpty()) {
+            ops.add(new Object[]{"dash"});
+            ops.add(new Object[]{"left", "【優惠券使用統計】", 21});
+            for (Map.Entry<String, int[]> e : r.byCoupon.entrySet()) {
+                ops.add(new Object[]{"kv", "  " + e.getKey() + " ×" + e.getValue()[0], "-$" + ReceiptRenderer.fmt(e.getValue()[1]), 20, false});
+            }
+        }
+        ops.add(new Object[]{"dash"});
+        ops.add(new Object[]{"left", "【商品銷量與庫存】", 21});
+        for (Map.Entry<String, Map<String, int[]>> e : r.byCategory.entrySet()) {
+            if (e.getValue().isEmpty()) continue;
+            ops.add(new Object[]{"kv", e.getKey(), "$" + ReceiptRenderer.fmt(sumCategory(e.getValue())), 21, true});
+            for (Map.Entry<String, int[]> it : e.getValue().entrySet()) {
+                String remStr = it.getValue()[2] >= 0 ? (" (剩" + it.getValue()[2] + ")") : "";
+                ops.add(new Object[]{"kv", "  " + it.getKey() + " ×" + it.getValue()[0] + remStr, "$" + ReceiptRenderer.fmt(it.getValue()[1]), 19, false});
+            }
+        }
+        if (!r.byHour.isEmpty()) {
+            ops.add(new Object[]{"dash"});
+            ops.add(new Object[]{"left", "【每小時銷售】", 21});
+            for (Map.Entry<String, int[]> e : r.byHour.entrySet()) {
+                ops.add(new Object[]{"kv", "  " + e.getKey() + "（" + e.getValue()[0] + " 筆）", "$" + ReceiptRenderer.fmt(e.getValue()[1]), 19, false});
+            }
+        }
+        if (!r.voided.isEmpty()) {
+            ops.add(new Object[]{"dash"});
+            ops.add(new Object[]{"left", "【作廢 " + r.voided.size() + " 筆】", 21});
+            for (Db.Order x : r.voided) {
+                String who = (x.voidBy != null && x.voidBy.length() > 0) ? ("/" + x.voidBy) : "";
+                ops.add(new Object[]{"kv", "  " + x.no + who + (x.voidReason.length() > 0 ? " " + x.voidReason : ""), "$" + ReceiptRenderer.fmt(x.total), 19, false});
+            }
+        }
+        ops.add(new Object[]{"solid"});
+        if (cashierName != null && cashierName.length() > 0) ops.add(new Object[]{"kv", "交班人員", cashierName, 21, false});
+        ops.add(new Object[]{"kv", "列印時間", new SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.TAIWAN).format(new Date()), 19, false});
+        ops.add(new Object[]{"gap", 36});
+        ops.add(new Object[]{"kv", "攤位負責人", "________________", 21, false});
+        ops.add(new Object[]{"gap", 28});
+        ops.add(new Object[]{"kv", "財務點交", "________________", 21, false});
+        return ops;
+    }
+
+    public static boolean isStubLabel(String label) {
+        return label != null && label.contains("存根聯");
+    }
+
+    public int printOrder(Db.Order o, String label, String customFooter) throws Exception {
+        boolean isStub = isStubLabel(label);
+        String f = isStub ? "" : (customFooter != null ? customFooter : footer());
+        String targetMode = isStub ? printer.effectiveStubMode() : printer.getMode();
+        return printer.printWithMode(
+                ReceiptRenderer.render(o, label, ORG, f, logoBw, testWatermarkEnabled(), printer.getDensity()),
+                targetMode);
+    }
+
+    public int printReport(Report r, String cashierName) throws Exception {
+        return printReport(r, cashierName, cashFloat(), -1);
+    }
+
+    public int printReport(Report r, String cashierName, int openFloat, int countedCash) throws Exception {
+        return printer.printWithMode(
+                ReceiptRenderer.renderDoc(buildReportOps(r, cashierName, openFloat, countedCash), logoBw, testWatermarkEnabled(), printer.getDensity()),
+                printer.getMode());
+    }
+
+    // ---------- CSV 匯入 / 匯出 ----------
+
+    public String importStaffBytes(byte[] raw) throws Exception {
+        return importStaffBytes(raw, false);
+    }
+
+    /** 匯入工作人員 CSV；網頁端呼叫必須傳 allowCardBind=false，禁止遠端寫入或覆蓋 NFC 卡號。 */
+    public String importStaffBytes(byte[] raw, boolean allowCardBind) throws Exception {
+        if (raw == null || raw.length == 0) throw new IllegalArgumentException("未收到 CSV 內容");
+        if (raw.length > 512 * 1024) throw new IllegalArgumentException("CSV 檔案過大（上限 512 KB）");
+        String textAll;
+        try {
+            textAll = Charset.forName("UTF-8").newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(raw)).toString();
+        } catch (Exception e) {
+            textAll = new String(raw, "Big5");
+        }
+        if (textAll.startsWith("\uFEFF")) textAll = textAll.substring(1);
+        String[] rows = textAll.split("\r?\n|\r");
+        if (rows.length > 2000) throw new IllegalArgumentException("CSV 列數過多（上限 2000 列）");
+        int iSid = 0, iName = 1, iCard = -1, start = 0;
+        if (rows.length > 0) {
+            String[] h = splitCsv(rows[0]);
+            boolean header = false;
+            for (int i = 0; i < h.length; i++) {
+                String c = h[i];
+                if (c.contains("編號") || c.contains("代號") || c.contains("學號") || c.equalsIgnoreCase("id")) { iSid = i; header = true; }
+                else if (c.contains("暱稱") || c.contains("姓名") || c.equals("名字")) { iName = i; header = true; }
+                else if (c.contains("卡") && !c.contains("狀態")) { iCard = i; header = true; }
+            }
+            if (header) start = 1;
+        }
+        int added = 0, updated = 0, skippedBound = 0;
+        LinkedHashSet<String> list = staffList();
+        SQLiteDatabase w = db.getWritableDatabase();
+        w.beginTransaction();
+        try {
+            for (int r = start; r < rows.length; r++) {
+                String[] c = splitCsv(rows[r]);
+                String sid = iSid < c.length ? c[iSid].trim().toUpperCase(Locale.US) : "";
+                String name = iName < c.length ? c[iName].trim() : "";
+                if (sid.length() == 0 || sid.length() > 32) continue;
+                if (name.length() > 40) name = name.substring(0, 40);
+                Db.Staff existing = db.staff(sid);
+                // 防護：網頁端匯入不得覆寫已綁定實體 NFC 卡片之管理員紀錄（含暱稱）
+                if (!allowCardBind && existing != null && existing.card != null && existing.card.length() > 0) {
+                    list.add(sid);
+                    skippedBound++;
+                    continue;
+                }
+                String cardToStore = null;
+                if (allowCardBind && iCard >= 0 && iCard < c.length) {
+                    String rawCard = c[iCard].trim();
+                    if (rawCard.startsWith(CARD_HASH_PREFIX)) {
+                        cardToStore = rawCard;
+                    } else {
+                        String hexCard = rawCard.replace(":", "").replace("-", "").replace(" ", "").toUpperCase(Locale.US);
+                        if (hexCard.matches("[0-9A-F]{8,32}")) {
+                            cardToStore = hashCardUid(hexCard);
+                        }
+                    }
+                }
+                if (existing == null) added++; else updated++;
+                db.upsertStaff(sid, name.length() > 0 ? name : sid, cardToStore);
+                list.add(sid);
+            }
+            w.setTransactionSuccessful();
+        } finally { w.endTransaction(); }
+        saveStaffList(list);
+        String skipMsg = skippedBound > 0 ? ("（略過 " + skippedBound + " 位已綁卡管理員）") : "";
+        return "新增 " + added + " 人，更新 " + updated + " 人" + skipMsg + "（目前共 " + db.staffCount() + " 位工作人員）";
+    }
+
+    public String importStaff(InputStream in) throws Exception {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            bo.write(buf, 0, n);
+            if (bo.size() > 512 * 1024) throw new IllegalArgumentException("CSV 檔案過大（上限 512 KB）");
+        }
+        return importStaffBytes(bo.toByteArray(), true);
+    }
+
+    public String buildAllOrdersCsv() {
+        List<Db.Order> all = db.query(null, 0, 0);
+        StringBuilder sb = new StringBuilder("\uFEFF單號,日期時間,付款方式,商品明細,小計,折扣碼,折抵金額,合計,現金實收,找零,攤位人員,備註,狀態,作廢人員,作廢原因\n");
+        SimpleDateFormat f = new SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.TAIWAN);
+        for (int i = all.size() - 1; i >= 0; i--) {
+            Db.Order o = all.get(i);
+            StringBuilder it = new StringBuilder();
+            for (Db.Line l : o.lines) {
+                if (it.length() > 0) it.append("、");
+                it.append(l.name).append(" $").append(l.price).append("×").append(l.qty);
+            }
+            sb.append(csv(o.no)).append(',').append(csv(f.format(new Date(o.ts)))).append(',')
+                    .append(csv(o.method)).append(',').append(csv(it.toString())).append(',')
+                    .append(o.subtotal).append(',').append(csv(o.couponCode)).append(',').append(o.discount).append(',')
+                    .append(o.total).append(',').append(o.paid).append(',').append(o.changeAmt).append(',')
+                    .append(csv(o.cashier)).append(',').append(csv(o.note)).append(',')
+                    .append(o.voided ? "作廢" : "有效").append(',').append(csv(o.voidBy)).append(',')
+                    .append(csv(o.voidReason)).append('\n');
+        }
+        return sb.toString();
+    }
+
+    public String buildDetailCsv(List<Db.Order> list) {
+        StringBuilder sb = new StringBuilder("\uFEFF單號,日期,時間,分類,品名,單價,數量,品項小計,折扣碼,整單折抵,整單實付,付款方式,攤位人員,狀態,作廢人員,作廢原因\n");
+        SimpleDateFormat d = new SimpleDateFormat("yyyy/MM/dd", Locale.TAIWAN);
+        SimpleDateFormat t = new SimpleDateFormat("HH:mm:ss", Locale.TAIWAN);
+        for (Db.Order o : list) {
+            for (Db.Line l : o.lines) {
+                Date dt = new Date(o.ts);
+                sb.append(csv(o.no)).append(',').append(d.format(dt)).append(',').append(t.format(dt)).append(',')
+                        .append(csv(l.cat)).append(',').append(csv(l.name)).append(',').append(l.price).append(',')
+                        .append(l.qty).append(',').append(l.amount()).append(',').append(csv(o.couponCode)).append(',')
+                        .append(o.discount).append(',').append(o.total).append(',').append(csv(o.method)).append(',')
+                        .append(csv(o.cashier)).append(',').append(o.voided ? "作廢" : "有效").append(',')
+                        .append(csv(o.voidBy)).append(',').append(csv(o.voidReason)).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 匯出工作人員名單（不外洩實體 NFC 卡號 UID，僅標示綁定狀態）。 */
+    public String buildStaffCsv() {
+        StringBuilder sb = new StringBuilder("\uFEFF編號,暱稱,NFC狀態\n");
+        for (Db.Staff s : db.allStaff()) {
+            boolean hasCard = s.card != null && s.card.length() > 0;
+            sb.append(csv(s.sid)).append(',').append(csv(s.name)).append(',')
+                    .append(hasCard ? "已綁定" : "未綁定").append('\n');
+        }
+        return sb.toString();
+    }
+
+    // ---------- 完整系統備份 / 還原（JSON 快照，不含任何明文 PIN 或實體卡號金鑰） ----------
+
+    public String exportFullBackupJson(String actor, String source) throws Exception {
+        synchronized (checkoutLock) {
+            JSONObject root = new JSONObject();
+            root.put("schema", "sitcon-merch-backup-v1");
+            root.put("org", ORG);
+            root.put("exportedAt", System.currentTimeMillis());
+
+            JSONObject cfg = new JSONObject();
+            cfg.put("prefix", prefix());
+            cfg.put("catalog", catalogRaw());
+            cfg.put("coupons", couponsRaw());
+            cfg.put("footer", footer());
+            cfg.put("stub", stubEnabled());
+            cfg.put("testWatermark", testWatermarkEnabled());
+            cfg.put("cashFloat", cashFloat());
+            cfg.put("staffRaw", sp.getString("staff_list", ""));
+            root.put("settings", cfg);
+
+            JSONArray stArr = new JSONArray();
+            for (Db.Staff s : db.allStaff()) {
+                stArr.put(new JSONObject()
+                        .put("sid", s.sid)
+                        .put("name", s.name == null ? s.sid : s.name));
+            }
+            root.put("staff", stArr);
+
+            List<Db.Order> all = db.query(null, 0, 0);
+            JSONArray ordArr = new JSONArray();
+            for (int i = all.size() - 1; i >= 0; i--) {
+                Db.Order o = all.get(i);
+                JSONArray ls = new JSONArray();
+                for (Db.Line l : o.lines) {
+                    ls.put(new JSONObject().put("c", l.cat).put("n", l.name).put("p", l.price).put("q", l.qty));
+                }
+                ordArr.put(new JSONObject()
+                        .put("no", o.no).put("ts", o.ts).put("method", o.method)
+                        .put("cashier", o.cashier).put("note", o.note).put("couponCode", o.couponCode)
+                        .put("subtotal", o.subtotal).put("discount", o.discount).put("total", o.total)
+                        .put("paid", o.paid).put("changeAmt", o.changeAmt)
+                        .put("voided", o.voided).put("voidReason", o.voidReason)
+                        .put("voidBy", o.voidBy).put("voidAt", o.voidAt)
+                        .put("lines", ls));
+            }
+            root.put("orders", ordArr);
+
+            audit(actor, source, "BACKUP_EXPORT", "匯出完整備份（" + all.size() + " 筆訂單）");
+            return root.toString(2);
+        }
+    }
+
+    public String restoreFullBackupJson(String rawJson, String actor, String source) throws Exception {
+        if (rawJson == null || rawJson.trim().length() == 0) throw new IllegalArgumentException("備份檔內容為空");
+        if (rawJson.length() > 4 * 1024 * 1024) throw new IllegalArgumentException("備份檔過大（上限 4 MB）");
+        JSONObject root = new JSONObject(rawJson);
+        if (!"sitcon-merch-backup-v1".equals(root.optString("schema", ""))) {
+            throw new IllegalArgumentException("不支援的備份檔格式");
+        }
+        JSONObject cfg = root.optJSONObject("settings");
+        if (cfg == null) throw new IllegalArgumentException("備份檔缺少 settings 區塊");
+        JSONArray stArr = root.optJSONArray("staff");
+        JSONArray ordArr = root.optJSONArray("orders");
+        if (ordArr != null && ordArr.length() > 20000) throw new IllegalArgumentException("訂單數量超過還原上限");
+        String cfgCatalog = cfg.optString("catalog", defaultCatalog());
+        String cfgCoupons = cfg.optString("coupons", defaultCoupons());
+        String cfgFooter = cfg.optString("footer", defaultFooter());
+        String cfgStaffRaw = cfg.optString("staffRaw", "");
+        if (cfgCatalog.length() > 65536 || cfgCoupons.length() > 32768 || cfgFooter.length() > 500 || cfgStaffRaw.length() > 65536) {
+            throw new IllegalArgumentException("備份檔設定欄位超出長度上限");
+        }
+        Set<String> validMethods = new HashSet<String>(java.util.Arrays.asList(METHODS));
+
+        synchronized (checkoutLock) {
+            SQLiteDatabase w = db.getWritableDatabase();
+            w.beginTransaction();
+            int ordCount = 0;
+            try {
+                // 還原人員姓名（保留本機既有 NFC 卡號雜湊，不外洩也不覆蓋現有實體卡片綁定）
+                LinkedHashSet<String> mergedStaff = new LinkedHashSet<String>();
+                for (String x : cfgStaffRaw.split("[\\s,，、]+")) {
+                    if (x.trim().length() > 0) mergedStaff.add(x.trim().toUpperCase(Locale.US));
+                }
+                if (stArr != null) {
+                    if (stArr.length() > 2000) throw new IllegalArgumentException("備份檔人員名單過多");
+                    for (int i = 0; i < stArr.length(); i++) {
+                        JSONObject sj = stArr.optJSONObject(i);
+                        if (sj == null) continue;
+                        String sid = sj.optString("sid", "").trim().toUpperCase(Locale.US);
+                        String nm = sj.optString("name", "").trim();
+                        if (sid.length() == 0 || sid.length() > 32) continue;
+                        if (nm.length() > 40) nm = nm.substring(0, 40);
+                        db.upsertStaff(sid, nm.length() > 0 ? nm : sid, null);
+                        mergedStaff.add(sid);
+                    }
+                }
+                // 保護本機已綁定卡片的管理員，避免還原後被鎖在門外
+                for (String bSid : db.boundStaffIds()) mergedStaff.add(bSid);
+
+                w.delete("merch_order", null, null);
+                if (ordArr != null) {
+                    for (int i = 0; i < ordArr.length(); i++) {
+                        JSONObject oj = ordArr.optJSONObject(i);
+                        if (oj == null) continue;
+                        Db.Order o = new Db.Order();
+                        o.no = oj.optString("no", "").trim();
+                        if (o.no.length() == 0 || o.no.length() > 40) continue;
+                        o.ts = Math.max(0L, oj.optLong("ts", System.currentTimeMillis()));
+                        String m = oj.optString("method", METHODS[0]).trim();
+                        o.method = validMethods.contains(m) ? m : METHODS[0];
+                        o.cashier = clipStr(oj.optString("cashier", ""), 40);
+                        o.note = clipStr(oj.optString("note", ""), 200);
+                        o.couponCode = clipStr(oj.optString("couponCode", ""), 32).toUpperCase(Locale.US);
+                        o.subtotal = clampInt(oj.optInt("subtotal", 0), 0, MAX_ORDER_TOTAL);
+                        o.discount = clampInt(oj.optInt("discount", 0), 0, MAX_ORDER_TOTAL);
+                        o.total = clampInt(oj.optInt("total", 0), 0, MAX_ORDER_TOTAL);
+                        o.paid = clampInt(oj.optInt("paid", 0), 0, MAX_ORDER_TOTAL);
+                        o.changeAmt = clampInt(oj.optInt("changeAmt", 0), 0, MAX_ORDER_TOTAL);
+                        o.voided = oj.optBoolean("voided", false);
+                        o.voidReason = clipStr(oj.optString("voidReason", ""), 200);
+                        o.voidBy = clipStr(oj.optString("voidBy", ""), 40);
+                        o.voidAt = Math.max(0L, oj.optLong("voidAt", 0L));
+                        JSONArray ls = oj.optJSONArray("lines");
+                        if (ls != null) {
+                            int lnCap = Math.min(ls.length(), MAX_ORDER_LINES);
+                            for (int k = 0; k < lnCap; k++) {
+                                JSONObject lj = ls.optJSONObject(k);
+                                if (lj == null) continue;
+                                String lc = clipStr(lj.optString("c", ""), 40);
+                                String ln = clipStr(lj.optString("n", ""), 80);
+                                if (ln.length() == 0) continue;
+                                int lp = clampInt(lj.optInt("p", 0), 0, MAX_ITEM_PRICE);
+                                int lq = clampInt(lj.optInt("q", 1), 1, MAX_ITEM_QTY);
+                                o.lines.add(new Db.Line(lc, ln, lp, lq));
+                            }
+                        }
+                        db.insert(o);
+                        ordCount++;
+                    }
+                }
+                w.setTransactionSuccessful();
+
+                saveStaffList(mergedStaff);
+                sp.edit()
+                        .putString("prefix", Db.sanitizePrefix(cfg.optString("prefix", "S27")))
+                        .putString("catalog", cfgCatalog)
+                        .putString("coupons", cfgCoupons)
+                        .putString("footer", cfgFooter.trim())
+                        .putBoolean("stub", cfg.optBoolean("stub", false))
+                        .putBoolean("watermark_test", cfg.optBoolean("testWatermark", false))
+                        .putInt("cash_float", Math.max(0, Math.min(1000000, cfg.optInt("cashFloat", 0))))
+                        .apply();
+                recentIdempKeys.clear();
+            } finally {
+                w.endTransaction();
+            }
+            int itemCnt = 0;
+            for (Category c : loadCatalog()) itemCnt += c.items.size();
+            String msg = "已還原：" + ordCount + " 筆訂單、" + itemCnt + " 項商品、" + db.staffCount() + " 位人員";
+            audit(actor, source, "BACKUP_RESTORE", msg);
+            emitConfigChangedEvents(true, true, source);
+            notifyDataChanged(REV_ALL);
+            return msg;
+        }
+    }
+
+    // ---------- 外部系統整合 API（/api/v1）：獨立金鑰、最小權限 Scope、IP 白名單與同步事件 ----------
+
+    public static final String EXT_SCOPE_NONE = "none";
+    public static final String EXT_SCOPE_READ = "read";
+    public static final String EXT_SCOPE_RW = "rw";
+
+    public static class StockAdjustment {
+        public String cat;
+        public String name;
+        public int delta;
+        public StockAdjustment(String cat, String name, int delta) {
+            this.cat = cat == null ? "" : cat.trim();
+            this.name = name == null ? "" : name.trim();
+            this.delta = delta;
+        }
+    }
+
+    public boolean extApiEnabled() {
+        return sp.getBoolean("ext_api_enabled", false) && hasExtApiKey();
+    }
+
+    public boolean extApiRequireHmac() {
+        return sp.getBoolean("ext_api_require_hmac", true);
+    }
+
+    public void setExtApiRequireHmac(boolean requireHmac, String actor, String source) {
+        sp.edit().putBoolean("ext_api_require_hmac", requireHmac).apply();
+        audit(actor, source, "EXT_API_AUTH_MODE", requireHmac ? "強制 HMAC-SHA256 請求簽章" : "允許 HMAC 或 Bearer");
+        notifyDataChanged(REV_SETTINGS);
+    }
+
+    public boolean hasExtApiKey() {
+        return sp.getString("ext_api_key_hash", "").length() == 64
+                && sp.getString("ext_api_key_salt", "").length() == 32;
+    }
+
+    public boolean hasExtHmacSecret() {
+        return sp.getString("ext_api_key_enc", "").length() > 0;
+    }
+
+    public String extApiKeyPrefix() {
+        return sp.getString("ext_api_key_prefix", "");
+    }
+
+    public void setExtApiEnabled(boolean enabled, String actor, String source) {
+        if (enabled && !hasExtApiKey()) return;
+        sp.edit().putBoolean("ext_api_enabled", enabled).apply();
+        audit(actor, source, "EXT_API_TOGGLE", enabled ? "啟用外部整合 API" : "停用外部整合 API");
+        notifyDataChanged(REV_SETTINGS);
+    }
+
+    /** 產生或輪替 256-bit 外部系統 API 金鑰（雜湊＋AndroidKeyStore 加密保存，明文僅於此時回傳一次）。 */
+    public synchronized String rotateExtApiKey(String actor, String source) {
+        String key = "sitcon_" + randomHex(32);
+        byte[] salt = new byte[16];
+        rng.nextBytes(salt);
+        byte[] hash = hashApiKey(key, salt);
+        String prefix = key.substring(0, 13) + "…";
+        String encKey;
+        byte[] keyRaw = null;
+        try {
+            keyRaw = key.getBytes("UTF-8");
+            encKey = LocalTls.wrapSecret(ctx, sp, keyRaw, AAD_EXT_API_KEY);
+        } catch (Exception e) {
+            throw new IllegalStateException("無法安全加密儲存外部 API 金鑰", e);
+        } finally {
+            if (keyRaw != null) java.util.Arrays.fill(keyRaw, (byte) 0);
+        }
+        if (encKey == null || encKey.length() == 0) {
+            throw new IllegalStateException("外部 API 金鑰加密結果為空");
+        }
+        sp.edit()
+                .putString("ext_api_key_salt", toHex(salt))
+                .putString("ext_api_key_hash", toHex(hash))
+                .putString("ext_api_key_enc", encKey)
+                .putString("ext_api_key_prefix", prefix)
+                .putBoolean("ext_api_enabled", true)
+                .apply();
+        audit(actor, source, "EXT_API_KEY_ROTATE", "產生／輪替外部 API 金鑰（" + prefix + "）");
+        notifyDataChanged(REV_SETTINGS);
+        return key;
+    }
+
+    public synchronized void revokeExtApiKey(String actor, String source) {
+        sp.edit()
+                .putBoolean("ext_api_enabled", false)
+                .remove("ext_api_key_salt")
+                .remove("ext_api_key_hash")
+                .remove("ext_api_key_enc")
+                .remove("ext_api_key_prefix")
+                .apply();
+        audit(actor, source, "EXT_API_REVOKE", "停用並撤銷外部 API 金鑰");
+        notifyDataChanged(REV_SETTINGS);
+    }
+
+    public boolean verifyExtApiKey(String candidate) {
+        if (!extApiEnabled()) return false;
+        if (candidate == null) return false;
+        String c = candidate.trim();
+        if (c.length() < 20 || c.length() > 160) return false;
+        byte[] salt = fromHex(sp.getString("ext_api_key_salt", ""));
+        byte[] expected = fromHex(sp.getString("ext_api_key_hash", ""));
+        if (salt == null || expected == null || expected.length != 32) return false;
+        try {
+            byte[] actual = hashApiKey(c, salt);
+            return MessageDigest.isEqual(expected, actual);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * 驗證外部 API 的 HMAC-SHA256 請求簽章（金鑰永不經網路明文傳輸）。
+     * 簽章原文：METHOD + "\n" + rawTarget + "\n" + tsStr + "\n" + nonce + "\n" + sha256Hex(body)
+     */
+    public boolean verifyExtHmacSignature(String method, String rawTarget, String tsStr, String nonce, byte[] body, String providedHex) {
+        if (!extApiEnabled()) return false;
+        if (providedHex == null) return false;
+        String sigClean = providedHex.trim().toLowerCase(Locale.US);
+        if (sigClean.length() != 64) return false;
+        byte[] provided = fromHex(sigClean);
+        if (provided == null || provided.length != 32) return false;
+        String enc = sp.getString("ext_api_key_enc", "");
+        if (enc.length() == 0) return false;
+        byte[] keyBytes = LocalTls.unwrapSecret(ctx, sp, enc, AAD_EXT_API_KEY);
+        if (keyBytes == null || keyBytes.length < 20) return false;
+        try {
+            if (!LocalTls.isV2Blob(enc)) {
+                try {
+                    sp.edit()
+                            .putString("ext_api_key_enc", LocalTls.wrapSecret(ctx, sp, keyBytes, AAD_EXT_API_KEY))
+                            .remove("vault_fb_aes_v1")
+                            .apply();
+                } catch (Exception ignored) {}
+            }
+            byte[] expected = computeExtHmacBytes(keyBytes, method, rawTarget, tsStr, nonce, body);
+            return expected != null && MessageDigest.isEqual(expected, provided);
+        } finally {
+            java.util.Arrays.fill(keyBytes, (byte) 0);
+        }
+    }
+
+    public static byte[] computeExtHmacBytes(byte[] keyBytes, String method, String rawTarget, String tsStr, String nonce, byte[] body) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] bodyHash = md.digest(body == null ? new byte[0] : body);
+            String canonical = (method == null ? "" : method.toUpperCase(Locale.US))
+                    + "\n" + (rawTarget == null ? "" : rawTarget)
+                    + "\n" + (tsStr == null ? "" : tsStr)
+                    + "\n" + (nonce == null ? "" : nonce)
+                    + "\n" + toHex(bodyHash);
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(keyBytes, "HmacSHA256"));
+            return mac.doFinal(canonical.getBytes("UTF-8"));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static String computeExtHmacHex(byte[] keyBytes, String method, String rawTarget, String tsStr, String nonce, byte[] body) {
+        byte[] b = computeExtHmacBytes(keyBytes, method, rawTarget, tsStr, nonce, body);
+        return b == null ? "" : toHex(b);
+    }
+
+    private static byte[] hashApiKey(String key, byte[] salt) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            md.update(salt);
+            md.update(key.getBytes("UTF-8"));
+            byte[] out = md.digest();
+            if (out == null || out.length != 32) throw new IllegalStateException("SHA-256 length error");
+            return out;
+        } catch (Exception e) {
+            throw new IllegalStateException("API 金鑰雜湊失敗", e);
+        }
+    }
+
+    private static String normExtScope(String raw) {
+        if (EXT_SCOPE_NONE.equals(raw) || EXT_SCOPE_READ.equals(raw) || EXT_SCOPE_RW.equals(raw)) return raw;
+        return EXT_SCOPE_RW;
+    }
+
+    public String extInvScope() { return normExtScope(sp.getString("ext_api_scope_inv", EXT_SCOPE_RW)); }
+    public String extCouponScope() { return normExtScope(sp.getString("ext_api_scope_cp", EXT_SCOPE_RW)); }
+
+    public void setExtScopes(String invScope, String couponScope, String actor, String source) {
+        String is = normExtScope(invScope);
+        String cs = normExtScope(couponScope);
+        sp.edit().putString("ext_api_scope_inv", is).putString("ext_api_scope_cp", cs).apply();
+        audit(actor, source, "EXT_API_SCOPE", "庫存=" + is + "、折扣碼=" + cs);
+        notifyDataChanged(REV_SETTINGS);
+    }
+
+    public boolean hasExtScope(String required) {
+        if ("inventory:read".equals(required)) return !EXT_SCOPE_NONE.equals(extInvScope());
+        if ("inventory:write".equals(required)) return EXT_SCOPE_RW.equals(extInvScope());
+        if ("coupons:read".equals(required)) return !EXT_SCOPE_NONE.equals(extCouponScope());
+        if ("coupons:write".equals(required)) return EXT_SCOPE_RW.equals(extCouponScope());
+        return false;
+    }
+
+    public List<String> extScopeList() {
+        List<String> out = new ArrayList<String>();
+        if (hasExtScope("inventory:read")) out.add("inventory:read");
+        if (hasExtScope("inventory:write")) out.add("inventory:write");
+        if (hasExtScope("coupons:read")) out.add("coupons:read");
+        if (hasExtScope("coupons:write")) out.add("coupons:write");
+        return out;
+    }
+
+    public String extApiAllowlist() { return sp.getString("ext_api_allowlist", "").trim(); }
+
+    public void setExtApiAllowlist(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        if (s.length() > 2048) s = s.substring(0, 2048);
+        sp.edit().putString("ext_api_allowlist", s).apply();
+        notifyDataChanged(REV_SETTINGS);
+    }
+
+    /** 驗證來源 IP 是否符合外部 API 白名單（支援精確 IPv4/IPv6 與 IPv4 CIDR 如 192.168.1.0/24；空白表示不限）。 */
+    public boolean isExtApiIpAllowed(String clientIp) {
+        return matchIpAllowlist(extApiAllowlist(), clientIp);
+    }
+
+    /** 位元組層級 IP / IPv4 / IPv6 / CIDR 白名單驗證（正規化 IPv4-mapped IPv6，拒絕 /0 萬用網段且絕不觸發 DNS 查詢）。 */
+    public static boolean matchIpAllowlist(String rawAllowlist, String clientIp) {
+        String raw = rawAllowlist == null ? "" : rawAllowlist.trim();
+        if (raw.length() == 0) return true;
+        byte[] ipBytes = parseIpLiteralBytes(clientIp);
+        if (ipBytes == null) return false;
+        for (String token : raw.split("[\\s,，;；]+")) {
+            String rule = token.trim();
+            if (rule.length() == 0) continue;
+            int slash = rule.indexOf('/');
+            if (slash < 0) {
+                byte[] ruleBytes = parseIpLiteralBytes(rule);
+                if (ruleBytes != null && java.util.Arrays.equals(ipBytes, ruleBytes)) return true;
+            } else {
+                byte[] netBytes = parseIpLiteralBytes(rule.substring(0, slash));
+                if (netBytes == null || netBytes.length != ipBytes.length) continue;
+                int maxBits = netBytes.length * 8;
+                int prefixLen;
+                try { prefixLen = Integer.parseInt(rule.substring(slash + 1).trim()); } catch (Exception e) { continue; }
+                // 禁止 /0 全域萬用規則，避免誤填導致白名單完全失效
+                if (prefixLen < 1 || prefixLen > maxBits) continue;
+                if (matchCidrBytes(ipBytes, netBytes, prefixLen)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchCidrBytes(byte[] ip, byte[] net, int prefixLen) {
+        int fullBytes = prefixLen / 8;
+        int remBits = prefixLen % 8;
+        for (int i = 0; i < fullBytes; i++) {
+            if (ip[i] != net[i]) return false;
+        }
+        if (remBits > 0) {
+            int mask = (0xFF << (8 - remBits)) & 0xFF;
+            if ((ip[fullBytes] & mask) != (net[fullBytes] & mask)) return false;
+        }
+        return true;
+    }
+
+    private static byte[] parseIpLiteralBytes(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        int pct = s.indexOf('%');
+        if (pct >= 0) s = s.substring(0, pct);
+        if (s.startsWith("[") && s.endsWith("]") && s.length() > 2) s = s.substring(1, s.length() - 1);
+        if (s.length() == 0 || s.length() > 45) return null;
+        // 僅接受純數字 IPv4 或含冒號的純 hex IPv6 字面值，嚴禁任何主機名稱以避免阻塞式 DNS 查詢
+        boolean isIpv4 = s.matches("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+");
+        boolean isIpv6 = !isIpv4 && s.indexOf(':') >= 0 && s.matches("[0-9a-fA-F:.]+");
+        if (!isIpv4 && !isIpv6) return null;
+        try {
+            byte[] b = InetAddress.getByName(s).getAddress();
+            if (b != null && b.length == 16) {
+                boolean v4Mapped = true;
+                for (int i = 0; i < 10; i++) if (b[i] != 0) { v4Mapped = false; break; }
+                if (v4Mapped && b[10] == (byte) 0xFF && b[11] == (byte) 0xFF) {
+                    return new byte[]{b[12], b[13], b[14], b[15]};
+                }
+            }
+            return b;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String clipStr(String s, int max) {
+        if (s == null) return "";
+        String t = s.trim();
+        return t.length() <= max ? t : t.substring(0, max);
+    }
+
+    private static int clampInt(int v, int min, int max) {
+        return Math.max(min, Math.min(max, v));
+    }
+
+    public static String validateSafeField(String raw, String fieldLabel, int maxLen) {
+        String s = raw == null ? "" : raw.trim();
+        if (s.length() == 0) throw new IllegalArgumentException(fieldLabel + "不可為空");
+        if (s.length() > maxLen) throw new IllegalArgumentException(fieldLabel + "長度超過上限（" + maxLen + " 字）");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == ',' || c == '，' || c == '\n' || c == '\r' || c == '[' || c == ']' || c == '［' || c == '］' || c < 0x20) {
+                throw new IllegalArgumentException(fieldLabel + "包含不允許的控制或分隔字元");
+            }
+        }
+        return s;
+    }
+
+    private static String serializeCatalog(List<Category> cats) {
+        StringBuilder sb = new StringBuilder();
+        for (int ci = 0; ci < cats.size(); ci++) {
+            Category c = cats.get(ci);
+            if (ci > 0) sb.append("\n\n");
+            sb.append('[').append(c.name).append(']');
+            for (Db.Line it : c.items) {
+                sb.append('\n').append(it.name).append(',').append(it.price);
+                if (it.stockLimit >= 0) sb.append(',').append(it.stockLimit);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String serializeCoupons(List<Coupon> list) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) {
+            Coupon c = list.get(i);
+            if (i > 0) sb.append('\n');
+            sb.append(c.code).append(',').append(c.value).append(c.isPercent ? "%" : "");
+            if (c.label.length() > 0 || c.maxUses > 0) {
+                sb.append(',').append(c.label);
+                if (c.maxUses > 0) sb.append(',').append(c.maxUses);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 外部 API 批次增量調整庫存（全數成功或全數退回）。 */
+    public List<Db.Line> extAdjustInventoryBatch(List<StockAdjustment> adjs, String reason, String source) throws Exception {
+        if (adjs == null || adjs.isEmpty()) throw new IllegalArgumentException("請提供至少一筆調整項目");
+        if (adjs.size() > 100) throw new IllegalArgumentException("單次調整上限 100 筆");
+
+        synchronized (checkoutLock) {
+            List<Category> cats = loadCatalog();
+            Map<String, Integer> soldMap = db.soldCountsByKey();
+            List<Db.Line> updated = new ArrayList<Db.Line>();
+            StringBuilder detail = new StringBuilder();
+
+            for (StockAdjustment adj : adjs) {
+                String nm = validateSafeField(adj.name, "商品名稱", 80);
+                if (adj.delta == 0 || Math.abs(adj.delta) > 9999) {
+                    throw new IllegalArgumentException(nm + " delta 須為非零且 ±9999 以內");
+                }
+                Db.Line target = null;
+                for (Category c : cats) {
+                    if (adj.cat.length() > 0 && !c.name.equals(adj.cat)) continue;
+                    for (Db.Line it : c.items) {
+                        if (it.name.equals(nm)) { target = it; break; }
+                    }
+                    if (target != null) break;
+                }
+                if (target == null) throw new IllegalArgumentException("找不到商品：" + nm);
+                Integer sObj = soldMap.get(target.key());
+                int sold = sObj == null ? 0 : sObj.intValue();
+                int nextLimit = (target.stockLimit < 0) ? Math.max(sold, sold + adj.delta) : Math.max(sold, target.stockLimit + adj.delta);
+                target.stockLimit = nextLimit;
+                updated.add(target);
+                if (detail.length() > 0) detail.append("、");
+                detail.append(target.name).append(adj.delta > 0 ? "+" : "").append(adj.delta);
+            }
+            sp.edit().putString("catalog", serializeCatalog(cats)).apply();
+            String rsn = reason == null ? "" : reason.trim();
+            String fullDetail = detail.toString() + (rsn.length() > 0 ? ("（" + rsn + "）") : "");
+            audit("EXT_API", source, "EXT_INVENTORY_WRITE", fullDetail);
+            emitSimpleSyncEvent("INVENTORY_CHANGED", "inventory", source, fullDetail);
+            notifyDataChanged(REV_CATALOG);
+            return updated;
+        }
+    }
+
+    /** 外部 API 設定單一商品價格／絕對庫存／絕對剩餘數，或新增商品。 */
+    public Db.Line extUpsertInventoryItem(String catRaw, String nameRaw, Integer priceOpt,
+                                          Integer stockLimitOpt, Integer remainingOpt,
+                                          boolean setUnlimited, boolean createIfMissing, String source) throws Exception {
+        String nm = validateSafeField(nameRaw, "商品名稱", 80);
+        String catWant = (catRaw != null && catRaw.trim().length() > 0) ? validateSafeField(catRaw, "分類名稱", 40) : "";
+
+        synchronized (checkoutLock) {
+            List<Category> cats = loadCatalog();
+            Map<String, Integer> soldMap = db.soldCountsByKey();
+            Db.Line target = null;
+            Category targetCat = null;
+            for (Category c : cats) {
+                if (catWant.length() > 0 && !c.name.equals(catWant)) continue;
+                for (Db.Line it : c.items) {
+                    if (it.name.equals(nm)) { target = it; targetCat = c; break; }
+                }
+                if (target != null) break;
+            }
+            if (target == null) {
+                if (!createIfMissing) throw new IllegalArgumentException("找不到商品：" + nm);
+                if (priceOpt == null) throw new IllegalArgumentException("新增商品時必須提供 price");
+                int p = priceOpt.intValue();
+                if (p < 0 || p > MAX_ITEM_PRICE) throw new IllegalArgumentException("單價超出範圍（0.." + MAX_ITEM_PRICE + "）");
+                String useCat = catWant.length() > 0 ? catWant : "紀念品";
+                for (Category c : cats) if (c.name.equals(useCat)) { targetCat = c; break; }
+                if (targetCat == null) {
+                    targetCat = new Category();
+                    targetCat.name = useCat;
+                    cats.add(targetCat);
+                }
+                target = new Db.Line(targetCat.name, nm, p, 0, -1);
+                targetCat.items.add(target);
+            } else if (priceOpt != null) {
+                int p = priceOpt.intValue();
+                if (p < 0 || p > MAX_ITEM_PRICE) throw new IllegalArgumentException("單價超出範圍（0.." + MAX_ITEM_PRICE + "）");
+                target.price = p;
+            }
+
+            Integer sObj = soldMap.get(target.key());
+            int sold = sObj == null ? 0 : sObj.intValue();
+            if (setUnlimited) {
+                target.stockLimit = -1;
+            } else if (remainingOpt != null) {
+                int wantRem = remainingOpt.intValue();
+                if (wantRem < 0 || wantRem > 1000000) throw new IllegalArgumentException("remaining 須為 0..1000000");
+                target.stockLimit = sold + wantRem;
+            } else if (stockLimitOpt != null) {
+                int lim = stockLimitOpt.intValue();
+                if (lim < -1 || lim > 1000000) throw new IllegalArgumentException("stockLimit 無效");
+                target.stockLimit = lim < 0 ? -1 : Math.max(sold, lim);
+            }
+
+            sp.edit().putString("catalog", serializeCatalog(cats)).apply();
+            String msg = target.name + " $" + target.price + (target.stockLimit >= 0 ? (" 總量=" + target.stockLimit) : " 不限庫存");
+            audit("EXT_API", source, "EXT_INVENTORY_WRITE", msg);
+            emitSimpleSyncEvent("INVENTORY_CHANGED", "inventory", source, msg);
+            notifyDataChanged(REV_CATALOG);
+            return target;
+        }
+    }
+
+    /** 外部 API 完整同步商品目錄（取代現有目錄文字，保留既售數量紀錄）。 */
+    public int extReplaceCatalog(List<Category> newCats, String source) throws Exception {
+        if (newCats == null || newCats.isEmpty()) throw new IllegalArgumentException("商品目錄不可為空");
+        int totalItems = 0;
+        List<Category> cleanCats = new ArrayList<Category>();
+        for (Category c : newCats) {
+            if (c == null || c.items == null || c.items.isEmpty()) continue;
+            Category cc = new Category();
+            cc.name = validateSafeField(c.name, "分類名稱", 40);
+            for (Db.Line it : c.items) {
+                if (it == null) continue;
+                String nm = validateSafeField(it.name, "商品名稱", 80);
+                if (it.price < 0 || it.price > MAX_ITEM_PRICE) throw new IllegalArgumentException(nm + " 單價超出範圍");
+                if (it.stockLimit < -1 || it.stockLimit > 1000000) throw new IllegalArgumentException(nm + " 庫存上限無效");
+                cc.items.add(new Db.Line(cc.name, nm, it.price, 0, it.stockLimit));
+                totalItems++;
+                if (totalItems > 200) throw new IllegalArgumentException("商品數量上限 200 項");
+            }
+            if (!cc.items.isEmpty()) cleanCats.add(cc);
+        }
+        if (totalItems == 0) throw new IllegalArgumentException("商品目錄不可為空");
+        synchronized (checkoutLock) {
+            sp.edit().putString("catalog", serializeCatalog(cleanCats)).apply();
+            String msg = "完整同步目錄：" + cleanCats.size() + " 分類、" + totalItems + " 項商品";
+            audit("EXT_API", source, "EXT_INVENTORY_WRITE", msg);
+            emitSimpleSyncEvent("INVENTORY_CHANGED", "inventory", source, msg);
+            notifyDataChanged(REV_CATALOG);
+            return totalItems;
+        }
+    }
+
+    /** 外部 API 新增或更新單組／多組折扣碼（冪等 Upsert）。 */
+    public List<Coupon> extUpsertCoupons(List<Coupon> incoming, String source) throws Exception {
+        if (incoming == null || incoming.isEmpty()) throw new IllegalArgumentException("請提供至少一組折扣碼");
+        if (incoming.size() > 200) throw new IllegalArgumentException("單次上限 200 組折扣碼");
+
+        List<Coupon> validated = new ArrayList<Coupon>();
+        for (Coupon raw : incoming) {
+            if (raw == null) continue;
+            String code = raw.code == null ? "" : raw.code.trim().toUpperCase(Locale.US);
+            if (!code.matches("[A-Z0-9_-]{1,32}")) {
+                throw new IllegalArgumentException("折扣碼僅支援 1~32 字英數、- 與 _：" + code);
+            }
+            if (raw.isPercent && (raw.value <= 0 || raw.value > 100)) {
+                throw new IllegalArgumentException(code + " 百分比折抵須為 1..100");
+            }
+            if (!raw.isPercent && (raw.value < 0 || raw.value > MAX_ITEM_PRICE)) {
+                throw new IllegalArgumentException(code + " 固定折抵超出範圍");
+            }
+            if (raw.maxUses < 0 || raw.maxUses > 1000000) {
+                throw new IllegalArgumentException(code + " 使用上限無效");
+            }
+            String lbl = raw.label == null ? "" : raw.label.trim();
+            if (lbl.length() > 0) lbl = validateSafeField(lbl, "折扣說明", 60);
+            Coupon clean = new Coupon();
+            clean.code = code;
+            clean.isPercent = raw.isPercent;
+            clean.value = raw.value;
+            clean.label = lbl;
+            clean.maxUses = raw.maxUses;
+            validated.add(clean);
+        }
+        if (validated.isEmpty()) throw new IllegalArgumentException("無有效折扣碼");
+
+        synchronized (checkoutLock) {
+            LinkedHashMap<String, Coupon> map = new LinkedHashMap<String, Coupon>();
+            for (Coupon existing : loadCoupons()) map.put(existing.code, existing);
+            StringBuilder codes = new StringBuilder();
+            for (Coupon c : validated) {
+                map.put(c.code, c);
+                if (codes.length() > 0) codes.append(',');
+                codes.append(c.code);
+            }
+            if (map.size() > 300) throw new IllegalArgumentException("系統折扣碼總數上限 300 組");
+            List<Coupon> finalList = new ArrayList<Coupon>(map.values());
+            sp.edit().putString("coupons", serializeCoupons(finalList)).apply();
+            String msg = "更新折扣碼：" + codes;
+            audit("EXT_API", source, "EXT_COUPON_WRITE", msg);
+            emitSimpleSyncEvent("COUPONS_CHANGED", "coupons", source, msg);
+            notifyDataChanged(REV_COUPONS);
+            return validated;
+        }
+    }
+
+    /** 外部 API 刪除指定折扣碼。 */
+    public boolean extDeleteCoupon(String rawCode, String source) throws Exception {
+        String code = rawCode == null ? "" : rawCode.trim().toUpperCase(Locale.US);
+        if (!code.matches("[A-Z0-9_-]{1,32}")) throw new IllegalArgumentException("無效的折扣碼格式");
+        synchronized (checkoutLock) {
+            List<Coupon> list = loadCoupons();
+            boolean removed = false;
+            java.util.Iterator<Coupon> it = list.iterator();
+            while (it.hasNext()) {
+                if (it.next().code.equals(code)) { it.remove(); removed = true; }
+            }
+            if (!removed) return false;
+            sp.edit().putString("coupons", serializeCoupons(list)).apply();
+            String msg = "刪除折扣碼：" + code;
+            audit("EXT_API", source, "EXT_COUPON_WRITE", msg);
+            emitSimpleSyncEvent("COUPONS_CHANGED", "coupons", source, msg);
+            notifyDataChanged(REV_COUPONS);
+            return true;
+        }
+    }
+
+    public void emitOrderVoidedEvent(Db.Order o) {
+        emitOrderEvent("ORDER_VOIDED", o);
+        notifyDataChanged(REV_ORDERS | REV_CATALOG | REV_COUPONS);
+    }
+
+    public void emitConfigChangedEvents(boolean invChanged, boolean cpChanged, String source) {
+        if (invChanged) emitSimpleSyncEvent("INVENTORY_CHANGED", "inventory", source, "目錄與庫存更新");
+        if (cpChanged) emitSimpleSyncEvent("COUPONS_CHANGED", "coupons", source, "折扣碼設定更新");
+        int flags = REV_SETTINGS;
+        if (invChanged) flags |= REV_CATALOG;
+        if (cpChanged) flags |= REV_COUPONS;
+        notifyDataChanged(flags);
+    }
+
+    private void emitOrderEvent(String type, Db.Order o) {
+        if (o == null) return;
+        try {
+            JSONArray items = new JSONArray();
+            int sign = "ORDER_VOIDED".equals(type) ? 1 : -1;
+            for (Db.Line l : o.lines) {
+                items.put(new JSONObject()
+                        .put("cat", l.cat)
+                        .put("name", l.name)
+                        .put("qty", l.qty)
+                        .put("stockDelta", sign * l.qty));
+            }
+            JSONObject p = new JSONObject()
+                    .put("orderNo", o.no)
+                    .put("ts", o.ts)
+                    .put("couponCode", o.couponCode == null ? "" : o.couponCode)
+                    .put("discount", o.discount)
+                    .put("items", items);
+            db.addSyncEvent(type, "both", p.toString());
+        } catch (Exception ignored) {}
+    }
+
+    private void emitSimpleSyncEvent(String type, String scope, String source, String detail) {
+        try {
+            JSONObject p = new JSONObject()
+                    .put("source", source == null ? "" : source)
+                    .put("detail", detail == null ? "" : detail);
+            db.addSyncEvent(type, scope, p.toString());
+        } catch (Exception ignored) {}
+    }
+
+    public static String[] splitCsv(String line) {
+        List<String> out = new ArrayList<String>();
+        StringBuilder cur = new StringBuilder();
+        boolean q = false;
+        char sep = line.indexOf('\t') >= 0 && line.indexOf(',') < 0 ? '\t' : ',';
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (q) {
+                if (ch == '"') {
+                    if (i + 1 < line.length() && line.charAt(i + 1) == '"') { cur.append('"'); i++; }
+                    else q = false;
+                } else cur.append(ch);
+            } else if (ch == '"') q = true;
+            else if (ch == sep) { out.add(cur.toString()); cur.setLength(0); }
+            else cur.append(ch);
+        }
+        out.add(cur.toString());
+        return out.toArray(new String[0]);
+    }
+
+    /** CSV 轉義並防範試算表公式注入（DDE / Formula Injection）。 */
+    public static String csv(String s) {
+        if (s == null || s.length() == 0) return "";
+        String out = s;
+        char first = out.charAt(0);
+        String trimmed = out.trim();
+        char trimFirst = trimmed.length() > 0 ? trimmed.charAt(0) : 0;
+        if (isFormulaTrigger(first) || isFormulaTrigger(trimFirst)) {
+            out = "'" + out;
+        }
+        if (out.contains(",") || out.contains("\"") || out.contains("\n") || out.contains("\r")) {
+            return "\"" + out.replace("\"", "\"\"") + "\"";
+        }
+        return out;
+    }
+
+    private static boolean isFormulaTrigger(char ch) {
+        return ch == '=' || ch == '+' || ch == '-' || ch == '@' || ch == '\t' || ch == '\r';
+    }
+
+    public static int toInt(String s) {
+        try { return Integer.parseInt(s.trim().replace(",", "")); } catch (Exception e) { return 0; }
+    }
+}

@@ -1,0 +1,533 @@
+openapi: 3.1.0
+info:
+  title: SITCON 2027 Merch POS External Integration API
+  version: 2.0.0
+  summary: 紀念品攤位 POS 外部系統整合介面（庫存管理、折扣碼管理、增量事件同步與預留商業擴充接口）
+  description: |
+    本 API 運行於 NB55 手持 POS 內嵌 HTTPS (TLS 1.2/1.3) 主機（預設埠 8081），專供外部庫存管理系統、
+    折扣碼管理系統與即時戰情儀表板使用，與 POS 收銀／帳務／工作人員管理完全隔離。
+
+    ### 驗證機制（預設強制 HMAC-SHA256）
+    所有請求須附帶以下 3 個標頭，API 金鑰永不經網路傳輸：
+    - `X-Timestamp`：Unix 秒數（與 NB55 誤差須在 ±60 秒內）
+    - `X-Nonce`：每次請求獨一無二的隨機字串（`[A-Za-z0-9._-]{16,64}`，150 秒內防重放）
+    - `X-Signature`：`hex(HMAC-SHA256(key=UTF8(API_KEY), msg=UTF8(canonical)))`
+
+    Canonical 格式（5 行 LF `\n` 連接）：
+    ```
+    <METHOD_UPPER>
+    <RAW_REQUEST_TARGET>
+    <X-Timestamp>
+    <X-Nonce>
+    <SHA256_HEX_LOWER_OF_RAW_BODY>
+    ```
+servers:
+  - url: https://{host}:{port}
+    description: NB55 區網 HTTPS 主機
+    variables:
+      host:
+        default: 192.168.1.108
+      port:
+        default: "8081"
+security:
+  - HmacTimestamp: []
+    HmacNonce: []
+    HmacSignature: []
+tags:
+  - name: System
+    description: 健康檢查、版本與能力探索
+  - name: Inventory
+    description: 商品目錄與庫存管理（Scope：inventory:read / inventory:write）
+  - name: Coupons
+    description: 折扣碼管理與試算驗證（Scope：coupons:read / coupons:write）
+  - name: Sync
+    description: 拉取式增量事件同步與營收摘要
+  - name: Reserved
+    description: 預留商業擴充介面（目前回傳 501 RESERVED_INTERFACE）
+paths:
+  /api/v1/health:
+    get:
+      tags: [System]
+      summary: 健康檢查、憑證指紋與支援能力探索
+      responses:
+        "200":
+          description: 服務正常
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  service: { type: string, example: sitcon-merch-pos }
+                  appVersion: { type: string, example: "2.0.0" }
+                  apiVersion: { type: string, example: v1 }
+                  org: { type: string }
+                  tls: { type: boolean }
+                  authMode: { type: string, enum: [hmac-required, hmac-or-bearer] }
+                  certSha256: { type: string }
+                  scopes:
+                    type: array
+                    items: { type: string }
+                  capabilities:
+                    type: array
+                    items: { type: string }
+                  serverTime: { type: integer, format: int64 }
+                  latestEventId: { type: integer, format: int64 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /api/v1/summary:
+    get:
+      tags: [Sync]
+      summary: 取得當日與全場唯讀營收統計摘要（無顧客／人員個資）
+      description: 需具備 `inventory:read` 權限，適合外部庫存戰情室或活動儀表板輪詢。
+      responses:
+        "200":
+          description: 成功回傳統計摘要
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  appVersion: { type: string }
+                  latestEventId: { type: integer, format: int64 }
+                  todayStats: { $ref: "#/components/schemas/OrderStats" }
+                  allStats: { $ref: "#/components/schemas/OrderStats" }
+                  byCategory:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        total: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/inventory:
+    get:
+      tags: [Inventory]
+      summary: 取得全部商品與即時庫存
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  latestEventId: { type: integer, format: int64 }
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/InventoryItem" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/inventory/item:
+    get:
+      tags: [Inventory]
+      summary: 查詢單一 SKU 即時庫存與單價
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: { type: string }
+          description: 商品名稱（精確比對）
+        - name: cat
+          in: query
+          required: false
+          schema: { type: string }
+          description: 分類名稱（選填，用於區分同名商品）
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  latestEventId: { type: integer, format: int64 }
+                  item: { $ref: "#/components/schemas/InventoryItem" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Inventory]
+      summary: 新增或更新單一商品單價／庫存上限／目標剩餘量
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                cat: { type: string, maxLength: 40 }
+                name: { type: string, maxLength: 80 }
+                price: { type: integer, minimum: 0, maximum: 100000 }
+                stockLimit: { type: integer, minimum: -1, maximum: 1000000 }
+                remaining: { type: integer, minimum: 0, maximum: 1000000 }
+                unlimited: { type: boolean }
+                createIfMissing: { type: boolean }
+      responses:
+        "200":
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  latestEventId: { type: integer, format: int64 }
+                  item: { $ref: "#/components/schemas/InventoryItem" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /api/v1/inventory/adjust:
+    post:
+      tags: [Inventory]
+      summary: 批次增減商品庫存（支援單筆與批次原子更新）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [name, delta]
+                  properties:
+                    cat: { type: string }
+                    name: { type: string }
+                    delta: { type: integer, minimum: -9999, maximum: 9999 }
+                    reason: { type: string, maxLength: 120 }
+                - type: object
+                  required: [adjustments]
+                  properties:
+                    reason: { type: string, maxLength: 120 }
+                    adjustments:
+                      type: array
+                      maxItems: 50
+                      items:
+                        type: object
+                        required: [name, delta]
+                        properties:
+                          cat: { type: string }
+                          name: { type: string }
+                          delta: { type: integer, minimum: -9999, maximum: 9999 }
+      responses:
+        "200":
+          description: 調整成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  latestEventId: { type: integer, format: int64 }
+                  updated:
+                    type: array
+                    items: { $ref: "#/components/schemas/InventoryItem" }
+
+  /api/v1/inventory/catalog:
+    put:
+      tags: [Inventory]
+      summary: 全量覆寫商品目錄（自動保留各商品歷史已售出數量）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [categories]
+              properties:
+                categories:
+                  type: array
+                  items:
+                    type: object
+                    required: [name, items]
+                    properties:
+                      name: { type: string, maxLength: 40 }
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required: [name, price]
+                          properties:
+                            name: { type: string, maxLength: 80 }
+                            price: { type: integer, minimum: 0, maximum: 100000 }
+                            stockLimit: { type: integer, minimum: -1, maximum: 1000000 }
+      responses:
+        "200":
+          description: 目錄已取代
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  itemCount: { type: integer }
+                  latestEventId: { type: integer, format: int64 }
+
+  /api/v1/coupons:
+    get:
+      tags: [Coupons]
+      summary: 取得全部折扣碼與即時核銷統計
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  latestEventId: { type: integer, format: int64 }
+                  coupons:
+                    type: array
+                    items: { $ref: "#/components/schemas/Coupon" }
+    post:
+      tags: [Coupons]
+      summary: 新增或更新折扣碼（支援單筆與批次 Upsert）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/CouponInput"
+                - type: object
+                  required: [coupons]
+                  properties:
+                    coupons:
+                      type: array
+                      maxItems: 100
+                      items: { $ref: "#/components/schemas/CouponInput" }
+      responses:
+        "200":
+          description: 儲存成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  latestEventId: { type: integer, format: int64 }
+                  coupons:
+                    type: array
+                    items: { $ref: "#/components/schemas/Coupon" }
+    put:
+      tags: [Coupons]
+      summary: 新增或更新折扣碼（同 POST）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/CouponInput"
+                - type: object
+                  required: [coupons]
+                  properties:
+                    coupons:
+                      type: array
+                      items: { $ref: "#/components/schemas/CouponInput" }
+      responses:
+        "200":
+          description: 儲存成功
+
+  /api/v1/coupons/{code}:
+    delete:
+      tags: [Coupons]
+      summary: 刪除指定折扣碼
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 已刪除
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  deleted: { type: string }
+                  latestEventId: { type: integer, format: int64 }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/coupons/verify:
+    post:
+      tags: [Coupons]
+      summary: 試算折扣碼是否有效與折抵金額（不消耗額度）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+                subtotal: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: 試算結果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  valid: { type: boolean }
+                  code: { type: string }
+                  label: { type: string }
+                  discount: { type: integer }
+                  used: { type: integer }
+                  maxUses: { type: integer }
+                  error: { type: string }
+
+  /api/v1/events:
+    get:
+      tags: [Sync]
+      summary: 拉取式增量同步事件流（ORDER_CREATED / ORDER_VOIDED / INVENTORY_CHANGED / COUPONS_CHANGED）
+      parameters:
+        - name: sinceId
+          in: query
+          schema: { type: integer, format: int64, default: 0 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+      responses:
+        "200":
+          description: 依授權 Scope 過濾後的事件陣列
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  latestEventId: { type: integer, format: int64 }
+                  nextSinceId: { type: integer, format: int64 }
+                  events:
+                    type: array
+                    items: { $ref: "#/components/schemas/SyncEvent" }
+
+  /api/v1/webhooks:
+    get:
+      tags: [Reserved]
+      summary: "[預留接口] 主動事件推送 Webhook 訂閱管理"
+      description: 目前回傳 `501 Not Implemented`（`code: RESERVED_INTERFACE`）；事件同步請優先使用 `GET /api/v1/events`。
+      responses:
+        "501": { $ref: "#/components/responses/ReservedInterface" }
+    post:
+      tags: [Reserved]
+      summary: "[預留接口] 註冊外部 Webhook 接收端點"
+      responses:
+        "501": { $ref: "#/components/responses/ReservedInterface" }
+
+  /api/v1/payments:
+    post:
+      tags: [Reserved]
+      summary: "[預留接口] 外部第三方金流（LINE Pay / 行動支付）回調與狀態查詢介面"
+      description: 目前回傳 `501 Not Implemented`（`code: RESERVED_INTERFACE`），預留供後續串接線上支付回調。
+      responses:
+        "501": { $ref: "#/components/responses/ReservedInterface" }
+
+components:
+  securitySchemes:
+    HmacTimestamp:
+      type: apiKey
+      in: header
+      name: X-Timestamp
+    HmacNonce:
+      type: apiKey
+      in: header
+      name: X-Nonce
+    HmacSignature:
+      type: apiKey
+      in: header
+      name: X-Signature
+  schemas:
+    OrderStats:
+      type: object
+      properties:
+        total: { type: integer }
+        cash: { type: integer }
+        count: { type: integer }
+    InventoryItem:
+      type: object
+      properties:
+        cat: { type: string }
+        name: { type: string }
+        price: { type: integer }
+        stockLimit: { type: integer }
+        sold: { type: integer }
+        remaining: { type: integer }
+        unlimited: { type: boolean }
+    Coupon:
+      type: object
+      properties:
+        code: { type: string }
+        type: { type: string, enum: [fixed, percent] }
+        value: { type: integer }
+        label: { type: string }
+        maxUses: { type: integer }
+        used: { type: integer }
+        remainingUses: { type: integer }
+        exhausted: { type: boolean }
+    CouponInput:
+      type: object
+      required: [code, value]
+      properties:
+        code: { type: string, maxLength: 32 }
+        type: { type: string, enum: [fixed, percent] }
+        value: { type: integer, minimum: 0 }
+        label: { type: string, maxLength: 60 }
+        maxUses: { type: integer, minimum: 0, maximum: 1000000 }
+    SyncEvent:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        ts: { type: integer, format: int64 }
+        type: { type: string, enum: [ORDER_CREATED, ORDER_VOIDED, INVENTORY_CHANGED, COUPONS_CHANGED] }
+        scope: { type: string, enum: [inventory, coupons, both] }
+        payload: { type: object }
+    ErrorResponse:
+      type: object
+      properties:
+        ok: { type: boolean, const: false }
+        error: { type: string }
+  responses:
+    BadRequest:
+      description: 參數格式錯誤、重複標頭或 URL 含敏感參數
+      content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } }
+    Unauthorized:
+      description: 簽章無效、時間窗逾時或 Nonce 重放
+      content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } }
+    Forbidden:
+      description: 未啟用、非白名單 IP 或權限 Scope 不足
+      content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } }
+    NotFound:
+      description: 資源不存在
+      content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } }
+    UnsupportedMediaType:
+      description: Content-Type 非 application/json
+      content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } }
+    RateLimited:
+      description: 觸發每 IP 鎖定或超過每分鐘 60 次上限（附 Retry-After）
+      content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } }
+    ReservedInterface:
+      description: 已預留之商業擴充接口（HTTP 501）
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              ok: { type: boolean, const: false }
+              code: { type: string, example: RESERVED_INTERFACE }
+              endpoint: { type: string }
+              error: { type: string }

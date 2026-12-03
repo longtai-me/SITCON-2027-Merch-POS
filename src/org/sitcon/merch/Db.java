@@ -1,0 +1,555 @@
+package org.sitcon.merch;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/** SITCON 2027 紀念品攤位 SQLite 資料庫：訂單、品項、工作人員（支援選用 NFC 卡片綁定）。 */
+public class Db extends SQLiteOpenHelper {
+
+    public static class Line {
+        public String cat;
+        public String name;
+        public int price;
+        public int qty;
+        public int stockLimit = -1; // -1 = 不限庫存（僅於商品目錄使用）
+
+        public Line(String c, String n, int p, int q) {
+            this(c, n, p, q, -1);
+        }
+
+        public Line(String c, String n, int p, int q, int stock) {
+            cat = c == null ? "" : c;
+            name = n;
+            price = p;
+            qty = q;
+            stockLimit = stock;
+        }
+
+        public int amount() { return price * qty; }
+        public String key() { return cat + "\u0001" + name; }
+    }
+
+    public static class Order {
+        public long id;
+        public String no = "";
+        public long ts;
+        public String method = "現金";
+        public String cashier = "";
+        public String note = "";
+        public String couponCode = "";
+        public int subtotal;
+        public int discount;
+        public int total;
+        public int paid;
+        public int changeAmt;
+        public List<Line> lines = new ArrayList<Line>();
+        public boolean voided;
+        public String voidReason = "";
+        public String voidBy = "";
+        public long voidAt;
+    }
+
+    public static class Staff {
+        public String sid;
+        public String name;
+        public String card;
+    }
+
+    public static class AuditEntry {
+        public long id;
+        public long ts;
+        public String actor = "";
+        public String source = "";
+        public String action = "";
+        public String detail = "";
+    }
+
+    public static class SyncEvent {
+        public long id;
+        public long ts;
+        public String type = "";
+        public String scope = "";
+        public String payloadJson = "{}";
+    }
+
+    public static class OrderStats {
+        public int count;
+        public int total;
+        public int cash;
+    }
+
+    public Db(Context c) { super(c, "sitcon_merch.db", null, 4); }
+
+    @Override public void onCreate(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE merch_order (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "no TEXT UNIQUE, ts INTEGER, method TEXT, cashier TEXT, note TEXT, coupon_code TEXT, " +
+                "subtotal INTEGER, discount INTEGER, total INTEGER, paid INTEGER, change_amt INTEGER, " +
+                "lines TEXT, voided INTEGER DEFAULT 0, void_reason TEXT, " +
+                "void_by TEXT DEFAULT '', void_at INTEGER DEFAULT 0)");
+        db.execSQL("CREATE INDEX merch_order_vts ON merch_order(voided, ts)");
+        db.execSQL("CREATE TABLE staff (sid TEXT PRIMARY KEY, name TEXT, card TEXT)");
+        db.execSQL("CREATE INDEX staff_card ON staff(card)");
+        db.execSQL("CREATE TABLE audit_log (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "ts INTEGER, actor TEXT, source TEXT, action TEXT, detail TEXT)");
+        db.execSQL("CREATE INDEX audit_ts ON audit_log(ts)");
+        db.execSQL("CREATE TABLE security_log (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "ts INTEGER, actor TEXT, source TEXT, action TEXT, detail TEXT)");
+        db.execSQL("CREATE INDEX security_ts ON security_log(ts)");
+        db.execSQL("CREATE TABLE sync_event (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "ts INTEGER, type TEXT, scope TEXT, payload TEXT)");
+        db.execSQL("CREATE INDEX sync_event_ts ON sync_event(ts)");
+    }
+
+    @Override public void onUpgrade(SQLiteDatabase db, int o, int n) {
+        if (o < 2) {
+            try { db.execSQL("ALTER TABLE merch_order ADD COLUMN void_by TEXT DEFAULT ''"); } catch (Exception ignored) {}
+            try { db.execSQL("ALTER TABLE merch_order ADD COLUMN void_at INTEGER DEFAULT 0"); } catch (Exception ignored) {}
+            db.execSQL("CREATE TABLE IF NOT EXISTS audit_log (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    "ts INTEGER, actor TEXT, source TEXT, action TEXT, detail TEXT)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS audit_ts ON audit_log(ts)");
+        }
+        if (o < 3) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS sync_event (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    "ts INTEGER, type TEXT, scope TEXT, payload TEXT)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS sync_event_ts ON sync_event(ts)");
+        }
+        if (o < 4) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS security_log (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    "ts INTEGER, actor TEXT, source TEXT, action TEXT, detail TEXT)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS security_ts ON security_log(ts)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS merch_order_vts ON merch_order(voided, ts)");
+        }
+    }
+
+    // ---------- 工作人員（支援暱稱與選用 NFC 卡片） ----------
+
+    public Staff staff(String sid) {
+        return oneStaff("SELECT sid,name,card FROM staff WHERE sid=?", sid);
+    }
+
+    public Staff staffByCard(String card) {
+        return oneStaff("SELECT sid,name,card FROM staff WHERE card=?", card);
+    }
+
+    private Staff oneStaff(String sql, String arg) {
+        Cursor c = getReadableDatabase().rawQuery(sql, new String[]{arg});
+        try {
+            if (!c.moveToFirst()) return null;
+            Staff s = new Staff();
+            s.sid = c.getString(0);
+            s.name = c.getString(1);
+            s.card = c.getString(2);
+            return s;
+        } finally { c.close(); }
+    }
+
+    public void upsertStaff(String sid, String name, String card) {
+        SQLiteDatabase db = getWritableDatabase();
+        if (card != null) {
+            ContentValues clr = new ContentValues();
+            clr.putNull("card");
+            db.update("staff", clr, "card=? AND sid<>?", new String[]{card, sid});
+        }
+        Staff old = staff(sid);
+        ContentValues v = new ContentValues();
+        v.put("sid", sid);
+        if (name != null && name.length() > 0) v.put("name", name);
+        else if (old == null) v.put("name", sid);
+        if (card != null) v.put("card", card);
+        if (old == null) db.insert("staff", null, v);
+        else db.update("staff", v, "sid=?", new String[]{sid});
+    }
+
+    public List<Staff> allStaff() {
+        Cursor c = getReadableDatabase().rawQuery("SELECT sid,name,card FROM staff ORDER BY sid", null);
+        List<Staff> out = new ArrayList<Staff>();
+        try {
+            while (c.moveToNext()) {
+                Staff s = new Staff();
+                s.sid = c.getString(0); s.name = c.getString(1); s.card = c.getString(2);
+                out.add(s);
+            }
+        } finally { c.close(); }
+        return out;
+    }
+
+    public int staffCount() {
+        Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM staff", null);
+        try { c.moveToFirst(); return c.getInt(0); } finally { c.close(); }
+    }
+
+    public int boundCardCount() {
+        Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM staff WHERE card IS NOT NULL AND card<>''", null);
+        try { c.moveToFirst(); return c.getInt(0); } finally { c.close(); }
+    }
+
+    public List<String> boundStaffIds() {
+        Cursor c = getReadableDatabase().rawQuery("SELECT sid FROM staff WHERE card IS NOT NULL AND card<>''", null);
+        List<String> out = new ArrayList<String>();
+        try {
+            while (c.moveToNext()) out.add(c.getString(0));
+        } finally { c.close(); }
+        return out;
+    }
+
+    public synchronized boolean unbindStaffCard(String sid) {
+        if (sid == null || sid.trim().length() == 0) return false;
+        ContentValues clr = new ContentValues();
+        clr.putNull("card");
+        return getWritableDatabase().update("staff", clr, "sid=?", new String[]{sid.trim().toUpperCase(Locale.US)}) > 0;
+    }
+
+    public synchronized boolean deleteStaff(String sid) {
+        if (sid == null || sid.trim().length() == 0) return false;
+        return getWritableDatabase().delete("staff", "sid=?", new String[]{sid.trim().toUpperCase(Locale.US)}) > 0;
+    }
+
+    // ---------- 操作稽核日誌（核心營運與財務事件，獨立於網路存取拒絕紀錄） ----------
+
+    public synchronized void addAudit(String actor, String source, String action, String detail) {
+        try {
+            ContentValues v = new ContentValues();
+            v.put("ts", System.currentTimeMillis());
+            v.put("actor", clip(actor, 40));
+            v.put("source", clip(source, 48));
+            v.put("action", clip(action, 32));
+            v.put("detail", clip(detail, 240));
+            SQLiteDatabase w = getWritableDatabase();
+            w.insert("audit_log", null, v);
+            w.execSQL("DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT 5000)");
+        } catch (Exception ignored) {}
+    }
+
+    /** 獨立記錄網路層拒絕／鎖定／重放事件，確保未授權流量絕不覆寫核心財務稽核 audit_log。 */
+    public synchronized void addSecurityLog(String actor, String source, String action, String detail) {
+        try {
+            ContentValues v = new ContentValues();
+            v.put("ts", System.currentTimeMillis());
+            v.put("actor", clip(actor, 40));
+            v.put("source", clip(source, 48));
+            v.put("action", clip(action, 32));
+            v.put("detail", clip(detail, 240));
+            SQLiteDatabase w = getWritableDatabase();
+            w.insert("security_log", null, v);
+            w.execSQL("DELETE FROM security_log WHERE id NOT IN (SELECT id FROM security_log ORDER BY id DESC LIMIT 1000)");
+        } catch (Exception ignored) {}
+    }
+
+    public List<AuditEntry> recentAudits(int limit) {
+        return recentLogTable("audit_log", limit);
+    }
+
+    public List<AuditEntry> recentSecurityLogs(int limit) {
+        return recentLogTable("security_log", limit);
+    }
+
+    private List<AuditEntry> recentLogTable(String table, int limit) {
+        int lim = Math.max(1, Math.min(500, limit));
+        Cursor c = getReadableDatabase().query(table, null, null, null, null, null, "id DESC", String.valueOf(lim));
+        List<AuditEntry> out = new ArrayList<AuditEntry>();
+        try {
+            while (c.moveToNext()) {
+                AuditEntry a = new AuditEntry();
+                a.id = c.getLong(c.getColumnIndexOrThrow("id"));
+                a.ts = c.getLong(c.getColumnIndexOrThrow("ts"));
+                a.actor = nz(c.getString(c.getColumnIndexOrThrow("actor")));
+                a.source = nz(c.getString(c.getColumnIndexOrThrow("source")));
+                a.action = nz(c.getString(c.getColumnIndexOrThrow("action")));
+                a.detail = nz(c.getString(c.getColumnIndexOrThrow("detail")));
+                out.add(a);
+            }
+        } finally { c.close(); }
+        return out;
+    }
+
+    /** 以單一 SQL 聚合查詢計算區間有效訂單筆數／總額／現金，避免同步時全表載入造成記憶體膨脹。 */
+    public OrderStats orderStatsSince(long fromTs) {
+        OrderStats st = new OrderStats();
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT COUNT(*), COALESCE(SUM(total),0), COALESCE(SUM(CASE WHEN method='現金' THEN total ELSE 0 END),0) " +
+                "FROM merch_order WHERE voided=0 AND ts>=?",
+                new String[]{String.valueOf(fromTs)});
+        try {
+            if (c.moveToFirst()) {
+                st.count = c.getInt(0);
+                st.total = c.getInt(1);
+                st.cash = c.getInt(2);
+            }
+        } finally { c.close(); }
+        return st;
+    }
+
+    /** 僅讀取有效訂單之 lines 欄位統計各分類營收，避免載入整份訂單紀錄。 */
+    public Map<String, Integer> validCategoryTotals() {
+        Map<String, Integer> byCat = new java.util.LinkedHashMap<String, Integer>();
+        Cursor c = getReadableDatabase().rawQuery("SELECT lines FROM merch_order WHERE voided=0", null);
+        try {
+            while (c.moveToNext()) {
+                String raw = c.getString(0);
+                if (raw == null || raw.length() == 0) continue;
+                try {
+                    JSONArray a = new JSONArray(raw);
+                    for (int i = 0; i < a.length(); i++) {
+                        JSONObject j = a.getJSONObject(i);
+                        String cat = j.optString("c", "").trim();
+                        if (cat.length() == 0) cat = "其他";
+                        int amt = j.optInt("p", 0) * j.optInt("q", 0);
+                        Integer prev = byCat.get(cat);
+                        byCat.put(cat, (prev == null ? 0 : prev.intValue()) + amt);
+                    }
+                } catch (Exception ignored) {}
+            }
+        } finally { c.close(); }
+        return byCat;
+    }
+
+    // ---------- 外部整合增量事件流（Sync Events） ----------
+
+    public synchronized long addSyncEvent(String type, String scope, String payloadJson) {
+        try {
+            ContentValues v = new ContentValues();
+            v.put("ts", System.currentTimeMillis());
+            v.put("type", clip(type, 32));
+            v.put("scope", clip(scope, 24));
+            v.put("payload", payloadJson == null ? "{}" : payloadJson);
+            SQLiteDatabase w = getWritableDatabase();
+            long id = w.insert("sync_event", null, v);
+            w.execSQL("DELETE FROM sync_event WHERE id NOT IN (SELECT id FROM sync_event ORDER BY id DESC LIMIT 5000)");
+            return id;
+        } catch (Exception ignored) {
+            return 0L;
+        }
+    }
+
+    public long latestSyncEventId() {
+        Cursor c = getReadableDatabase().rawQuery("SELECT COALESCE(MAX(id), 0) FROM sync_event", null);
+        try { c.moveToFirst(); return c.getLong(0); } finally { c.close(); }
+    }
+
+    public List<SyncEvent> syncEventsSince(long sinceId, int limit) {
+        int lim = Math.max(1, Math.min(200, limit));
+        Cursor c = getReadableDatabase().query("sync_event", null, "id>?",
+                new String[]{String.valueOf(Math.max(0L, sinceId))}, null, null, "id ASC", String.valueOf(lim));
+        List<SyncEvent> out = new ArrayList<SyncEvent>();
+        try {
+            while (c.moveToNext()) {
+                SyncEvent e = new SyncEvent();
+                e.id = c.getLong(c.getColumnIndexOrThrow("id"));
+                e.ts = c.getLong(c.getColumnIndexOrThrow("ts"));
+                e.type = nz(c.getString(c.getColumnIndexOrThrow("type")));
+                e.scope = nz(c.getString(c.getColumnIndexOrThrow("scope")));
+                e.payloadJson = nz(c.getString(c.getColumnIndexOrThrow("payload")));
+                out.add(e);
+            }
+        } finally { c.close(); }
+        return out;
+    }
+
+    private static String nz(String s) { return s == null ? "" : s; }
+    private static String clip(String s, int max) {
+        if (s == null) return "";
+        String t = s.trim();
+        return t.length() > max ? t.substring(0, max) : t;
+    }
+
+    // ---------- 訂單 ----------
+
+    public synchronized String nextNo(String prefix) {
+        String safePrefix = sanitizePrefix(prefix);
+        String escaped = escapeLike(safePrefix);
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT no FROM merch_order WHERE no LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 1",
+                new String[]{escaped + "-%"});
+        int n = 0;
+        try {
+            if (c.moveToFirst()) {
+                String s = c.getString(0);
+                n = Integer.parseInt(s.substring(s.lastIndexOf('-') + 1));
+            }
+        } catch (Exception ignored) {
+        } finally { c.close(); }
+        return String.format(Locale.US, "%s-%04d", safePrefix, n + 1);
+    }
+
+    public static String sanitizePrefix(String raw) {
+        if (raw == null) return "S27";
+        StringBuilder sb = new StringBuilder();
+        String up = raw.trim().toUpperCase(Locale.US);
+        for (int i = 0; i < up.length() && sb.length() < 12; i++) {
+            char ch = up.charAt(i);
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+                sb.append(ch);
+            }
+        }
+        return sb.length() > 0 ? sb.toString() : "S27";
+    }
+
+    private static String escapeLike(String s) {
+        return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
+    public synchronized long insert(Order o) throws Exception {
+        JSONArray a = new JSONArray();
+        for (Line l : o.lines) {
+            a.put(new JSONObject().put("c", l.cat).put("n", l.name).put("p", l.price).put("q", l.qty));
+        }
+        ContentValues v = new ContentValues();
+        v.put("no", o.no);
+        v.put("ts", o.ts);
+        v.put("method", o.method);
+        v.put("cashier", o.cashier);
+        v.put("note", o.note);
+        v.put("coupon_code", o.couponCode == null ? "" : o.couponCode);
+        v.put("subtotal", o.subtotal);
+        v.put("discount", o.discount);
+        v.put("total", o.total);
+        v.put("paid", o.paid);
+        v.put("change_amt", o.changeAmt);
+        v.put("lines", a.toString());
+        if (o.voided) {
+            v.put("voided", 1);
+            v.put("void_reason", o.voidReason == null ? "" : o.voidReason);
+            v.put("void_by", o.voidBy == null ? "" : o.voidBy);
+            v.put("void_at", o.voidAt);
+        }
+        o.id = getWritableDatabase().insertOrThrow("merch_order", null, v);
+        return o.id;
+    }
+
+    /** 僅作廢尚未作廢的訂單，並記錄作廢人員與時間，回傳是否成功變更狀態。 */
+    public synchronized boolean setVoid(long id, String reason, String voidBy) {
+        ContentValues v = new ContentValues();
+        v.put("voided", 1);
+        v.put("void_reason", reason == null ? "" : reason);
+        v.put("void_by", voidBy == null ? "" : voidBy);
+        v.put("void_at", System.currentTimeMillis());
+        int rows = getWritableDatabase().update("merch_order", v, "id=? AND voided=0", new String[]{String.valueOf(id)});
+        return rows > 0;
+    }
+
+    public synchronized boolean setVoid(long id, String reason) {
+        return setVoid(id, reason, "");
+    }
+
+    public Order getOrder(long id) {
+        Cursor c = getReadableDatabase().query("merch_order", null, "id=?",
+                new String[]{String.valueOf(id)}, null, null, null, "1");
+        try {
+            if (!c.moveToFirst()) return null;
+            return readOrder(c);
+        } finally { c.close(); }
+    }
+
+    private static Order readOrder(Cursor c) {
+        Order o = new Order();
+        o.id = c.getLong(c.getColumnIndexOrThrow("id"));
+        o.no = c.getString(c.getColumnIndexOrThrow("no"));
+        o.ts = c.getLong(c.getColumnIndexOrThrow("ts"));
+        o.method = c.getString(c.getColumnIndexOrThrow("method"));
+        o.cashier = c.getString(c.getColumnIndexOrThrow("cashier"));
+        o.note = c.getString(c.getColumnIndexOrThrow("note"));
+        String cc = c.getString(c.getColumnIndexOrThrow("coupon_code"));
+        o.couponCode = cc == null ? "" : cc;
+        o.subtotal = c.getInt(c.getColumnIndexOrThrow("subtotal"));
+        o.discount = c.getInt(c.getColumnIndexOrThrow("discount"));
+        o.total = c.getInt(c.getColumnIndexOrThrow("total"));
+        o.paid = c.getInt(c.getColumnIndexOrThrow("paid"));
+        o.changeAmt = c.getInt(c.getColumnIndexOrThrow("change_amt"));
+        o.voided = c.getInt(c.getColumnIndexOrThrow("voided")) != 0;
+        String vr = c.getString(c.getColumnIndexOrThrow("void_reason"));
+        o.voidReason = vr == null ? "" : vr;
+        int vbIdx = c.getColumnIndex("void_by");
+        if (vbIdx >= 0) o.voidBy = nz(c.getString(vbIdx));
+        int vaIdx = c.getColumnIndex("void_at");
+        if (vaIdx >= 0) o.voidAt = c.getLong(vaIdx);
+        try {
+            JSONArray a = new JSONArray(c.getString(c.getColumnIndexOrThrow("lines")));
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject j = a.getJSONObject(i);
+                o.lines.add(new Line(j.optString("c", ""), j.getString("n"), j.getInt("p"), j.getInt("q")));
+            }
+        } catch (Exception ignored) {}
+        return o;
+    }
+
+    public List<Order> query(String q, long since, int limit) {
+        return query(q, since, Long.MAX_VALUE, limit);
+    }
+
+    public List<Order> query(String q, long since, long until, int limit) {
+        String where = "ts>=? AND ts<?";
+        List<String> args = new ArrayList<String>();
+        args.add(String.valueOf(since));
+        args.add(String.valueOf(until));
+        if (q != null && q.trim().length() > 0) {
+            where += " AND (no LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\' OR cashier LIKE ? ESCAPE '\\' OR method LIKE ? ESCAPE '\\' OR coupon_code LIKE ? ESCAPE '\\' OR lines LIKE ? ESCAPE '\\')";
+            String p = "%" + escapeLike(q.trim()) + "%";
+            for (int i = 0; i < 6; i++) args.add(p);
+        }
+        Cursor c = getReadableDatabase().query("merch_order", null, where, args.toArray(new String[0]),
+                null, null, "id DESC", limit > 0 ? String.valueOf(limit) : null);
+        List<Order> out = new ArrayList<Order>();
+        try {
+            while (c.moveToNext()) out.add(readOrder(c));
+        } finally { c.close(); }
+        return out;
+    }
+
+    /** 統計所有有效訂單中各優惠券折扣碼已使用次數（作廢訂單自動歸還）。 */
+    public Map<String, Integer> couponUsageCounts() {
+        Map<String, Integer> map = new HashMap<String, Integer>();
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT coupon_code, COUNT(*) FROM merch_order WHERE voided=0 AND coupon_code IS NOT NULL AND coupon_code<>'' GROUP BY coupon_code", null);
+        try {
+            while (c.moveToNext()) {
+                String code = c.getString(0);
+                if (code != null && code.trim().length() > 0) {
+                    map.put(code.trim().toUpperCase(Locale.US), c.getInt(1));
+                }
+            }
+        } finally { c.close(); }
+        return map;
+    }
+
+    /** 統計所有有效訂單（未作廢）的各商品已售出總數量，供即時計算剩餘庫存。 */
+    public Map<String, Integer> soldCountsByKey() {
+        Map<String, Integer> sold = new HashMap<String, Integer>();
+        Cursor c = getReadableDatabase().rawQuery("SELECT lines FROM merch_order WHERE voided=0", null);
+        try {
+            while (c.moveToNext()) {
+                try {
+                    JSONArray a = new JSONArray(c.getString(0));
+                    for (int i = 0; i < a.length(); i++) {
+                        JSONObject j = a.getJSONObject(i);
+                        String key = j.optString("c", "") + "\u0001" + j.optString("n", "");
+                        int q = j.optInt("q", 0);
+                        if (q > 0) {
+                            Integer prev = sold.get(key);
+                            sold.put(key, (prev == null ? 0 : prev) + q);
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+        } finally { c.close(); }
+        return sold;
+    }
+}
