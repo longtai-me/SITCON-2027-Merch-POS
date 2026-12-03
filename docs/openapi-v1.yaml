@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SITCON 2027 Merch POS External Integration API
-  version: 2.0.0
+  version: 2.1.0
   summary: 紀念品攤位 POS 外部系統整合介面（庫存管理、折扣碼管理、增量事件同步與預留商業擴充接口）
   description: |
     本 API 運行於 NB55 手持 POS 內嵌 HTTPS (TLS 1.2/1.3) 主機（預設埠 8081），專供外部庫存管理系統、
@@ -59,11 +59,12 @@ paths:
                 properties:
                   ok: { type: boolean }
                   service: { type: string, example: sitcon-merch-pos }
-                  appVersion: { type: string, example: "2.0.0" }
+                  appVersion: { type: string, example: "2.1.0" }
                   apiVersion: { type: string, example: v1 }
                   org: { type: string }
                   tls: { type: boolean }
                   authMode: { type: string, enum: [hmac-required, hmac-or-bearer] }
+                  gameBridgeEnabled: { type: boolean }
                   certSha256: { type: string }
                   scopes:
                     type: array
@@ -155,7 +156,12 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
     put:
       tags: [Inventory]
-      summary: 新增或更新單一商品單價／庫存上限／目標剩餘量
+      summary: 新增或更新單一商品單價／庫存上限／目標剩餘量／每人限領（支援樂觀鎖與冪等鍵）
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, maxLength: 120 }
       requestBody:
         required: true
         content:
@@ -164,11 +170,16 @@ paths:
               type: object
               required: [name]
               properties:
+                idempotencyKey: { type: string, maxLength: 120 }
+                deliveryId: { type: string, maxLength: 120 }
                 cat: { type: string, maxLength: 40 }
                 name: { type: string, maxLength: 80 }
                 price: { type: integer, minimum: 0, maximum: 100000 }
                 stockLimit: { type: integer, minimum: -1, maximum: 1000000 }
                 remaining: { type: integer, minimum: 0, maximum: 1000000 }
+                perBadgeLimit: { type: integer, minimum: 0, maximum: 99 }
+                expectedRemaining: { type: integer, minimum: -1, maximum: 1000000 }
+                expectedStockLimit: { type: integer, minimum: -1, maximum: 1000000 }
                 unlimited: { type: boolean }
                 createIfMissing: { type: boolean }
       responses:
@@ -180,15 +191,22 @@ paths:
                 type: object
                 properties:
                   ok: { type: boolean }
+                  deduplicated: { type: boolean }
                   latestEventId: { type: integer, format: int64 }
                   item: { $ref: "#/components/schemas/InventoryItem" }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
 
   /api/v1/inventory/adjust:
     post:
       tags: [Inventory]
-      summary: 批次增減商品庫存（支援單筆與批次原子更新）
+      summary: 批次增減商品庫存（支援單筆與批次原子更新、樂觀鎖與冪等鍵）
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, maxLength: 120 }
       requestBody:
         required: true
         content:
@@ -198,17 +216,23 @@ paths:
                 - type: object
                   required: [name, delta]
                   properties:
+                    idempotencyKey: { type: string, maxLength: 120 }
+                    deliveryId: { type: string, maxLength: 120 }
                     cat: { type: string }
                     name: { type: string }
                     delta: { type: integer, minimum: -9999, maximum: 9999 }
+                    expectedRemaining: { type: integer, minimum: -1, maximum: 1000000 }
+                    expectedStockLimit: { type: integer, minimum: -1, maximum: 1000000 }
                     reason: { type: string, maxLength: 120 }
                 - type: object
                   required: [adjustments]
                   properties:
+                    idempotencyKey: { type: string, maxLength: 120 }
+                    deliveryId: { type: string, maxLength: 120 }
                     reason: { type: string, maxLength: 120 }
                     adjustments:
                       type: array
-                      maxItems: 50
+                      maxItems: 100
                       items:
                         type: object
                         required: [name, delta]
@@ -216,6 +240,8 @@ paths:
                           cat: { type: string }
                           name: { type: string }
                           delta: { type: integer, minimum: -9999, maximum: 9999 }
+                          expectedRemaining: { type: integer, minimum: -1, maximum: 1000000 }
+                          expectedStockLimit: { type: integer, minimum: -1, maximum: 1000000 }
       responses:
         "200":
           description: 調整成功
@@ -225,10 +251,12 @@ paths:
                 type: object
                 properties:
                   ok: { type: boolean }
+                  deduplicated: { type: boolean }
                   latestEventId: { type: integer, format: int64 }
                   updated:
                     type: array
                     items: { $ref: "#/components/schemas/InventoryItem" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /api/v1/inventory/catalog:
     put:
@@ -242,6 +270,7 @@ paths:
               type: object
               required: [categories]
               properties:
+                idempotencyKey: { type: string, maxLength: 120 }
                 categories:
                   type: array
                   items:
@@ -258,6 +287,7 @@ paths:
                             name: { type: string, maxLength: 80 }
                             price: { type: integer, minimum: 0, maximum: 100000 }
                             stockLimit: { type: integer, minimum: -1, maximum: 1000000 }
+                            perBadgeLimit: { type: integer, minimum: 0, maximum: 99 }
       responses:
         "200":
           description: 目錄已取代
@@ -468,6 +498,7 @@ components:
         sold: { type: integer }
         remaining: { type: integer }
         unlimited: { type: boolean }
+        perBadgeLimit: { type: integer, description: "0 表示不限，>0 表示每張 7-byte NTAG 名牌限領／限購數量" }
     Coupon:
       type: object
       properties:
@@ -500,6 +531,7 @@ components:
       type: object
       properties:
         ok: { type: boolean, const: false }
+        errorCode: { type: string, example: CONFLICT_STOCK_MISMATCH }
         error: { type: string }
   responses:
     BadRequest:
@@ -514,6 +546,17 @@ components:
     NotFound:
       description: 資源不存在
       content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } }
+    Conflict:
+      description: 樂觀鎖庫存不符（CONFLICT_STOCK_MISMATCH）或冪等鍵衝突（IDEMPOTENCY_CONFLICT）
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              ok: { type: boolean, const: false }
+              errorCode: { type: string, enum: [CONFLICT_STOCK_MISMATCH, IDEMPOTENCY_CONFLICT] }
+              error: { type: string }
+              currentItem: { $ref: "#/components/schemas/InventoryItem" }
     UnsupportedMediaType:
       description: Content-Type 非 application/json
       content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } }

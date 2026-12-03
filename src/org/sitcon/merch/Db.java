@@ -18,23 +18,45 @@ import java.util.Map;
 /** SITCON 2027 紀念品攤位 SQLite 資料庫：訂單、品項、工作人員（支援選用 NFC 卡片綁定）。 */
 public class Db extends SQLiteOpenHelper {
 
+    public static final String ROLE_ADMIN = "admin";
+    public static final String ROLE_CASHIER = "cashier";
+
+    public static String normalizeRole(String raw, String fallback) {
+        if (raw != null) {
+            String s = raw.trim().toLowerCase(Locale.US);
+            if ("admin".equals(s) || "管理員".equals(s) || "組長".equals(s) || "總召".equals(s) || "副召".equals(s)) {
+                return ROLE_ADMIN;
+            }
+            if ("cashier".equals(s) || "收銀員".equals(s) || "booth".equals(s) || "staff".equals(s) || "工讀生".equals(s) || "工作人員".equals(s)) {
+                return ROLE_CASHIER;
+            }
+        }
+        return ROLE_CASHIER.equalsIgnoreCase(fallback) ? ROLE_CASHIER : ROLE_ADMIN;
+    }
+
     public static class Line {
         public String cat;
         public String name;
         public int price;
         public int qty;
-        public int stockLimit = -1; // -1 = 不限庫存（僅於商品目錄使用）
+        public int stockLimit = -1;     // -1 = 不限庫存（僅於商品目錄使用）
+        public int perBadgeLimit = 0;   // 0 = 不限每人領取數；>0 = 每張 NTAG 名牌限領／限購數量
 
         public Line(String c, String n, int p, int q) {
-            this(c, n, p, q, -1);
+            this(c, n, p, q, -1, 0);
         }
 
         public Line(String c, String n, int p, int q, int stock) {
+            this(c, n, p, q, stock, 0);
+        }
+
+        public Line(String c, String n, int p, int q, int stock, int perBadge) {
             cat = c == null ? "" : c;
             name = n;
             price = p;
             qty = q;
             stockLimit = stock;
+            perBadgeLimit = Math.max(0, perBadge);
         }
 
         public int amount() { return price * qty; }
@@ -59,12 +81,16 @@ public class Db extends SQLiteOpenHelper {
         public String voidReason = "";
         public String voidBy = "";
         public long voidAt;
+        public String badgeHash = ""; // 去識別化會眾 NTAG 名牌雜湊（h1:...），永不存明文 UID
     }
 
     public static class Staff {
         public String sid;
         public String name;
         public String card;
+        public String role = ROLE_ADMIN;
+
+        public boolean isAdmin() { return ROLE_ADMIN.equalsIgnoreCase(role); }
     }
 
     public static class AuditEntry {
@@ -90,7 +116,7 @@ public class Db extends SQLiteOpenHelper {
         public int cash;
     }
 
-    public Db(Context c) { super(c, "sitcon_merch.db", null, 4); }
+    public Db(Context c) { super(c, "sitcon_merch.db", null, 5); }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE merch_order (" +
@@ -98,9 +124,10 @@ public class Db extends SQLiteOpenHelper {
                 "no TEXT UNIQUE, ts INTEGER, method TEXT, cashier TEXT, note TEXT, coupon_code TEXT, " +
                 "subtotal INTEGER, discount INTEGER, total INTEGER, paid INTEGER, change_amt INTEGER, " +
                 "lines TEXT, voided INTEGER DEFAULT 0, void_reason TEXT, " +
-                "void_by TEXT DEFAULT '', void_at INTEGER DEFAULT 0)");
+                "void_by TEXT DEFAULT '', void_at INTEGER DEFAULT 0, badge_hash TEXT DEFAULT '')");
         db.execSQL("CREATE INDEX merch_order_vts ON merch_order(voided, ts)");
-        db.execSQL("CREATE TABLE staff (sid TEXT PRIMARY KEY, name TEXT, card TEXT)");
+        db.execSQL("CREATE INDEX merch_order_badge ON merch_order(badge_hash, voided)");
+        db.execSQL("CREATE TABLE staff (sid TEXT PRIMARY KEY, name TEXT, card TEXT, role TEXT DEFAULT 'admin')");
         db.execSQL("CREATE INDEX staff_card ON staff(card)");
         db.execSQL("CREATE TABLE audit_log (" +
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
@@ -138,16 +165,21 @@ public class Db extends SQLiteOpenHelper {
             db.execSQL("CREATE INDEX IF NOT EXISTS security_ts ON security_log(ts)");
             db.execSQL("CREATE INDEX IF NOT EXISTS merch_order_vts ON merch_order(voided, ts)");
         }
+        if (o < 5) {
+            try { db.execSQL("ALTER TABLE staff ADD COLUMN role TEXT DEFAULT 'admin'"); } catch (Exception ignored) {}
+            try { db.execSQL("ALTER TABLE merch_order ADD COLUMN badge_hash TEXT DEFAULT ''"); } catch (Exception ignored) {}
+            db.execSQL("CREATE INDEX IF NOT EXISTS merch_order_badge ON merch_order(badge_hash, voided)");
+        }
     }
 
-    // ---------- 工作人員（支援暱稱與選用 NFC 卡片） ----------
+    // ---------- 工作人員（支援暱稱、角色權限 admin/cashier 與選用 NFC 卡片） ----------
 
     public Staff staff(String sid) {
-        return oneStaff("SELECT sid,name,card FROM staff WHERE sid=?", sid);
+        return oneStaff("SELECT sid,name,card,COALESCE(role,'admin') FROM staff WHERE sid=?", sid);
     }
 
     public Staff staffByCard(String card) {
-        return oneStaff("SELECT sid,name,card FROM staff WHERE card=?", card);
+        return oneStaff("SELECT sid,name,card,COALESCE(role,'admin') FROM staff WHERE card=?", card);
     }
 
     private Staff oneStaff(String sql, String arg) {
@@ -158,11 +190,16 @@ public class Db extends SQLiteOpenHelper {
             s.sid = c.getString(0);
             s.name = c.getString(1);
             s.card = c.getString(2);
+            s.role = normalizeRole(c.getString(3), ROLE_ADMIN);
             return s;
         } finally { c.close(); }
     }
 
     public void upsertStaff(String sid, String name, String card) {
+        upsertStaff(sid, name, card, null);
+    }
+
+    public void upsertStaff(String sid, String name, String card, String role) {
         SQLiteDatabase db = getWritableDatabase();
         if (card != null) {
             ContentValues clr = new ContentValues();
@@ -175,17 +212,32 @@ public class Db extends SQLiteOpenHelper {
         if (name != null && name.length() > 0) v.put("name", name);
         else if (old == null) v.put("name", sid);
         if (card != null) v.put("card", card);
+        if (role != null && role.trim().length() > 0) {
+            v.put("role", normalizeRole(role, ROLE_CASHIER));
+        } else if (old == null) {
+            v.put("role", (card != null && card.length() > 0 && adminCardCount() == 0) ? ROLE_ADMIN : ROLE_CASHIER);
+        }
         if (old == null) db.insert("staff", null, v);
         else db.update("staff", v, "sid=?", new String[]{sid});
     }
 
+    public synchronized boolean updateStaffRole(String sid, String role) {
+        if (sid == null || sid.trim().length() == 0) return false;
+        ContentValues v = new ContentValues();
+        v.put("role", normalizeRole(role, ROLE_CASHIER));
+        return getWritableDatabase().update("staff", v, "sid=?", new String[]{sid.trim().toUpperCase(Locale.US)}) > 0;
+    }
+
     public List<Staff> allStaff() {
-        Cursor c = getReadableDatabase().rawQuery("SELECT sid,name,card FROM staff ORDER BY sid", null);
+        Cursor c = getReadableDatabase().rawQuery("SELECT sid,name,card,COALESCE(role,'admin') FROM staff ORDER BY sid", null);
         List<Staff> out = new ArrayList<Staff>();
         try {
             while (c.moveToNext()) {
                 Staff s = new Staff();
-                s.sid = c.getString(0); s.name = c.getString(1); s.card = c.getString(2);
+                s.sid = c.getString(0);
+                s.name = c.getString(1);
+                s.card = c.getString(2);
+                s.role = normalizeRole(c.getString(3), ROLE_ADMIN);
                 out.add(s);
             }
         } finally { c.close(); }
@@ -199,6 +251,12 @@ public class Db extends SQLiteOpenHelper {
 
     public int boundCardCount() {
         Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM staff WHERE card IS NOT NULL AND card<>''", null);
+        try { c.moveToFirst(); return c.getInt(0); } finally { c.close(); }
+    }
+
+    public int adminCardCount() {
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM staff WHERE card IS NOT NULL AND card<>'' AND LOWER(COALESCE(role,'admin'))='admin'", null);
         try { c.moveToFirst(); return c.getInt(0); } finally { c.close(); }
     }
 
@@ -425,6 +483,7 @@ public class Db extends SQLiteOpenHelper {
         v.put("paid", o.paid);
         v.put("change_amt", o.changeAmt);
         v.put("lines", a.toString());
+        v.put("badge_hash", o.badgeHash == null ? "" : o.badgeHash);
         if (o.voided) {
             v.put("voided", 1);
             v.put("void_reason", o.voidReason == null ? "" : o.voidReason);
@@ -481,6 +540,8 @@ public class Db extends SQLiteOpenHelper {
         if (vbIdx >= 0) o.voidBy = nz(c.getString(vbIdx));
         int vaIdx = c.getColumnIndex("void_at");
         if (vaIdx >= 0) o.voidAt = c.getLong(vaIdx);
+        int bhIdx = c.getColumnIndex("badge_hash");
+        if (bhIdx >= 0) o.badgeHash = nz(c.getString(bhIdx));
         try {
             JSONArray a = new JSONArray(c.getString(c.getColumnIndexOrThrow("lines")));
             for (int i = 0; i < a.length(); i++) {
@@ -528,6 +589,32 @@ public class Db extends SQLiteOpenHelper {
             }
         } finally { c.close(); }
         return map;
+    }
+
+    /** 統計單一會眾 NTAG 名牌（以雜湊鍵查）於有效訂單中已領取／購買各商品之累計數量（作廢自動歸還）。 */
+    public Map<String, Integer> badgeItemCounts(String badgeHash) {
+        Map<String, Integer> counts = new HashMap<String, Integer>();
+        if (badgeHash == null || badgeHash.trim().length() == 0) return counts;
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT lines FROM merch_order WHERE voided=0 AND badge_hash=?",
+                new String[]{badgeHash.trim()});
+        try {
+            while (c.moveToNext()) {
+                try {
+                    JSONArray a = new JSONArray(c.getString(0));
+                    for (int i = 0; i < a.length(); i++) {
+                        JSONObject j = a.getJSONObject(i);
+                        String key = j.optString("c", "") + "\u0001" + j.optString("n", "");
+                        int q = j.optInt("q", 0);
+                        if (q > 0) {
+                            Integer prev = counts.get(key);
+                            counts.put(key, (prev == null ? 0 : prev) + q);
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+        } finally { c.close(); }
+        return counts;
     }
 
     /** 統計所有有效訂單（未作廢）的各商品已售出總數量，供即時計算剩餘庫存。 */

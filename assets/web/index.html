@@ -1007,6 +1007,10 @@ dialog::backdrop {
       </nav>
 
       <div class="topbar-right">
+        <span id="sync-pill" class="pill-status" title="與 NB55 主機即時同步狀態">
+          <span id="sync-dot" class="dot ok"></span>
+          <span id="sync-text">已同步</span>
+        </span>
         <span id="top-printer" class="pill-status" title="印表機狀態">
           <span id="top-printer-dot" class="dot"></span>
           <span id="top-printer-text">檢查中…</span>
@@ -1018,6 +1022,7 @@ dialog::backdrop {
   </header>
 
   <main class="main-wrap">
+    <div id="offline-banner" class="callout err hidden" role="alert" style="margin:0 0 14px;">⚠ 與 NB55 主機連線中斷，已暫時鎖定結帳以避免重複入帳或庫存錯帳；正在自動重連…</div>
     <!-- ========== Tab 0: POS Checkout ========== -->
     <section id="tab-pos">
       <div class="pos-grid">
@@ -1065,6 +1070,15 @@ dialog::backdrop {
             </div>
 
             <div class="field" style="margin-top:14px;">
+              <label for="attendee-badge">會眾 NTAG 名牌 UID（選填，支援 USB 讀卡機／限領商品必掃）</label>
+              <div class="row-nowrap">
+                <input id="attendee-badge" class="input mono grow" type="text" placeholder="7-byte / 14 位十六進位（例：04A1B2C3D4E5F6）" autocomplete="off" style="text-transform:uppercase;">
+                <button id="btn-badge-clear" type="button" class="btn btn-soft hidden">清除</button>
+              </div>
+              <div id="badge-feedback" class="hidden" role="status"></div>
+            </div>
+
+            <div class="field" style="margin-top:12px;">
               <label for="order-note">備註</label>
               <input id="order-note" class="input" type="text" placeholder="選填">
             </div>
@@ -1248,6 +1262,7 @@ dialog::backdrop {
 
     <!-- ========== Tab 2: Settings ========== -->
     <section id="tab-settings" class="hidden">
+      <div id="settings-cashier-banner" class="callout warn hidden" style="margin:0 0 14px;">目前登入身分為「收銀員」：僅可檢視狀態與測試列印；系統設定、補貨、人員匯入、備份與稽核須由攤位管理員操作。</div>
       <div class="two-col">
         <div>
           <div class="card">
@@ -1365,7 +1380,7 @@ dialog::backdrop {
             <div class="field">
               <label for="s-catalog">商品目錄與庫存</label>
               <textarea id="s-catalog" class="textarea mono" rows="10"></textarea>
-              <div class="hint"><code>[分類]</code> 與 <code>品名,單價[,庫存]</code>（支援 <code>0</code> 元）</div>
+              <div class="hint"><code>[分類]</code> 與 <code>品名,單價[,庫存[,每人限領]]</code>（支援 <code>0</code> 元）</div>
             </div>
 
             <div class="field">
@@ -1599,6 +1614,8 @@ dialog::backdrop {
     syncRunning: false,
     syncAbort: null,
     syncTimer: null,
+    syncErrors: 0,
+    offline: false,
     settingsDirty: false,
     loginReqId: '',
     loginTimer: null,
@@ -1607,6 +1624,58 @@ dialog::backdrop {
     submitting: false,
     pendingToasts: []
   };
+
+  function isAdmin() {
+    return !state.staff || state.staff.isAdmin !== false;
+  }
+
+  function normalizeNtagUid(raw) {
+    const norm = String(raw || '').replace(/[\s:-]/g, '').toUpperCase();
+    return /^[0-9A-F]{14}$/.test(norm) ? norm : '';
+  }
+
+  function setSyncStatus(mode) {
+    const dot = $('sync-dot');
+    const txt = $('sync-text');
+    const banner = $('offline-banner');
+    if (mode === 'ok') {
+      state.offline = false;
+      if (dot) dot.className = 'dot ok';
+      if (txt) txt.textContent = '已同步';
+      if (banner) banner.classList.add('hidden');
+    } else if (mode === 'retrying') {
+      if (dot) dot.className = 'dot';
+      if (txt) txt.textContent = '重連中…';
+    } else {
+      state.offline = true;
+      if (dot) dot.className = 'dot err';
+      if (txt) txt.textContent = '已斷線';
+      if (banner) banner.classList.remove('hidden');
+    }
+    const confirmBtn = $('btn-confirm-submit');
+    if (confirmBtn && !state.submitting) confirmBtn.disabled = state.offline;
+    renderCart();
+  }
+
+  function applyRolePermissions() {
+    const adm = isAdmin();
+    const banner = $('settings-cashier-banner');
+    if (banner) banner.classList.toggle('hidden', adm);
+    const adminIds = [
+      'btn-save-settings', 'btn-open-restock', 'btn-staff-import',
+      'btn-backup-export', 'btn-open-audit', 'btn-bt-pick',
+      'btn-bt-connect', 'btn-bt-disconnect',
+      's-prefix', 's-coupons', 's-catalog', 's-staff', 's-footer',
+      's-stub', 's-watermark'
+    ];
+    for (const id of adminIds) {
+      const el = $(id);
+      if (el) el.disabled = !adm;
+    }
+    document.querySelectorAll('.pr-mode-btn, .pr-stub-btn, .pr-density-btn').forEach((b) => {
+      b.disabled = !adm;
+    });
+  }
 
   function makeOrderKey() {
     if (window.crypto && typeof window.crypto.randomUUID === 'function') return `web-${window.crypto.randomUUID()}`;
@@ -1851,7 +1920,9 @@ dialog::backdrop {
     state.info = info;
     if (typeof info.rev === 'number' && info.rev > 0) state.syncRev = info.rev;
     if (info.webStaff) state.staff = info.webStaff;
-    $('btn-staff').textContent = `● ${(state.staff && state.staff.name) || '--'}`;
+    const roleTag = isAdmin() ? '' : ' · 收銀員';
+    $('btn-staff').textContent = `● ${(state.staff && state.staff.name) || '--'}${roleTag}`;
+    applyRolePermissions();
 
     const stockMap = buildStockMap();
     const priceMap = new Map();
@@ -2051,6 +2122,9 @@ dialog::backdrop {
       if (soldOut) badgeHtml = '<span class="stock-badge out">售完</span>';
       else if (lowStock) badgeHtml = `<span class="stock-badge low">剩 ${rem}</span>`;
       else if (hasStock) badgeHtml = `<span class="stock-badge">剩 ${rem}</span>`;
+      if (it.perBadgeLimit > 0) {
+        badgeHtml += `<span class="stock-badge" style="background:var(--accent-bg);color:var(--accent);margin-left:4px;">限領 ${it.perBadgeLimit}</span>`;
+      }
 
       const priceHtml = it.price === 0
         ? '<span class="merch-price free">$0 兌換</span>'
@@ -2193,6 +2267,46 @@ dialog::backdrop {
     if (e.key === 'Enter') { e.preventDefault(); evaluateCoupon($('coupon-input').value); }
   });
 
+  function renderBadgeFeedback() {
+    const inp = $('attendee-badge');
+    const fb = $('badge-feedback');
+    const clr = $('btn-badge-clear');
+    if (!inp || !fb || !clr) return;
+    const raw = inp.value.trim();
+    if (!raw) {
+      fb.className = 'hidden';
+      fb.textContent = '';
+      clr.classList.add('hidden');
+      return;
+    }
+    clr.classList.remove('hidden');
+    const norm = normalizeNtagUid(raw);
+    if (norm) {
+      fb.className = 'callout ok';
+      fb.textContent = `✓ 有效 7-byte NTAG 名牌（尾碼 ****${norm.slice(-4)}）`;
+    } else {
+      fb.className = 'callout warn';
+      fb.textContent = '請輸入或感應 7-byte NTAG 名牌（14 位十六進位，例：04A1B2C3D4E5F6）';
+    }
+  }
+  $('attendee-badge').addEventListener('input', renderBadgeFeedback);
+  $('attendee-badge').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !(e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      renderBadgeFeedback();
+      const norm = normalizeNtagUid($('attendee-badge').value);
+      if (norm) {
+        $('attendee-badge').value = norm;
+        renderBadgeFeedback();
+        toast(`✓ 已讀取會眾名牌（尾碼 ${norm.slice(-4)}）`);
+      }
+    }
+  });
+  $('btn-badge-clear').addEventListener('click', () => {
+    $('attendee-badge').value = '';
+    renderBadgeFeedback();
+  });
+
   /* ---------- Payment Method & Cash Paid ---------- */
   function renderMethods() {
     const methods = (state.info && state.info.methods) || ['現金', 'LINE Pay', '轉帳', '其他'];
@@ -2287,7 +2401,7 @@ dialog::backdrop {
       sumChRow.classList.add('hidden');
     }
 
-    const canSubmit = state.cart.size > 0 && cash.valid && !state.submitting;
+    const canSubmit = state.cart.size > 0 && cash.valid && !state.submitting && !state.offline;
     $('btn-checkout').disabled = !canSubmit;
     $('btn-m-checkout').disabled = !canSubmit;
     $('m-bar-count').textContent = `${totalQty} 件${state.coupon ? ` · ${state.coupon.code}` : ''}`;
@@ -2302,6 +2416,8 @@ dialog::backdrop {
     $('coupon-input').value = '';
     $('cash-paid').value = '';
     $('order-note').value = '';
+    if ($('attendee-badge')) $('attendee-badge').value = '';
+    renderBadgeFeedback();
     renderCouponFeedback();
     renderCategories();
     renderMerchGrid();
@@ -2311,7 +2427,15 @@ dialog::backdrop {
 
   /* ---------- Checkout Confirm & Submit ---------- */
   async function openConfirmDialog() {
+    if (state.offline) { toast('與 NB55 主機連線中斷，請等待重新連線後再結帳', true); return; }
     if (state.cart.size === 0) return;
+    const rawBadge = $('attendee-badge') ? $('attendee-badge').value.trim() : '';
+    const normBadge = rawBadge ? normalizeNtagUid(rawBadge) : '';
+    if (rawBadge && !normBadge) {
+      toast('會眾 NTAG 名牌格式錯誤（須為 14 位十六進位）', true);
+      $('attendee-badge').focus();
+      return;
+    }
     const rawCp = $('coupon-input').value.trim().toUpperCase();
     if (rawCp && (!state.coupon || state.coupon.code !== rawCp)) {
       await evaluateCoupon(rawCp, true);
@@ -2344,6 +2468,9 @@ dialog::backdrop {
     html += `<div class="sum-row"><span>付款</span><strong>${esc(state.method)}</strong></div>`;
     if (state.method === '現金') {
       html += `<div class="sum-row"><span>實收 / 找零</span><span class="mono"><strong>$${fmt(cash.paid)}</strong> / <strong>$${fmt(cash.change)}</strong></span></div>`;
+    }
+    if (normBadge) {
+      html += `<div class="sum-row"><span>會眾名牌</span><span class="mono">NTAG ****${esc(normBadge.slice(-4))}</span></div>`;
     }
     if (note) html += `<div class="sum-row"><span>備註</span><span>${esc(note)}</span></div>`;
     html += '</div>';
@@ -2384,7 +2511,7 @@ dialog::backdrop {
   $('btn-m-checkout').addEventListener('click', openConfirmDialog);
 
   $('btn-confirm-submit').addEventListener('click', async () => {
-    if (state.submitting) return;
+    if (state.submitting || state.offline) return;
     state.submitting = true;
     $('btn-confirm-submit').disabled = true;
     try {
@@ -2393,11 +2520,13 @@ dialog::backdrop {
       }));
       const rawPaid = $('cash-paid').value.trim();
       const paid = state.method === '現金' && rawPaid ? parseInt(rawPaid, 10) : 0;
+      const badgeUid = $('attendee-badge') ? normalizeNtagUid($('attendee-badge').value) : '';
       const payload = {
         clientOrderId: state.pendingOrderKey || makeOrderKey(),
         method: state.method,
         note: $('order-note').value.trim(),
         couponCode: state.coupon ? state.coupon.code : '',
+        badgeUid,
         paid: isNaN(paid) ? 0 : paid,
         printReceipt: true,
         lines
@@ -2530,6 +2659,7 @@ dialog::backdrop {
     tbody.innerHTML = state.orders.map((o) => {
       const itemsSummary = (o.lines || []).map((l) => `${l.name} ×${l.qty}`).join('、');
       const cpBadge = o.couponCode ? `<span class="badge badge-cp">${esc(o.couponCode)} -$${fmt(o.discount)}</span>` : '';
+      const badgeTag = o.hasBadge ? '<span class="badge" style="background:var(--soft);color:var(--ink-2);">名牌</span>' : '';
       const voidBadge = o.voided ? '<span class="badge badge-void">作廢</span>' : '';
       const noteTxt = o.note ? `<div class="card-sub">備註：${esc(o.note)}</div>` : '';
       const voidByPart = o.voidBy ? `（${o.voidBy}）` : '';
@@ -2537,9 +2667,12 @@ dialog::backdrop {
         ? `<div class="card-sub" style="color:var(--danger);">作廢${esc(voidByPart)}${o.voidReason ? `：${esc(o.voidReason)}` : ''}</div>` : '';
       const cashMeta = o.method === '現金' && o.paid > 0 && o.changeAmt > 0
         ? `<div class="card-sub">實收 $${fmt(o.paid)} · 找零 $${fmt(o.changeAmt)}</div>` : '';
+      const voidBtn = (!o.voided && isAdmin())
+        ? `<button type="button" class="btn btn-sm btn-ghost" style="color:var(--danger);" data-ord-act="void" data-id="${o.id}">作廢</button>`
+        : '';
 
       return `<tr class="${o.voided ? 'is-void' : ''}">
-        <th scope="row">${esc(o.no)}${cpBadge}${voidBadge}</th>
+        <th scope="row">${esc(o.no)}${cpBadge}${badgeTag}${voidBadge}</th>
         <td class="mono col-time">${esc(o.timeStr)}</td>
         <td><div>${esc(itemsSummary)}</div>${noteTxt}${voidReasonTxt}</td>
         <td><div style="white-space:nowrap;">${esc(o.method)} · ${esc(o.cashier || '--')}</div>${cashMeta}</td>
@@ -2548,7 +2681,7 @@ dialog::backdrop {
           <div class="row-nowrap" style="gap:6px;">
             <button type="button" class="btn btn-sm btn-soft" data-ord-act="preview" data-id="${o.id}">預覽</button>
             <button type="button" class="btn btn-sm btn-soft" data-ord-act="print" data-id="${o.id}">補印</button>
-            ${o.voided ? '' : `<button type="button" class="btn btn-sm btn-ghost" style="color:var(--danger);" data-ord-act="void" data-id="${o.id}">作廢</button>`}
+            ${voidBtn}
           </div>
         </td>
       </tr>`;
@@ -2786,14 +2919,16 @@ dialog::backdrop {
         const sc = Array.isArray(info.extApiScopes) && info.extApiScopes.length ? info.extApiScopes.join('、') : '無權限';
         const mode = info.extApiRequireHmac ? '強制 HMAC 防重放' : 'HMAC/Bearer';
         const wl = info.extApiHasAllowlist ? ' · IP 白名單' : '';
+        const gb = info.extApiGameBridge ? ' · 大地遊戲橋接' : '';
         extEl.className = 'callout ok';
-        extEl.textContent = `已啟用（${mode} · ${sc}${wl}；金鑰僅限 NB55 管理）`;
+        extEl.textContent = `已啟用（${mode} · ${sc}${wl}${gb}；金鑰僅限 NB55 管理）`;
       } else {
         extEl.className = 'callout muted';
         extEl.textContent = '已關閉（僅限於 NB55 手持機開啟與管理金鑰）';
       }
     }
     updatePrinterUI(info.printer);
+    applyRolePermissions();
   }
 
   ['s-prefix', 's-coupons', 's-catalog', 's-staff', 's-footer'].forEach((id) => {
@@ -3036,6 +3171,10 @@ dialog::backdrop {
         return;
       }
       if (status === 200 && data && data.ok) {
+        const wasOffline = state.offline;
+        state.syncErrors = 0;
+        setSyncStatus('ok');
+        if (wasOffline) toast('✓ 已恢復與 NB55 主機即時同步');
         if (typeof data.rev === 'number' && data.rev > 0) state.syncRev = data.rev;
         if (data.changed && data.info) {
           applyInfo(data.info, true);
@@ -3047,10 +3186,14 @@ dialog::backdrop {
         }
         if (typeof data.retryMs === 'number' && data.retryMs > 0) nextDelay = data.retryMs;
       } else {
+        state.syncErrors++;
+        setSyncStatus(state.syncErrors >= 2 ? 'offline' : 'retrying');
         nextDelay = 2000;
       }
     } catch (e) {
       if (e && e.name === 'AbortError') return;
+      state.syncErrors++;
+      setSyncStatus(state.syncErrors >= 2 ? 'offline' : 'retrying');
       nextDelay = 2500;
     } finally {
       if (state.syncAbort === ctrl) state.syncAbort = null;
@@ -3061,6 +3204,17 @@ dialog::backdrop {
       state.syncRunning = false;
     }
   }
+
+  window.addEventListener('offline', () => {
+    state.syncErrors = 2;
+    setSyncStatus('offline');
+  });
+  window.addEventListener('online', () => {
+    if (!$('app-shell').classList.contains('hidden')) {
+      setSyncStatus('retrying');
+      refreshInfoOnly().then(() => { state.syncErrors = 0; setSyncStatus('ok'); startLiveSync(); }).catch(() => startLiveSync());
+    }
+  });
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {

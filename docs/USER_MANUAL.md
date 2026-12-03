@@ -154,12 +154,21 @@ adb -d install sitcon-merch-release.apk
 
 ---
 
-## 9. 外部系統串接總覽
+## 9. 外部系統與 SITCON 2027 現場串接總覽
 
-本系統內建 `/api/v1/*` 商業整合介面，供外部 **庫存管理系統**、**折扣碼發放系統** 或 **即時戰情儀表板** 安全串接：
-- 預設關閉，僅能於 NB55 **設定 → 外部整合 API（/api/v1）** 開啟、產生／輪替／撤銷金鑰與調整 Scope（`inventory:read/write`、`coupons:read/write`）及 IP 白名單。
-- 預設強制 **HTTPS + HMAC-SHA256 請求簽章 + Timestamp（±60s）+ Nonce 防重放**，金鑰永不經網路明文傳輸。
-- 完整端點規格、簽章演算法與預留擴充介面請參閱 [API.md](../API.md) 與 [openapi-v1.yaml](./openapi-v1.yaml)；可直接執行的 Python / Node.js 串接範例位於 `examples/`。
+本系統內建 `/api/v1/*` 商業整合介面，並全面對齊 SITCON 2027 會場流程：
+- **會眾 7-byte NTAG213/215/216 名牌感應與每人限領**：
+  - 在商品目錄第 4 欄填入每人限領上限（`品名,單價,庫存,每人限領`，例 `大會紀念貼紙（兌換）,0,,1`）後，結帳該品項須感應會眾 NTAG 名牌（NB55 直接靠機身感應；網頁 POS 可接 USB HID 讀卡機輸入 14 位十六進位 UID）。
+  - 內建 `operatorSelfScan` 防呆，刷到工作人員卡會即時阻擋；資料庫僅保存去識別化雜湊（`badge_hash`），絕不寫入名牌也絕不存明文 UID。
+- **管理員（`admin`）vs 收銀員（`cashier`）角色分級**：
+  - NB55 核准網頁登入時，管理員可選擇「核准為管理員」或「核准為一般收銀員（僅結帳與查單）」，亦可於「設定 → 授權人員 → 管理卡片」切換角色（系統強制保留至少 1 位已綁 NFC 卡的管理員）。
+  - 支援直接匯入 `2027-staff-reg` Google Sheet 匯出之人員 CSV（自動辨識代號／GitHub、暱稱、角色欄位）。
+- **網頁 POS 離線結帳鎖定**：
+  - 頂部列即時顯示「已同步／重連中…／已斷線」狀態燈；與 NB55 斷線時自動顯示警示橫幅並鎖定結帳按鈕，避免離線重複入帳或庫存錯帳。
+- **外部 API（`/api/v1/*`）與 2027 大地遊戲橋接**：
+  - 預設關閉，僅能於 NB55 **設定 → 外部整合 API（/api/v1）** 開啟、輪替／撤銷金鑰、設定 IP 白名單與 Scope，並支援樂觀鎖（`409 CONFLICT_STOCK_MISMATCH`）與寫入冪等鍵。
+  - 若需串接 `sitcon-tw/2027-game` 消費自動發放卡包（`remotePacks`）或完成攤位任務（`boothComplete`），於 NB55 外部 API 卡片確認開啟 **大地遊戲 NTAG 橋接** 後，執行 `examples/game_bridge.mjs` 即可安全對接。
+  - 完整端點規格與範例請參閱 [API.md](../API.md)、[openapi-v1.yaml](./openapi-v1.yaml) 與 `examples/`。
 
 ---
 

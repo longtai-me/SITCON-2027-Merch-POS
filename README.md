@@ -11,7 +11,9 @@
 
 ## 核心特色
 
-- **雙端毫秒級即時同步**：NB55 手持 POS 作為單一可信主機與 SQLite 資料庫核心，筆電／平板透過內建 **HTTPS（TLS 1.2/1.3）** 連線網頁收銀端，結帳、作廢、補貨、折扣碼與印表機狀態皆透過 Long-Poll（`/api/sync`）即時同步。
+- **雙端毫秒級即時同步與離線防錯帳**：NB55 手持 POS 作為單一可信主機與 SQLite 資料庫核心，筆電／平板透過內建 **HTTPS（TLS 1.2/1.3）** 連線網頁收銀端；斷線時明確標示「已斷線」並自動鎖定結帳送出（絕不靜默降級）。
+- **對齊 SITCON 2027 會眾名牌與大地遊戲流程**：內建唯讀 **7-byte NTAG213/215/216** 名牌感應、`operatorSelfScan` 防呆、商品每人限領（`perBadgeLimit`）、以及零依賴 `examples/game_bridge.mjs`（可選開啟橋接 `sitcon-tw/2027-game` 自動發放卡包與完成攤位任務）。
+- **管理員／收銀員最小權限分級（RBAC）**：NB55 可依身分核准網頁為 `admin` 或 `cashier`，受限操作強制回傳 `403 ROLE_ADMIN_REQUIRED`，並相容 `2027-staff-reg` Google Sheet 人員 CSV 智慧匯入。
 - **筆電全鍵盤極速免滑鼠結帳**：`⌘/Ctrl + Enter` 開啟確認、`Enter` 直接結帳列印／印存根聯／失敗重試，內建連點防護與單次冪等鍵。
 - **雙印表機智慧分流與容錯**：支援「B1 / ESC/POS 經典藍牙出單機印收執聯 ＋ NB55 內建機同步印存根聯」免等撕紙，搭配 5 段墨水濃度與斷線自動備援。
 - **共用 Wi-Fi 企業級資安防護（通過兩輪白箱深度審查）**：
@@ -20,7 +22,7 @@
   - 實體 NFC 卡片管理員登入鎖、NB55 實體核准網頁登入（支援多筆待核准清單）、PBKDF2 100,000 次、`__Host-` HttpOnly SameSite=Strict Cookie、全 `/api/*` 強制 `X-Requested-With: fetch`。
   - 抗 Slowloris 5 秒精準逾時、TLS 前置 IPv4/IPv6 CIDR 白名單攔截、單飛 TOCTOU 鎖、`Semaphore(2)` PBKDF2 保護、以及獨立節流 `security_log`（絕不洗掉核心業務 `audit_log`）。
 - **商業外部系統整合接口（`/api/v1/*`）**：
-  - 強制 **HTTPS + HMAC-SHA256 + Timestamp（±60s）+ Nonce 防重放**，涵蓋庫存管理、單一 SKU 查詢、目錄同步、折扣碼 CRUD、唯讀營收摘要（`/api/v1/summary`）與增量事件流（`/api/v1/events`）。
+  - 強制 **HTTPS + HMAC-SHA256 + Timestamp（±60s）+ Nonce 防重放**，支援樂觀鎖（`409 CONFLICT_STOCK_MISMATCH`）、寫入冪等鍵（`409 IDEMPOTENCY_CONFLICT`）、結構化 `errorCode`、庫存與目錄同步、折扣碼 CRUD、唯讀營收摘要與增量事件流（`/api/v1/events`）。
   - 已預留 `/api/v1/webhooks` 與 `/api/v1/payments` 商業擴充接口（標準 `501 RESERVED_INTERFACE`），附完整 **OpenAPI 3.1 規格**與零依賴 Python／Node.js SDK。
 
 ---
@@ -49,7 +51,7 @@
 
 ### 1. 下載正式版安裝（推薦）
 
-直接前往 [Releases](https://github.com/longtai-me/SITCON-2027-Merch-POS/releases) 下載最新 `SITCON-Merch-POS-v2.0.0.zip`（含正式簽章 `sitcon-merch-release.apk`、`SHA256SUMS.txt`、使用手冊、API 文件與參考 SDK）：
+直接前往 [Releases](https://github.com/longtai-me/SITCON-2027-Merch-POS/releases) 下載最新 `SITCON-Merch-POS-v2.1.0.zip`（含正式簽章 `sitcon-merch-release.apk`、`SHA256SUMS.txt`、使用手冊、API 文件與參考 SDK）：
 
 ```bash
 shasum -a 256 -c SHA256SUMS.txt
@@ -80,11 +82,13 @@ adb -d install sitcon-merch-release.apk
 | [操作使用說明手冊](./docs/USER_MANUAL.md) | 首次初始化、NFC 管理員綁卡、雙機分流列印、共用 Wi-Fi 安全設定、鍵盤結帳流、交班對帳與現場排障 |
 | [外部系統整合 API 文件](./API.md) | `/api/v1/*` HMAC-SHA256 簽章規範、端點範例、權限 Scope 與預留接口契約 |
 | [OpenAPI 3.1 機器規格](./docs/openapi-v1.yaml) | 可直接匯入 Postman / Swagger / API Gateway 之完整規格檔 |
-| [標準化商業測試報告](./docs/QA_REPORT.md) | 20 / 20 項打包簽章、TLS 1.3、SDK Pinning、HMAC、資安矩陣測試紀錄 |
-| [版本發行說明](./RELEASE_NOTES.md) | v2.0.0 商業交付清單與安全基線 |
+| [標準化商業測試報告](./docs/QA_REPORT.md) | 打包簽章、TLS 1.3、SDK Pinning、HMAC、NTAG、RBAC 與資安矩陣測試紀錄 |
+| [版本發行說明](./RELEASE_NOTES.md) | v2.1.0 商業交付清單與安全基線 |
+| [協作指南（AGENTS.md）](./AGENTS.md) | 對齊 `sitcon-tw` 組織規範的架構索引與不變量 |
 | [安全政策](./SECURITY.md) | 威脅模型、金鑰保管架構與漏洞通報方式 |
 | [Python 參考 SDK](./examples/pos_client.py) | 零依賴 Python 3 客戶端（CA + Leaf Pinning + HMAC-SHA256） |
 | [Node.js 參考 SDK](./examples/pos_client.mjs) | 零依賴 Node.js 18+ 客戶端（CA + Leaf Pinning + HMAC-SHA256） |
+| [大地遊戲橋接器](./examples/game_bridge.mjs) | 串接 POS 事件流與 `sitcon-tw/2027-game` 發放卡包／完成攤位任務 |
 
 ---
 

@@ -1,11 +1,11 @@
-# SITCON 2027 紀念品攤位 POS — 標準化商業測試報告（v2.0.0）
+# SITCON 2027 紀念品攤位 POS — 標準化商業測試報告（v2.1.0）
 
-- **測試執行時間**：`2026-12-03 22:21:03`
-- **受測版本**：`org.sitcon.merch` v2.0.0（`versionCode: 2`）
-- **正式發行檔**：`sitcon-merch-release.apk`（`230,217` bytes）
-- **APK SHA-256**：`2468ee03063abf26ace484dcc7c024e83838ffbc1480a8640b7639427bc3ed26`
+- **測試執行時間**：`2026-12-04 00:27:16`
+- **受測版本**：`org.sitcon.merch` v2.1.0（`versionCode: 3`）
+- **正式發行檔**：`sitcon-merch-release.apk`（`242,505` bytes）
+- **APK SHA-256**：`47d2038c3a1f8471c5c697b135a3b5d09fddf19a8036571f0c302e721b9e16b7`
 - **正式簽章憑證 SHA-256**：`855e4a2cc84808e6b7d2ba2909478fd62f65526d2da10273787aff7d04087da9`
-- **測試結果總計**：**20 / 20 PASS（100% 通過，0 失敗）**
+- **測試結果總計**：**23 / 23 PASS（100% 通過，0 失敗）**
 
 ---
 
@@ -13,10 +13,10 @@
 
 | 測試編號 | 測試分類 | 測試項目 | 驗證結果 | 實測佐證 |
 | --- | --- | --- | --- | --- |
-| `QA-PKG-01` | Packaging | Release APK 檔案存在與雜湊計算 | **PASS** | 230,217 bytes, SHA-256=2468ee03063abf26... |
+| `QA-PKG-01` | Packaging | Release APK 檔案存在與雜湊計算 | **PASS** | 242,505 bytes, SHA-256=47d2038c3a1f8471... |
 | `QA-PKG-02` | Packaging | APK 4-byte zipalign 對齊檢查 | **PASS** | Verification successful |
 | `QA-PKG-03` | Packaging | 正式簽章金鑰驗證（RSA-4096 / APK v3） | **PASS** | CN=SITCON 2027 Merch POS, cert=855e4a2cc84808e6... |
-| `QA-PKG-04` | Packaging | Manifest 版本與商業合規（v2.0.0 / non-debuggable） | **PASS** | org.sitcon.merch v2.0.0 (code 2), minSdk 29 / targetSdk 33 |
+| `QA-PKG-04` | Packaging | Manifest 版本與商業合規（v2.1.0 / non-debuggable） | **PASS** | org.sitcon.merch v2.1.0 (code 3), minSdk 29 / targetSdk 33 |
 | `QA-PKG-05` | Packaging | APK 資源完整性檢查 | **PASS** | 12 entries verified |
 | `QA-BIZ-01` | Core & Crypto | 雙層憑證約束、IPv4/IPv6 CIDR 與業務不變量單元測試 | **PASS** | cA=FALSE / KeyUsage / /0 拒絕 / 標籤白名單全數通過 |
 | `QA-CRYPTO-01` | Core & Crypto | 跨語言 HMAC-SHA256 請求簽章向量比對（4 組） | **PASS** | Java ↔ Python UTF-8/CJK 簽章位元級一致 |
@@ -29,10 +29,13 @@
 | `QA-TLS-03` | TLS & SDK | curl --cacert 實機 TLS 1.3 互通驗證 | **PASS** | TLSv1.3 / TLS_AES_256_GCM_SHA384 |
 | `QA-SEC-01` | Security Matrix | WebServer 協定硬化、抗 Slowloris、TOCTOU 與 __Host- Cookie 驗證 | **PASS** | 全數通過（含 TLS 前置過濾與 415/408/403） |
 | `QA-SEC-02` | Security Matrix | KeyStore AAD 隔離、Fail-Closed 金鑰、原子鎖與藍牙白名單驗證 | **PASS** | 全數通過（兩輪共 14 項審查規則 100% 覆蓋） |
-| `QA-API-01` | API Contract | 商業外部整合 API 與預留接口完整度檢查 | **PASS** | 11 條現行＋預留端點（含 501 RESERVED_INTERFACE） |
+| `QA-API-01` | API Contract | 商業外部整合 API 與預留接口完整度檢查 | **PASS** | 11 條現行＋預留端點（含 409 Conflict / 501 RESERVED_INTERFACE） |
+| `QA-S27-01` | SITCON 2027 Flow | 7-byte NTAG 名牌驗證、防呆與每人限領控管檢查 | **PASS** | SQLite v5 badge_hash / operatorSelfScan / perBadgeLimit / Opt-in 橋接 |
+| `QA-S27-02` | SITCON 2027 Flow | Admin/Cashier RBAC 強制分權與 2027-staff-reg CSV 匯入檢查 | **PASS** | 7 條管理員受限端點回 403 / 禁降級最後管理員 / 智慧標頭辨識 |
+| `QA-S27-03` | SITCON 2027 Flow | 樂觀鎖 409、冪等鍵、網頁離線鎖定、game_bridge.mjs 與 AGENTS.md 驗證 | **PASS** | 409 Conflict / offline lock / game_bridge.mjs 單元測試通過 |
 | `QA-WEB-01` | Frontend & Docs | 網頁 POS 前端 JS 語法與零前端憑證檢查 | **PASS** | node --check PASS, zero sessionStorage tokens |
 | `QA-DOC-01` | Frontend & Docs | 官方 Python / Node.js 參考 SDK 語法檢查 | **PASS** | py_compile + node --check PASS |
-| `QA-DOC-02` | Frontend & Docs | 商業文件套件完整性檢查（手冊／API／OpenAPI 3.1／發行說明） | **PASS** | 4 份正式文件與 12 個 OpenAPI 路徑契約一致 |
+| `QA-DOC-02` | Frontend & Docs | 商業文件套件完整性檢查（手冊／API／OpenAPI 3.1／發行說明／AGENTS.md） | **PASS** | 5 份正式文件與 12 個 OpenAPI 路徑契約一致 |
 
 ---
 

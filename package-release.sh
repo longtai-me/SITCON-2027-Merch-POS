@@ -2,7 +2,7 @@
 set -e
 cd "$(dirname "$0")"
 
-VERSION="2.0.0"
+VERSION="2.1.0"
 BUNDLE_NAME="SITCON-Merch-POS-v${VERSION}"
 DIST_DIR="dist/${BUNDLE_NAME}"
 ZIP_PATH="dist/${BUNDLE_NAME}.zip"
@@ -19,6 +19,7 @@ mkdir -p "${DIST_DIR}/docs" "${DIST_DIR}/examples"
 
 cp sitcon-merch-release.apk "${DIST_DIR}/sitcon-merch-release.apk"
 cp README.md "${DIST_DIR}/README.md"
+cp AGENTS.md "${DIST_DIR}/AGENTS.md"
 cp LICENSE "${DIST_DIR}/LICENSE"
 cp SECURITY.md "${DIST_DIR}/SECURITY.md"
 cp RELEASE_NOTES.md "${DIST_DIR}/RELEASE_NOTES.md"
@@ -28,7 +29,8 @@ cp docs/openapi-v1.yaml "${DIST_DIR}/docs/openapi-v1.yaml"
 cp docs/QA_REPORT.md "${DIST_DIR}/docs/QA_REPORT.md"
 cp examples/pos_client.py "${DIST_DIR}/examples/pos_client.py"
 cp examples/pos_client.mjs "${DIST_DIR}/examples/pos_client.mjs"
-chmod +x "${DIST_DIR}/examples/pos_client.py" "${DIST_DIR}/examples/pos_client.mjs"
+cp examples/game_bridge.mjs "${DIST_DIR}/examples/game_bridge.mjs"
+chmod +x "${DIST_DIR}/examples/pos_client.py" "${DIST_DIR}/examples/pos_client.mjs" "${DIST_DIR}/examples/game_bridge.mjs"
 
 echo "[4/4] 產生 SHA256SUMS.txt 並打包商業發佈壓縮檔..."
 (
@@ -36,6 +38,7 @@ echo "[4/4] 產生 SHA256SUMS.txt 並打包商業發佈壓縮檔..."
   shasum -a 256 \
     sitcon-merch-release.apk \
     README.md \
+    AGENTS.md \
     LICENSE \
     SECURITY.md \
     RELEASE_NOTES.md \
@@ -44,7 +47,8 @@ echo "[4/4] 產生 SHA256SUMS.txt 並打包商業發佈壓縮檔..."
     docs/openapi-v1.yaml \
     docs/QA_REPORT.md \
     examples/pos_client.py \
-    examples/pos_client.mjs > SHA256SUMS.txt
+    examples/pos_client.mjs \
+    examples/game_bridge.mjs > SHA256SUMS.txt
 )
 (
   cd dist

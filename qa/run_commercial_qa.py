@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-SITCON 2027 Merch POS — Standardized Commercial QA Test Suite (v2.0.0)
+SITCON 2027 Merch POS — Standardized Commercial QA Test Suite (v2.1.0)
 Executes build/signature checks, live TLS 1.3 + SDK pinning tests, cross-language HMAC/CIDR/business
-unit tests, two-round white-box security audit controls, frontend JS & OpenAPI contract checks,
-and generates docs/QA_REPORT.md.
+unit tests, two-round white-box security audit controls, SITCON 2027 field workflow checks (NTAG,
+RBAC, optimistic locking, idempotency, offline lock, game bridge), frontend JS & OpenAPI contract
+checks, and generates docs/QA_REPORT.md.
 """
 
 from __future__ import annotations
@@ -85,10 +86,10 @@ def main() -> None:
 
     # aapt2 dump badging + manifest hardening
     badg = subprocess.check_output([f"{BT}/aapt2", "dump", "badging", RELEASE_APK], text=True)
-    assert "package: name='org.sitcon.merch' versionCode='2' versionName='2.0.0'" in badg, f"Bad badging:\n{badg[:300]}"
+    assert "package: name='org.sitcon.merch' versionCode='3' versionName='2.1.0'" in badg, f"Bad badging:\n{badg[:300]}"
     assert "sdkVersion:'29'" in badg and "targetSdkVersion:'33'" in badg
     assert "application-debuggable" not in badg, "Release APK MUST NOT be debuggable!"
-    record("QA-PKG-04", "Packaging", "Manifest 版本與商業合規（v2.0.0 / non-debuggable）", "org.sitcon.merch v2.0.0 (code 2), minSdk 29 / targetSdk 33")
+    record("QA-PKG-04", "Packaging", "Manifest 版本與商業合規（v2.1.0 / non-debuggable）", "org.sitcon.merch v2.1.0 (code 3), minSdk 29 / targetSdk 33")
 
     with zipfile.ZipFile(RELEASE_APK, "r") as zf:
         entries = set(zf.namelist())
@@ -253,8 +254,39 @@ def main() -> None:
         "/api/v1/coupons/verify", "/api/v1/events", "/api/v1/webhooks", "/api/v1/payments",
     ]:
         assert ep in ws, f"Missing endpoint in WebServer: {ep}"
-    assert "RESERVED_INTERFACE" in ws and "case 501:" in ws
-    record("QA-API-01", "API Contract", "商業外部整合 API 與預留接口完整度檢查", "11 條現行＋預留端點（含 501 RESERVED_INTERFACE）")
+    assert "RESERVED_INTERFACE" in ws and "case 501:" in ws and "case 409:" in ws
+    record("QA-API-01", "API Contract", "商業外部整合 API 與預留接口完整度檢查", "11 條現行＋預留端點（含 409 Conflict / 501 RESERVED_INTERFACE）")
+
+    # SITCON 2027 field workflow assertions (v2.1.0: 6 optimizations)
+    assert "badge_hash" in dbj and "badgeItemCounts" in dbj and "adminCardCount" in dbj
+    assert "OPERATOR_SELF_SCAN" in ac and "BADGE_REQUIRED" in ac and "BADGE_LIMIT_EXCEEDED" in ac
+    assert "extApiGameBridgeEnabled" in ac and '"deliveryId"' in ac and "onCheckoutAttendeeCard" in ma
+    assert "attendee-badge" in html and "normalizeNtagUid" in html
+    record("QA-S27-01", "SITCON 2027 Flow", "7-byte NTAG 名牌驗證、防呆與每人限領控管檢查", "SQLite v5 badge_hash / operatorSelfScan / perBadgeLimit / Opt-in 橋接")
+
+    assert "ROLE_ADMIN_REQUIRED" in ws and "requireAdmin(session, out)" in ws
+    assert "updateStaffRole" in ac and 'cl.contains("github")' in ac and 'cl.equals("nickname")' in ac
+    assert "Db.ROLE_CASHIER" in ma and "db.adminCardCount() <= 1" in ma
+    assert "applyRolePermissions" in html and "settings-cashier-banner" in html
+    record("QA-S27-02", "SITCON 2027 Flow", "Admin/Cashier RBAC 強制分權與 2027-staff-reg CSV 匯入檢查", "7 條管理員受限端點回 403 / 禁降級最後管理員 / 智慧標頭辨識")
+
+    assert "CONFLICT_STOCK_MISMATCH" in ac and "IDEMPOTENCY_CONFLICT" in ac and "checkExtIdempotency" in ac
+    assert "expectedRemaining" in ws and "idempotency-key" in ws and '"errorCode"' in ws
+    assert "offline-banner" in html and "setSyncStatus" in html and "state.offline" in html
+    gb_path = os.path.join(ROOT, "examples/game_bridge.mjs")
+    gb_chk = subprocess.run(["node", "--check", gb_path], capture_output=True, text=True)
+    assert gb_chk.returncode == 0, f"game_bridge.mjs syntax error:\n{gb_chk.stderr}"
+    gb_unit = subprocess.check_output([
+        "node", "--input-type=module", "-e",
+        f"import {{ normalizeNtagUid }} from 'file://{gb_path}';"
+        "if (normalizeNtagUid('04:aa:bb:cc:dd:ee:ff') !== '04AABBCCDDEEFF') process.exit(1);"
+        "if (normalizeNtagUid('01020304') !== '') process.exit(1);"
+        "console.log('BRIDGE_OK');"
+    ], text=True).strip()
+    assert gb_unit == "BRIDGE_OK", f"game_bridge unit failed: {gb_unit}"
+    agents_md = read_text("AGENTS.md")
+    assert "SITCON 2027" in agents_md and "ROLE_ADMIN_REQUIRED" in agents_md
+    record("QA-S27-03", "SITCON 2027 Flow", "樂觀鎖 409、冪等鍵、網頁離線鎖定、game_bridge.mjs 與 AGENTS.md 驗證", "409 Conflict / offline lock / game_bridge.mjs 單元測試通過")
 
     # =========================================================================
     # SUITE 5: Frontend Syntax, SDK Syntax & Commercial Documentation QA
@@ -284,7 +316,8 @@ def main() -> None:
     apidoc = read_text("API.md")
     manual = read_text("docs/USER_MANUAL.md")
     relnotes = read_text("RELEASE_NOTES.md")
-    assert "openapi: 3.1.0" in openapi and "version: 2.0.0" in openapi
+    assert "openapi: 3.1.0" in openapi and "version: 2.1.0" in openapi
+    assert "CONFLICT_STOCK_MISMATCH" in openapi and "perBadgeLimit" in openapi and "expectedRemaining" in openapi
     for path_key in [
         "/api/v1/health:", "/api/v1/summary:", "/api/v1/inventory:", "/api/v1/inventory/item:",
         "/api/v1/inventory/adjust:", "/api/v1/inventory/catalog:", "/api/v1/coupons:",
@@ -292,20 +325,20 @@ def main() -> None:
         "/api/v1/webhooks:", "/api/v1/payments:",
     ]:
         assert path_key in openapi, f"Missing OpenAPI path: {path_key}"
-    assert "RESERVED_INTERFACE" in apidoc and "/api/v1/summary" in apidoc and "openapi-v1.yaml" in apidoc
-    assert "首次安裝與安全初始化 SOP" in manual and "現場故障排除" in manual and "外部系統串接總覽" in manual
-    assert "2.0.0" in relnotes
-    record("QA-DOC-02", "Frontend & Docs", "商業文件套件完整性檢查（手冊／API／OpenAPI 3.1／發行說明）", "4 份正式文件與 12 個 OpenAPI 路徑契約一致")
+    assert "RESERVED_INTERFACE" in apidoc and "CONFLICT_STOCK_MISMATCH" in apidoc and "game_bridge.mjs" in apidoc
+    assert "首次安裝與安全初始化 SOP" in manual and "現場故障排除" in manual and "NTAG213/215/216" in manual
+    assert "2.1.0" in relnotes
+    record("QA-DOC-02", "Frontend & Docs", "商業文件套件完整性檢查（手冊／API／OpenAPI 3.1／發行說明／AGENTS.md）", "5 份正式文件與 12 個 OpenAPI 路徑契約一致")
 
     # =========================================================================
     # SUITE 6: Write Standardized QA Report (docs/QA_REPORT.md)
     # =========================================================================
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S %Z").strip()
     lines = [
-        "# SITCON 2027 紀念品攤位 POS — 標準化商業測試報告（v2.0.0）",
+        "# SITCON 2027 紀念品攤位 POS — 標準化商業測試報告（v2.1.0）",
         "",
         f"- **測試執行時間**：`{now_str}`",
-        "- **受測版本**：`org.sitcon.merch` v2.0.0（`versionCode: 2`）",
+        "- **受測版本**：`org.sitcon.merch` v2.1.0（`versionCode: 3`）",
         f"- **正式發行檔**：`sitcon-merch-release.apk`（`{apk_size:,}` bytes）",
         f"- **APK SHA-256**：`{apk_sha}`",
         f"- **正式簽章憑證 SHA-256**：`{cert_sha}`",

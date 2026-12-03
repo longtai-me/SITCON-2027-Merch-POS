@@ -108,11 +108,12 @@ public class MainActivity extends Activity {
     String appliedCouponCode = "";
     String appliedCouponLabel = "";
     int appliedDiscount = 0;
+    String pendingAttendeeBadgeUid = "";
 
     LinearLayout chipRow, itemList, cashBox;
     EditText etCoupon, etPaid, etNote;
-    TextView tvSelected, tvCouponStatus, tvChange, tvTotal, tvSubHint;
-    Button btnCheckout;
+    TextView tvSelected, tvCouponStatus, tvChange, tvTotal, tvSubHint, tvAttendeeBadge;
+    Button btnCheckout, btnClearBadge;
 
     // 工作人員登入與網頁驗證
     Db.Staff currentStaff;
@@ -160,8 +161,10 @@ public class MainActivity extends Activity {
 
     // 快速綁卡
     String bindUid;
+    String bindTargetRole = Db.ROLE_CASHIER;
     EditText bSid, bName;
     TextView bStatus, bCount;
+    Button bRoleToggle;
     LinearLayout bLog;
     int boundCnt;
 
@@ -431,6 +434,45 @@ public class MainActivity extends Activity {
         if (curTab == 5) { loginCard(uid); return; }
         if (curTab == 6) { verifyWebLoginCard(uid); return; }
         if (curTab == 3) { bindOnCard(uid); return; }
+        if (curTab == 0) { onCheckoutAttendeeCard(uid); return; }
+    }
+
+    void onCheckoutAttendeeCard(String uid) {
+        if (core.staffByCardUid(uid) != null) {
+            toast("⚠ 此卡片為工作人員名牌，請勿作為會眾名牌感應");
+            return;
+        }
+        String norm = AppCore.normalizeNtagUid(uid);
+        if (norm.length() == 0) {
+            toast("請感應會眾 7-byte NTAG213/215/216 名牌");
+            return;
+        }
+        pendingAttendeeBadgeUid = norm;
+        updateAttendeeBadgeUi();
+        toast("✓ 已感應會眾名牌（尾碼 " + norm.substring(10) + "）");
+    }
+
+    void updateAttendeeBadgeUi() {
+        if (tvAttendeeBadge == null) return;
+        if (pendingAttendeeBadgeUid != null && pendingAttendeeBadgeUid.length() == 14) {
+            tvAttendeeBadge.setText("✓ 已感應會眾名牌（NTAG ****" + pendingAttendeeBadgeUid.substring(10) + "）");
+            tvAttendeeBadge.setTextColor(ACCENT);
+            tvAttendeeBadge.setBackground(round(ACCENT_BG, 8, ACCENT_BORDER));
+            if (btnClearBadge != null) btnClearBadge.setVisibility(View.VISIBLE);
+        } else {
+            tvAttendeeBadge.setText("未感應名牌（選填，將 NFC 名牌靠機身感應）");
+            tvAttendeeBadge.setTextColor(INK3);
+            tvAttendeeBadge.setBackground(round(SOFT, 8, BORDER));
+            if (btnClearBadge != null) btnClearBadge.setVisibility(View.GONE);
+        }
+    }
+
+    boolean isAdminStaff() {
+        return currentStaff == null || currentStaff.isAdmin();
+    }
+
+    static String roleLabel(String role) {
+        return Db.ROLE_ADMIN.equalsIgnoreCase(role) ? "管理員" : "收銀員";
     }
 
     String staffName() {
@@ -562,13 +604,13 @@ public class MainActivity extends Activity {
         lastTouchAt = System.currentTimeMillis();
         if (st.name == null || st.name.length() == 0) st.name = st.sid;
         core.setCurrentStaff(st);
-        core.audit(st.name, "NB55", "LOGIN", st.sid + " 感應登入");
-        tvStaff.setText("● " + st.name);
+        core.audit(st.name, "NB55", "LOGIN", st.sid + " 感應登入（" + roleLabel(st.role) + "）");
+        tvStaff.setText("● " + st.name + (st.isAdmin() ? "" : " · 收銀員"));
         tvStaff.setVisibility(View.VISIBLE);
         tabBar.setVisibility(View.VISIBLE);
         uiHandler.removeCallbacks(idleLockTick);
         uiHandler.postDelayed(idleLockTick, 30000);
-        toast("歡迎值班：" + st.name);
+        toast("歡迎值班：" + st.name + "（" + roleLabel(st.role) + "）");
         show(0);
     }
 
@@ -599,26 +641,50 @@ public class MainActivity extends Activity {
         col.addView(codeView, mlp(-1, -2, 0, dp(16), 0, dp(10)));
 
         String info = (req.clientIp.length() > 0 ? "來源 " + req.clientIp + " · " : "")
-                + "核對驗證碼後感應卡片或核准";
+                + "核對驗證碼後感應卡片或選擇核准權限";
         TextView sub = text(info, 13.5f, INK2, false);
         sub.setGravity(Gravity.CENTER);
         col.addView(sub, mlp(-1, -2, 0, 0, 0, dp(16)));
 
-        webVerifyStatus = text("請感應工作人員 NFC 卡片", 15, ACCENT, true);
+        webVerifyStatus = text("請感應工作人員 NFC 卡片（將依該卡角色核准）", 14.5f, ACCENT, true);
         webVerifyStatus.setGravity(Gravity.CENTER);
         webVerifyStatus.setBackground(round(ACCENT_BG, 12, ACCENT_BORDER));
-        webVerifyStatus.setPadding(dp(16), dp(20), dp(16), dp(20));
+        webVerifyStatus.setPadding(dp(16), dp(18), dp(16), dp(18));
         col.addView(webVerifyStatus, mlp(-1, -2, 0, 0, 0, dp(16)));
 
-        Button approveNow = primaryButton("以 " + staffName() + " 核准");
-        approveNow.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            AppCore.WebSession sess = core.approveWebLogin(webVerifyReqId, currentStaff);
-            if (sess == null) { toast("網頁請求已過期"); show(2); return; }
-            core.audit(staffName(), "NB55", "WEB_LOGIN_APPROVE", "核准網頁：" + sess.name + " (" + sess.clientIp + ")");
-            toast("✓ 網頁已登入：" + sess.name);
-            show(2);
-        }});
-        col.addView(approveNow, mlp(-1, dp(48), 0, 0, 0, dp(10)));
+        if (isAdminStaff()) {
+            Button approveAdmin = primaryButton("以 " + staffName() + "（管理員）核准");
+            approveAdmin.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                AppCore.WebSession sess = core.approveWebLogin(webVerifyReqId, currentStaff, Db.ROLE_ADMIN);
+                if (sess == null) { toast("網頁請求已過期"); show(2); return; }
+                core.audit(staffName(), "NB55", "WEB_LOGIN_APPROVE", "核准網頁管理員：" + sess.name + " (" + sess.clientIp + ")");
+                toast("✓ 網頁已登入（管理員）：" + sess.name);
+                show(2);
+            }});
+            col.addView(approveAdmin, mlp(-1, dp(48), 0, 0, 0, dp(8)));
+
+            Button approveCashier = secondaryButton("核准為一般收銀員（僅結帳與查單）");
+            approveCashier.setTextColor(ACCENT);
+            approveCashier.setBackground(round(ACCENT_BG, 10, ACCENT_BORDER));
+            approveCashier.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                AppCore.WebSession sess = core.approveWebLogin(webVerifyReqId, currentStaff, Db.ROLE_CASHIER);
+                if (sess == null) { toast("網頁請求已過期"); show(2); return; }
+                core.audit(staffName(), "NB55", "WEB_LOGIN_APPROVE", "核准網頁收銀員：" + sess.name + " (" + sess.clientIp + ")");
+                toast("✓ 網頁已登入（收銀員）：" + sess.name);
+                show(2);
+            }});
+            col.addView(approveCashier, mlp(-1, dp(46), 0, 0, 0, dp(10)));
+        } else {
+            Button approveNow = primaryButton("以 " + staffName() + "（收銀員）核准");
+            approveNow.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                AppCore.WebSession sess = core.approveWebLogin(webVerifyReqId, currentStaff, Db.ROLE_CASHIER);
+                if (sess == null) { toast("網頁請求已過期"); show(2); return; }
+                core.audit(staffName(), "NB55", "WEB_LOGIN_APPROVE", "核准網頁收銀員：" + sess.name + " (" + sess.clientIp + ")");
+                toast("✓ 網頁已登入（收銀員）：" + sess.name);
+                show(2);
+            }});
+            col.addView(approveNow, mlp(-1, dp(48), 0, 0, 0, dp(10)));
+        }
 
         LinearLayout br = new LinearLayout(this);
         Button cancel = secondaryButton("拒絕");
@@ -662,8 +728,8 @@ public class MainActivity extends Activity {
             webVerifyStatus.setTextColor(DANGER);
             return;
         }
-        core.audit(st.name, "NB55", "WEB_LOGIN_APPROVE", "刷卡核准網頁：" + sess.name + " (" + sess.clientIp + ")");
-        toast("✓ 網頁已登入：" + sess.name);
+        core.audit(st.name, "NB55", "WEB_LOGIN_APPROVE", "刷卡核准網頁（" + roleLabel(sess.role) + "）：" + sess.name + " (" + sess.clientIp + ")");
+        toast("✓ 網頁已登入（" + roleLabel(sess.role) + "）：" + sess.name);
         show(2);
     }
 
@@ -675,6 +741,7 @@ public class MainActivity extends Activity {
         settingsSyncRefresher = null;
         uiHandler.removeCallbacks(webHostPollTick);
         bindUid = null; boundCnt = 0;
+        bindTargetRole = db.adminCardCount() == 0 ? Db.ROLE_ADMIN : Db.ROLE_CASHIER;
         for (Button t : tabs) { t.setBackground(round(Color.TRANSPARENT, 10, 0)); t.setTextColor(INK3); }
 
         LinearLayout col = column();
@@ -689,11 +756,19 @@ public class MainActivity extends Activity {
         c.addView(bStatus, mlp(-1, -2, 0, dp(2), 0, dp(4)));
         bSid = field(c, "代號", "例：STAFF01", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
         bName = field(c, "暱稱", "例：小石", InputType.TYPE_CLASS_TEXT);
+        bRoleToggle = secondaryButton("");
+        bRoleToggle.setTextSize(13.5f);
+        bRoleToggle.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            bindTargetRole = Db.ROLE_ADMIN.equals(bindTargetRole) ? Db.ROLE_CASHIER : Db.ROLE_ADMIN;
+            updateBindRoleButton();
+        }});
+        c.addView(bRoleToggle, mlp(-1, dp(42), 0, dp(10), 0, 0));
+        updateBindRoleButton();
         LinearLayout br = new LinearLayout(this);
         Button ok = primaryButton("綁定");
         Button end = secondaryButton("完成");
-        br.addView(ok, mlp(0, dp(44), 0, dp(14), dp(6), 0, 2));
-        br.addView(end, mlp(0, dp(44), dp(6), dp(14), 0, 0, 1));
+        br.addView(ok, mlp(0, dp(44), 0, dp(12), dp(6), 0, 2));
+        br.addView(end, mlp(0, dp(44), dp(6), dp(12), 0, 0, 1));
         c.addView(br);
         ok.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { doBind(); } });
         end.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { show(2); } });
@@ -710,14 +785,24 @@ public class MainActivity extends Activity {
         updateBindCount();
     }
 
-    void updateBindCount() { bCount.setText("本次 " + boundCnt + " 張 · 共已綁 " + db.boundCardCount() + " / " + db.staffCount() + " 人"); }
+    void updateBindRoleButton() {
+        if (bRoleToggle == null) return;
+        boolean adm = Db.ROLE_ADMIN.equals(bindTargetRole);
+        bRoleToggle.setText(adm ? "綁定角色：管理員（完整權限）" : "綁定角色：收銀員（僅結帳、列印與查單）");
+        bRoleToggle.setTextColor(adm ? ACCENT : INK);
+        bRoleToggle.setBackground(round(adm ? ACCENT_BG : SOFT, 10, adm ? ACCENT_BORDER : BORDER));
+    }
+
+    void updateBindCount() { bCount.setText("本次 " + boundCnt + " 張 · 共已綁 " + db.boundCardCount() + " / " + db.staffCount() + " 人（管理員 " + db.adminCardCount() + "）"); }
 
     void bindOnCard(String uid) {
         bindUid = uid;
         Db.Staff st = core.staffByCardUid(uid);
         if (st != null) {
             bSid.setText(st.sid); bName.setText(st.name);
-            bStatus.setText("已綁定：" + st.sid + " " + st.name);
+            bindTargetRole = st.role;
+            updateBindRoleButton();
+            bStatus.setText("已綁定：" + st.sid + " " + st.name + "（" + roleLabel(st.role) + "）");
             bStatus.setTextColor(INK);
         } else {
             bSid.setText(""); bName.setText("");
@@ -733,15 +818,17 @@ public class MainActivity extends Activity {
         String nm = bName.getText().toString().trim();
         if (sid.length() == 0) { toast("請輸入代號"); return; }
         if (nm.length() == 0) nm = sid;
-        core.bindStaffCard(sid, nm, bindUid);
+        core.bindStaffCard(sid, nm, bindUid, bindTargetRole);
         LinkedHashSet<String> list = core.staffList();
         list.add(sid);
         core.saveStaffList(list);
-        core.audit(staffName(), "NB55", "CARD_BIND", "綁定 NFC 卡片：" + sid + " " + nm);
+        Db.Staff saved = db.staff(sid);
+        String savedRole = saved != null ? saved.role : bindTargetRole;
+        core.audit(staffName(), "NB55", "CARD_BIND", "綁定 NFC 卡片：" + sid + " " + nm + "（" + roleLabel(savedRole) + "）");
         boundCnt++;
-        bLog.addView(text("✓ " + sid + " " + nm, 13.5f, INK, false), 0);
+        bLog.addView(text("✓ " + sid + " " + nm + "〔" + roleLabel(savedRole) + "〕", 13.5f, INK, false), 0);
         bindUid = null; bSid.setText(""); bName.setText("");
-        bStatus.setText("✓ 已綁定 " + nm + "，可繼續感應");
+        bStatus.setText("✓ 已綁定 " + nm + "（" + roleLabel(savedRole) + "），可繼續感應");
         bStatus.setTextColor(ACCENT);
         updateBindCount();
     }
@@ -816,6 +903,24 @@ public class MainActivity extends Activity {
             tvCouponStatus.setVisibility(View.GONE);
             updateTotals();
         }});
+
+        // 2.5. 會眾 NTAG 名牌感應（對齊 SITCON 2027 唯讀 7-byte NTAG 標準）
+        LinearLayout cBadge = card(col, "會眾 NTAG 名牌（選填，限領商品必掃）");
+        LinearLayout badgeRow = new LinearLayout(this);
+        badgeRow.setGravity(Gravity.CENTER_VERTICAL);
+        tvAttendeeBadge = text("", 13, INK3, true);
+        tvAttendeeBadge.setPadding(dp(10), dp(9), dp(10), dp(9));
+        btnClearBadge = secondaryButton("清除");
+        btnClearBadge.setTextSize(13f);
+        btnClearBadge.setPadding(dp(11), 0, dp(11), 0);
+        btnClearBadge.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            pendingAttendeeBadgeUid = "";
+            updateAttendeeBadgeUi();
+        }});
+        badgeRow.addView(tvAttendeeBadge, new LinearLayout.LayoutParams(0, -2, 1));
+        badgeRow.addView(btnClearBadge, mlp(-2, dp(38), dp(8), 0, 0, 0));
+        cBadge.addView(badgeRow);
+        updateAttendeeBadgeUi();
 
         // 3. 付款方式、現金實收（純輸入，無快捷金額按鈕）、備註
         LinearLayout c3 = card(col, "付款方式");
@@ -966,6 +1071,9 @@ public class MainActivity extends Activity {
             else if (rem <= 5) stBadge = pill("剩 " + rem, WARN_BG, WARN, 0);
             else stBadge = pill("剩 " + rem, SOFT, INK2, 0);
             meta.addView(stBadge, mlp(-2, -2, dp(8), 0, 0, 0));
+        }
+        if (!extra && it.perBadgeLimit > 0) {
+            meta.addView(pill("限領 " + it.perBadgeLimit, ACCENT_BG, ACCENT, 0), mlp(-2, -2, dp(6), 0, 0, 0));
         }
         nm.addView(meta);
         row.addView(nm, new LinearLayout.LayoutParams(0, -2, 1));
@@ -1176,8 +1284,12 @@ public class MainActivity extends Activity {
         if ("現金".equals(method)) {
             sb.append("\n實收 $").append(ReceiptRenderer.fmt(finalPaid)).append("　找零 $").append(ReceiptRenderer.fmt(finalChange));
         }
+        if (pendingAttendeeBadgeUid != null && pendingAttendeeBadgeUid.length() == 14) {
+            sb.append("\n會眾名牌：NTAG ****").append(pendingAttendeeBadgeUid.substring(10));
+        }
 
         final String orderKey = "nb55-" + core.randomHex(8);
+        final String badgeUidSnap = pendingAttendeeBadgeUid;
         final boolean[] submitted = {false};
         new AlertDialog.Builder(this).setTitle("確認結帳").setMessage(sb)
                 .setPositiveButton("確認並列印", new DialogInterface.OnClickListener() {
@@ -1188,7 +1300,7 @@ public class MainActivity extends Activity {
                         try {
                             int paidArg = "現金".equals(method) && etPaid.getText().toString().trim().length() > 0 ? finalPaid : 0;
                             outcome = core.createOrderAtomic(lines, method, appliedCouponCode, paidArg,
-                                    etNote.getText().toString().trim(), staffName(), false, orderKey);
+                                    etNote.getText().toString().trim(), staffName(), false, orderKey, badgeUidSnap);
                         } catch (Exception e) {
                             submitted[0] = false;
                             toast(e.getMessage() != null ? e.getMessage() : "結帳失敗");
@@ -1208,6 +1320,8 @@ public class MainActivity extends Activity {
         qty.clear();
         extras.clear();
         appliedCouponCode = ""; appliedCouponLabel = ""; appliedDiscount = 0;
+        pendingAttendeeBadgeUid = "";
+        updateAttendeeBadgeUi();
         if (etCoupon != null) etCoupon.setText("");
         if (tvCouponStatus != null) tvCouponStatus.setVisibility(View.GONE);
         if (etPaid != null) etPaid.setText("");
@@ -1412,6 +1526,9 @@ public class MainActivity extends Activity {
             if (o.couponCode.length() > 0) {
                 topLine.addView(pill(o.couponCode + " -$" + o.discount, ACCENT_BG, ACCENT, 0), mlp(-2, -2, dp(6), 0, 0, 0));
             }
+            if (o.badgeHash != null && o.badgeHash.length() > 0) {
+                topLine.addView(pill("名牌", SOFT, INK2, 0), mlp(-2, -2, dp(6), 0, 0, 0));
+            }
             left.addView(topLine);
             left.addView(text(it.toString(), 13, INK2, false), mlp(-1, -2, 0, dp(3), 0, 0));
             String metaLine = f.format(new Date(o.ts)) + " · " + o.method + (o.cashier.length() > 0 ? " · " + o.cashier : "");
@@ -1429,10 +1546,13 @@ public class MainActivity extends Activity {
     }
 
     void orderActions(final Db.Order o, final String query) {
-        String[] acts = o.voided ? new String[]{"補印作廢單"} : new String[]{"補印收執聯", "作廢（歸還庫存）"};
+        final boolean canVoid = !o.voided && isAdminStaff();
+        String[] acts = o.voided
+                ? new String[]{"補印作廢單"}
+                : (canVoid ? new String[]{"補印收執聯", "作廢（歸還庫存）"} : new String[]{"補印收執聯"});
         new AlertDialog.Builder(this).setTitle(o.no + "　$" + ReceiptRenderer.fmt(o.total))
                 .setItems(acts, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
-                    if (w == 0) printOrder(o, true); else voidDialog(o, query);
+                    if (w == 0) printOrder(o, true); else if (canVoid) voidDialog(o, query);
                 }}).setNegativeButton("關閉", null).show();
     }
 
@@ -1653,6 +1773,32 @@ public class MainActivity extends Activity {
         LinearLayout col = column();
         ScrollView sv = new ScrollView(this);
         sv.addView(col);
+
+        if (!isAdminStaff()) {
+            LinearLayout cNotice = card(col, "收銀員權限說明");
+            cNotice.addView(text("目前登入身分：" + staffName() + "（收銀員）", 14.5f, INK, true));
+            cNotice.addView(text("收銀員可執行結帳、列印、查單與對帳。商品定價、作廢訂單、網頁主機、外部 API、備份還原與人員卡片管理須由攤位管理員刷卡操作。", 13, INK2, false),
+                    mlp(-1, -2, 0, dp(6), 0, 0));
+
+            LinearLayout cPrt = card(col, "印表機狀態");
+            final TextView tvSt = text(printer.statusSummary(), 13.5f, INK2, false);
+            cPrt.addView(tvSt, mlp(-1, -2, 0, 0, 0, dp(10)));
+            Button bTest = secondaryButton("測試列印");
+            bTest.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                Db.Order o = new Db.Order();
+                o.no = core.prefix() + "-TEST";
+                o.ts = System.currentTimeMillis();
+                o.method = "現金";
+                o.cashier = staffName();
+                o.lines.add(new Db.Line("周邊小物", "主題 42 貼紙組", 100, 1));
+                o.subtotal = 100; o.couponCode = "SITCON42"; o.discount = 42;
+                o.total = 58; o.paid = 100; o.changeAmt = 42;
+                printOrder(o, false);
+            }});
+            cPrt.addView(bTest, mlp(-1, dp(44), 0, 0, 0, 0));
+            settingsSyncRefresher = new Runnable() { public void run() { tvSt.setText(printer.statusSummary()); } };
+            return sv;
+        }
 
         final boolean[] stub = {core.stubEnabled()};
         final Runnable[] refreshPrtHolder = new Runnable[1];
@@ -2154,6 +2300,10 @@ public class MainActivity extends Activity {
         bExtAuthMode.setTextSize(13f);
         cExt.addView(bExtAuthMode, mlp(-1, dp(40), 0, 0, 0, dp(8)));
 
+        final Button bExtGameBridge = secondaryButton("");
+        bExtGameBridge.setTextSize(13f);
+        cExt.addView(bExtGameBridge, mlp(-1, dp(40), 0, 0, 0, dp(8)));
+
         LinearLayout extScopeRow = new LinearLayout(this);
         final Button bScopeInv = secondaryButton("");
         final Button bScopeCp = secondaryButton("");
@@ -2204,6 +2354,10 @@ public class MainActivity extends Activity {
             bExtAuthMode.setText(reqHmac ? "驗證：強制 HMAC-SHA256 防重放（建議）" : "驗證：HMAC 或 Bearer（降級模式）");
             bExtAuthMode.setTextColor(reqHmac ? ACCENT : WARN);
             bExtAuthMode.setBackground(round(reqHmac ? ACCENT_BG : WARN_BG, 10, reqHmac ? ACCENT_BORDER : BORDER));
+            boolean gbOn = core.extApiGameBridgeEnabled();
+            bExtGameBridge.setText(gbOn ? "大地遊戲 NTAG 橋接：開啟（事件附明文 UID）" : "大地遊戲 NTAG 橋接：關閉（僅附去識別雜湊）");
+            bExtGameBridge.setTextColor(gbOn ? ACCENT : INK2);
+            bExtGameBridge.setBackground(round(gbOn ? ACCENT_BG : SOFT, 10, gbOn ? ACCENT_BORDER : BORDER));
             String invS = core.extInvScope();
             String cpS = core.extCouponScope();
             bScopeInv.setText("庫存：" + extScopeLabel(invS));
@@ -2259,6 +2413,23 @@ public class MainActivity extends Activity {
                 core.setExtApiRequireHmac(true, staffName(), "NB55");
                 toast("已啟用強制 HMAC-SHA256 簽章");
                 refreshExtUi.run();
+            }
+        }});
+        bExtGameBridge.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            if (core.extApiGameBridgeEnabled()) {
+                core.setExtApiGameBridgeEnabled(false, staffName(), "NB55");
+                toast("已關閉大地遊戲 NTAG 橋接");
+                refreshExtUi.run();
+            } else {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("開啟 SITCON 2027 大地遊戲橋接？")
+                        .setMessage("開啟後，感應會眾 7-byte NTAG 名牌結帳時，/api/v1/events 的 ORDER_CREATED 事件將附帶明文 badgeUid（供 game_bridge.mjs 串接 2027-game 發放卡包／攤位任務）。\n\n請確認已設定外部 API IP 白名單與強制 HMAC。")
+                        .setPositiveButton("確認開啟", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+                            core.setExtApiGameBridgeEnabled(true, staffName(), "NB55");
+                            toast("已開啟大地遊戲 NTAG 橋接");
+                            refreshExtUi.run();
+                        }})
+                        .setNegativeButton("維持關閉", null).show();
             }
         }});
         bScopeInv.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
@@ -2323,7 +2494,7 @@ public class MainActivity extends Activity {
         bRestock.setPadding(dp(10), 0, dp(10), 0);
         cCatHead.addView(bRestock, new LinearLayout.LayoutParams(-2, dp(32)));
         cCat.addView(cCatHead, mlp(-1, -2, 0, 0, 0, dp(6)));
-        cCat.addView(text("[分類] 與 品名,單價[,庫存]（支援 0 元）", 12, INK3, false), mlp(-1, -2, 0, 0, 0, dp(8)));
+        cCat.addView(text("[分類] 與 品名,單價[,庫存[,每人限領]]（支援 0 元）", 12, INK3, false), mlp(-1, -2, 0, 0, 0, dp(8)));
         final EditText etCatalog = field(cCat, null, "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         etCatalog.setMinLines(7); etCatalog.setGravity(Gravity.TOP); etCatalog.setTypeface(Typeface.MONOSPACE);
         etCatalog.setText(core.catalogRaw());
@@ -2543,20 +2714,35 @@ public class MainActivity extends Activity {
         for (int i = 0; i < all.size(); i++) {
             Db.Staff s = all.get(i);
             boolean bound = s.card != null && s.card.length() > 0;
-            labels[i] = s.sid + " " + (s.name != null ? s.name : "") + (bound ? "　〔已綁 NFC〕" : "　〔未綁卡〕");
+            labels[i] = s.sid + " " + (s.name != null ? s.name : "")
+                    + "　〔" + roleLabel(s.role) + " · " + (bound ? "已綁 NFC" : "未綁卡") + "〕";
         }
-        new AlertDialog.Builder(this).setTitle("人員與 NFC 卡片管理（共綁 " + db.boundCardCount() + " 張）")
+        new AlertDialog.Builder(this).setTitle("人員、角色與 NFC 卡片管理（管理員卡 " + db.adminCardCount() + " 張）")
                 .setItems(labels, new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int which) {
                         final Db.Staff s = all.get(which);
                         final boolean hasCard = s.card != null && s.card.length() > 0;
-                        String[] acts = hasCard ? new String[]{"解除此卡綁定（卡片遺失）", "移除此人員"} : new String[]{"移除此人員"};
-                        new AlertDialog.Builder(MainActivity.this).setTitle(s.sid + " " + s.name)
+                        final String nextRole = s.isAdmin() ? Db.ROLE_CASHIER : Db.ROLE_ADMIN;
+                        String roleAct = "切換角色為：" + roleLabel(nextRole);
+                        String[] acts = hasCard
+                                ? new String[]{roleAct, "解除此卡綁定（卡片遺失）", "移除此人員"}
+                                : new String[]{roleAct, "移除此人員"};
+                        new AlertDialog.Builder(MainActivity.this).setTitle(s.sid + " " + s.name + "（" + roleLabel(s.role) + "）")
                                 .setItems(acts, new DialogInterface.OnClickListener() {
                                     public void onClick(DialogInterface d2, int w2) {
-                                        if (hasCard && w2 == 0) {
-                                            if (db.boundCardCount() <= 1) {
-                                                alert("無法解除最後一張卡片", "為防止鎖死系統，請先至「快速綁卡」新增另一張備用管理員卡片後，再解除這張卡。");
+                                        if (w2 == 0) {
+                                            try {
+                                                core.updateStaffRole(s.sid, nextRole, staffName(), "NB55");
+                                                toast("已將 " + s.name + " 切換為" + roleLabel(nextRole));
+                                                if (curTab == 2) show(2);
+                                            } catch (Exception ex) {
+                                                alert("無法切換角色", ex.getMessage() != null ? ex.getMessage() : "切換失敗");
+                                            }
+                                            return;
+                                        }
+                                        if (hasCard && w2 == 1) {
+                                            if (db.boundCardCount() <= 1 || (s.isAdmin() && db.adminCardCount() <= 1)) {
+                                                alert("無法解除最後一張管理員卡", "為防止鎖死系統，請先至「快速綁卡」新增另一張備用管理員卡片後，再解除這張卡。");
                                                 return;
                                             }
                                             db.unbindStaffCard(s.sid);
@@ -2569,7 +2755,7 @@ public class MainActivity extends Activity {
                                                 toast("無法移除目前正在值班的帳號");
                                                 return;
                                             }
-                                            if (hasCard && db.boundCardCount() <= 1) {
+                                            if (hasCard && (db.boundCardCount() <= 1 || (s.isAdmin() && db.adminCardCount() <= 1))) {
                                                 alert("無法移除最後一位管理員", "請先綁定另一張備用管理員卡片。");
                                                 return;
                                             }

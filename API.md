@@ -66,21 +66,23 @@
 ## 4. 共用慣例與狀態碼
 
 - **Base URL**：`https://<NB55_IP>:8081`
-- **成功回應**：HTTP `200`，JSON 包含 `"ok": true` 與目前同步游標 `"latestEventId"`。
-- **錯誤回應**：`{"ok": false, "error": "錯誤說明"}`
+- **成功回應**：HTTP `200`，JSON 包含 `"ok": true` 與目前同步游標 `"latestEventId"`；支援冪等鍵之寫入端點另含 `"deduplicated": false|true`。
+- **錯誤回應**：`{"ok": false, "errorCode": "MACHINE_CODE", "error": "錯誤說明"}`
   - `400`：JSON／參數格式錯誤、禁用字元、重複關鍵標頭、`Transfer-Encoding` 或試圖以 URL 參數傳遞金鑰／簽章
   - `401`：缺少簽章標頭、時間戳逾時（±60s）、重複 Nonce（重放攻擊）、或 HMAC 驗證失敗
-  - `403`：外部 API 未啟用、來源 IP 不在白名單、或缺少對應 Scope
-  - `404`：端點或指定資源（如商品／折扣碼）不存在
-  - `408`：請求標頭或內容傳輸逾時（防 Slowloris）
-  - `415`：寫入端點之 `Content-Type` 非 `application/json`
-  - `429`：同 IP 驗證錯誤暫時鎖定、併發驗證衝突或超過每分鐘 60 次呼叫上限（附 `Retry-After` 秒數）
-  - `501`：已預留之商業擴充接口（附 `"code": "RESERVED_INTERFACE"`）
+  - `403`：外部 API 未啟用、來源 IP 不在白名單、或缺少對應 Scope（`SCOPE_INSUFFICIENT`）
+  - `404`：端點或指定資源（如商品／折扣碼）不存在（`NOT_FOUND`）
+  - `408`：請求標頭或內容傳輸逾時（`REQUEST_TIMEOUT`，防 Slowloris）
+  - `409`：樂觀鎖庫存衝突（`CONFLICT_STOCK_MISMATCH`，附最新 `currentItem`）或同一個 `idempotencyKey`／`deliveryId` 重複用於不同內容（`IDEMPOTENCY_CONFLICT`）
+  - `415`：寫入端點之 `Content-Type` 非 `application/json`（`UNSUPPORTED_MEDIA_TYPE`）
+  - `429`：同 IP 驗證錯誤暫時鎖定、併發驗證衝突或超過每分鐘 60 次呼叫上限（`RATE_LIMITED`，附 `Retry-After` 秒數）
+  - `501`：已預留之商業擴充接口（附 `"code": "RESERVED_INTERFACE"` 與 `"errorCode": "RESERVED_INTERFACE"`）
 
 > **標準機器可讀規格與官方 SDK 範例**：
 > - OpenAPI 3.1 規格：[docs/openapi-v1.yaml](./docs/openapi-v1.yaml)
 > - Python 3 零依賴參考客戶端：[examples/pos_client.py](./examples/pos_client.py)
 > - Node.js 18+ 零依賴參考客戶端：[examples/pos_client.mjs](./examples/pos_client.mjs)
+> - SITCON 2027 大地遊戲即時橋接器：[examples/game_bridge.mjs](./examples/game_bridge.mjs)
 
 ---
 
@@ -93,16 +95,18 @@
 {
   "ok": true,
   "service": "sitcon-merch-pos",
-  "appVersion": "2.0.0",
+  "appVersion": "2.1.0",
   "apiVersion": "v1",
   "org": "SITCON 2027 學生計算機年會 · 紀念品攤位",
   "tls": true,
   "authMode": "hmac-required",
+  "gameBridgeEnabled": false,
   "certSha256": "30e0f4b6edce2fbff72d0834614eb8e0252653ee9ef29ee1f05ea2a87b323b5f",
   "scopes": ["inventory:read", "inventory:write", "coupons:read", "coupons:write"],
   "capabilities": [
-    "inventory.read", "inventory.write", "coupons.read", "coupons.write",
-    "events.poll", "summary.read", "webhooks.reserved", "payments.reserved"
+    "inventory.read", "inventory.write", "inventory.optimistic_lock", "inventory.idempotency",
+    "coupons.read", "coupons.write", "events.poll", "events.game_bridge",
+    "summary.read", "rbac.admin_cashier", "webhooks.reserved", "payments.reserved"
   ],
   "serverTime": 1796245000000,
   "latestEventId": 42
@@ -115,7 +119,7 @@
 ```json
 {
   "ok": true,
-  "appVersion": "2.0.0",
+  "appVersion": "2.1.0",
   "latestEventId": 42,
   "todayStats": { "total": 12500, "cash": 8500, "count": 21 },
   "allStats": { "total": 28400, "cash": 19200, "count": 49 },
@@ -142,39 +146,43 @@
       "stockLimit": 50,
       "sold": 12,
       "remaining": 38,
-      "unlimited": false
+      "unlimited": false,
+      "perBadgeLimit": 0
     }
   ]
 }
 ```
 
-### 5.3 增量補貨／扣減庫存（單筆或批次原子更新）
-`POST /api/v1/inventory/adjust`（需要 `inventory:write`）
+### 5.3 增量補貨／扣減庫存（單筆或批次原子更新，支援樂觀鎖與冪等鍵）
+`POST /api/v1/inventory/adjust`（需要 `inventory:write`；可帶 `Idempotency-Key` 標頭或 `idempotencyKey`/`deliveryId` 欄位）
 
 ```json
 {
+  "idempotencyKey": "restock-20270313-1400",
   "reason": "午後盤點調整",
   "adjustments": [
-    { "cat": "服飾", "name": "SITCON 2027 紀念 T (M)", "delta": 20 },
+    { "cat": "服飾", "name": "SITCON 2027 紀念 T (M)", "delta": 20, "expectedRemaining": 38 },
     { "cat": "服飾", "name": "SITCON 2027 紀念 T (L)", "delta": -2 }
   ]
 }
 ```
-> 單筆亦支援直接傳 `{"cat":"服飾","name":"...","delta":20,"reason":"..."}`。`delta` 為非零整數（`±9999`），全數驗證通過才原子寫入。
+> 單筆亦支援直接傳 `{"cat":"服飾","name":"...","delta":20,"expectedRemaining":38,"reason":"..."}`。`delta` 為非零整數（`±9999`）；若提供 `expectedRemaining` 或 `expectedStockLimit` 且與現況不符，將全批原子退回並回傳 `HTTP 409`（`errorCode: "CONFLICT_STOCK_MISMATCH"` 與最新 `currentItem`）。
 
-### 5.4 設定單一商品價格／絕對庫存或新增商品
-`PUT /api/v1/inventory/item`（需要 `inventory:write`）
+### 5.4 設定單一商品價格／絕對庫存／每人限領或新增商品
+`PUT /api/v1/inventory/item`（需要 `inventory:write`；支援 `Idempotency-Key`、`expectedRemaining`、`expectedStockLimit`、`perBadgeLimit`）
 
 ```json
 {
-  "cat": "服飾",
-  "name": "SITCON 2027 紀念 T (M)",
-  "price": 500,
-  "remaining": 25,
+  "cat": "套組與兌換",
+  "name": "大會紀念貼紙（兌換）",
+  "price": 0,
+  "remaining": 200,
+  "perBadgeLimit": 1,
+  "expectedRemaining": 150,
   "createIfMissing": false
 }
 ```
-> `remaining` 優先於 `stockLimit`（自動換算 `stockLimit = sold + remaining`）；設 `unlimited: true` 為不限庫存；`createIfMissing: true` 可建立新品（須附 `price`）。
+> `remaining` 優先於 `stockLimit`（自動換算 `stockLimit = sold + remaining`）；設 `unlimited: true` 為不限庫存；`perBadgeLimit`（`0..99`，`0` 表示不限）可設定每張會眾 NTAG 名牌限領數量；`createIfMissing: true` 可建立新品（須附 `price`）。
 
 ### 5.5 完整同步商品目錄
 `PUT /api/v1/inventory/catalog`（需要 `inventory:write`）
@@ -185,7 +193,7 @@
     {
       "name": "服飾",
       "items": [
-        { "name": "SITCON 2027 紀念 T (M)", "price": 500, "stockLimit": 50 }
+        { "name": "SITCON 2027 紀念 T (M)", "price": 500, "stockLimit": 50, "perBadgeLimit": 0 }
       ]
     }
   ]
@@ -236,10 +244,12 @@
 { "code": "EARLY10", "subtotal": 750 }
 ```
 
-### 5.10 增量同步事件流（Pull-Based Sync Feed）
+### 5.10 增量同步事件流（Pull-Based Sync Feed & 2027 大地遊戲橋接）
 `GET /api/v1/events?sinceId=0&limit=100`（需要 `inventory:read` 或 `coupons:read`）
 
 事件類型包含 `ORDER_CREATED`、`ORDER_VOIDED`、`INVENTORY_CHANGED`、`COUPONS_CHANGED`（SQLite 保留最新 5,000 筆），系統會依金鑰 Scope 自動過濾事件與欄位，並回傳 `nextSinceId` 供下一次輪詢接續。
+
+`ORDER_CREATED` 事件 payload 固定包含 `orderNo`、`deliveryId`（`"pos-" + orderNo`，供下游冪等發放）、`ts`、`total`、`hasBadge`；若結帳時感應會眾 NTAG 名牌，會附帶去識別化 `badgeHash`，僅在 NB55 手動開啟 **「大地遊戲 NTAG 橋接」** 時才會額外附帶 14 位大寫十六進位 `badgeUid`，搭配 [examples/game_bridge.mjs](./examples/game_bridge.mjs) 即可直接對接 `sitcon-tw/2027-game` 的 `remotePacks` 與 `boothComplete`。
 
 ---
 

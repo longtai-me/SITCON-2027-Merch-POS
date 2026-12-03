@@ -67,10 +67,34 @@ public class CommercialQaRunner {
         check("存根聯".equals(AppCore.normalizeReceiptLabel("存根聯", "收執聯")), "Valid stub label failed");
         check("收執聯".equals(AppCore.normalizeReceiptLabel("偽造免費兌換券", "收執聯")), "Spoofed receipt label MUST fall back");
         check(AppCore.isStubLabel("存根聯") && !AppCore.isStubLabel("收執聯"), "isStubLabel failed");
-        Db.Line line = new Db.Line("服飾", "紀念T", 500, 3, 50);
-        check(line.amount() == 1500 && "服飾\u0001紀念T".equals(line.key()), "Db.Line calculation failed");
+        Db.Line line = new Db.Line("服飾", "紀念T", 500, 3, 50, 2);
+        check(line.amount() == 1500 && "服飾\u0001紀念T".equals(line.key()) && line.perBadgeLimit == 2, "Db.Line calculation failed");
+        Db.Line negPb = new Db.Line("兌換", "貼紙", 0, 1, -1, -5);
+        check(negPb.perBadgeLimit == 0, "Db.Line negative perBadgeLimit must clamp to 0");
         check("12,500".equals(ReceiptRenderer.fmt(12500)), "ReceiptRenderer.fmt failed");
-        check("2.0.0".equals(AppCore.APP_VERSION) && "v1".equals(AppCore.API_VERSION), "Version constants mismatch");
+        check("2.1.0".equals(AppCore.APP_VERSION) && "v1".equals(AppCore.API_VERSION), "Version constants mismatch");
+
+        // 3.5. SITCON 2027 v2.1.0 NTAG 7-byte UID, RBAC role normalization, errorCode & sha256Hex
+        check("04A1B2C3D4E5F6".equals(AppCore.normalizeNtagUid("04:a1:b2:c3:d4:e5:f6")), "NTAG colon normalization failed");
+        check("04A1B2C3D4E5F6".equals(AppCore.normalizeNtagUid("04-a1 b2-c3 d4 e5 f6")), "NTAG space/dash normalization failed");
+        check(AppCore.isValidNtagUid("04A1B2C3D4E5F6"), "Valid 7-byte NTAG failed");
+        check(!AppCore.isValidNtagUid("01020304"), "4-byte UID must be rejected for NTAG213/215/216");
+        check(!AppCore.isValidNtagUid("04A1B2C3D4E5GG"), "Non-hex UID must be rejected");
+        check(!AppCore.isValidNtagUid(""), "Empty UID must be rejected");
+
+        check(Db.ROLE_ADMIN.equals(Db.normalizeRole("admin", Db.ROLE_CASHIER)), "Role admin failed");
+        check(Db.ROLE_ADMIN.equals(Db.normalizeRole("組長", Db.ROLE_CASHIER)), "Role zh admin failed");
+        check(Db.ROLE_CASHIER.equals(Db.normalizeRole("cashier", Db.ROLE_ADMIN)), "Role cashier failed");
+        check(Db.ROLE_CASHIER.equals(Db.normalizeRole("booth", Db.ROLE_ADMIN)), "Role booth->cashier failed");
+        check(Db.ROLE_CASHIER.equals(Db.normalizeRole("unknown", Db.ROLE_CASHIER)), "Role fallback cashier failed");
+        check(Db.ROLE_ADMIN.equals(Db.normalizeRole("unknown", Db.ROLE_ADMIN)), "Role fallback admin failed");
+
+        AppCore.CheckoutException ce = new AppCore.CheckoutException("self scan", "OPERATOR_SELF_SCAN");
+        check("OPERATOR_SELF_SCAN".equals(ce.errorCode), "CheckoutException errorCode failed");
+        AppCore.ApiConflictException ace = new AppCore.ApiConflictException("mismatch", "CONFLICT_STOCK_MISMATCH", line);
+        check("CONFLICT_STOCK_MISMATCH".equals(ace.errorCode) && ace.currentItem == line, "ApiConflictException failed");
+        check("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".equals(AppCore.sha256Hex(new byte[0])),
+                "AppCore.sha256Hex empty mismatch");
 
         // 4. Cross-language HMAC-SHA256 vectors printed for Python verification
         byte[] key = "sitcon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".getBytes("UTF-8");
