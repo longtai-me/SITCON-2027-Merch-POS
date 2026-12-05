@@ -897,35 +897,23 @@ public class MainActivity extends Activity {
         sv.addView(col);
         outer.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        // 1. 紀念品商品目錄
-        LinearLayout c1 = card(col, null);
-        LinearLayout c1Head = new LinearLayout(this);
-        c1Head.setGravity(Gravity.CENTER_VERTICAL);
-        c1Head.addView(text("紀念品", 15, INK, true), new LinearLayout.LayoutParams(0, -2, 1));
-        Button addOther = flatButton("＋ 其他");
-        addOther.setTextSize(13f);
-        addOther.setTextColor(INK2);
-        addOther.setBackground(round(SOFT, 8, BORDER));
-        addOther.setPadding(dp(12), 0, dp(12), 0);
-        addOther.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { addExtraDialog(); } });
-        c1Head.addView(addOther, new LinearLayout.LayoutParams(-2, dp(34)));
-        c1.addView(c1Head, mlp(-1, -2, 0, 0, 0, dp(10)));
-
+        // 1. 紀念品商品目錄（Pixel 10 風格：頂部分類膠囊＋兩欄商品卡片網格，保留 NB55 黑色配色）
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
         chipRow = new LinearLayout(this);
+        chipRow.setGravity(Gravity.CENTER_VERTICAL);
         hs.addView(chipRow);
-        c1.addView(hs, mlp(-1, -2, 0, 0, 0, dp(10)));
+        col.addView(hs, mlp(-1, -2, 0, 0, 0, dp(10)));
 
         itemList = new LinearLayout(this);
         itemList.setOrientation(LinearLayout.VERTICAL);
-        c1.addView(itemList);
+        col.addView(itemList);
 
-        tvSelected = text("", 12.5f, ACCENT, true);
-        tvSelected.setBackground(round(ACCENT_BG, 8, ACCENT_BORDER));
-        tvSelected.setPadding(dp(10), dp(7), dp(10), dp(7));
+        tvSelected = text("", 12.5f, INK, true);
+        tvSelected.setBackground(round(SURFACE, 10, BORDER_STRONG));
+        tvSelected.setPadding(dp(12), dp(8), dp(12), dp(8));
         tvSelected.setVisibility(View.GONE);
-        c1.addView(tvSelected, mlp(-1, -2, 0, dp(10), 0, 0));
+        col.addView(tvSelected, mlp(-1, -2, 0, 0, 0, dp(12)));
         if (curCat >= categories.size()) curCat = 0;
 
         // 2. 折扣碼
@@ -1100,110 +1088,154 @@ public class MainActivity extends Activity {
             for (Db.Line l : currentLines()) if (l.cat.equals(c.name)) n += l.qty;
             Button b = flatButton(n > 0 ? c.name + " · " + n : c.name);
             boolean on = i == curCat;
-            b.setBackground(round(on ? INK : SOFT, 999, on ? 0 : BORDER));
+            b.setBackground(round(on ? INK : SURFACE, 999, on ? 0 : BORDER));
             b.setTextColor(on ? Color.WHITE : INK2);
             b.setTypeface(Typeface.DEFAULT, on ? Typeface.BOLD : Typeface.NORMAL);
-            b.setTextSize(13.5f);
+            b.setTextSize(13f);
             b.setPadding(dp(14), 0, dp(14), 0);
             b.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { curCat = idx; rebuildChips(); rebuildItems(); } });
             chipRow.addView(b, mlp(-2, dp(36), 0, 0, dp(8), 0));
         }
+        Button addOther = flatButton("＋ 其他");
+        addOther.setTextSize(13f);
+        addOther.setTextColor(INK);
+        addOther.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        addOther.setBackground(round(SURFACE, 999, INK));
+        addOther.setPadding(dp(14), 0, dp(14), 0);
+        addOther.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { addExtraDialog(); } });
+        chipRow.addView(addOther, mlp(-2, dp(36), 0, 0, 0, 0));
     }
 
     void rebuildItems() {
         itemList.removeAllViews();
-        if (categories.isEmpty()) {
-            itemList.addView(text("尚未設定商品，請到「設定」新增。", 14, INK3, false));
-        } else {
-            List<Db.Line> items = categories.get(curCat).items;
-            for (int i = 0; i < items.size(); i++) {
-                if (i > 0) itemList.addView(divider(), new LinearLayout.LayoutParams(-1, 1));
-                addItemRow(items.get(i), false);
+        List<Db.Line> displayItems = new ArrayList<Db.Line>();
+        List<Boolean> displayExtra = new ArrayList<Boolean>();
+        if (!categories.isEmpty()) {
+            for (Db.Line it : categories.get(curCat).items) {
+                displayItems.add(it);
+                displayExtra.add(Boolean.FALSE);
             }
         }
-        boolean anyMain = !categories.isEmpty() && !categories.get(curCat).items.isEmpty();
         for (Db.Line it : extras) {
             if (it.cat.equals(curCatName())) {
-                if (anyMain) itemList.addView(divider(), new LinearLayout.LayoutParams(-1, 1));
-                addItemRow(it, true);
-                anyMain = true;
+                displayItems.add(it);
+                displayExtra.add(Boolean.TRUE);
+            }
+        }
+        if (displayItems.isEmpty()) {
+            LinearLayout emptyC = card(itemList, null);
+            emptyC.addView(text("尚未設定商品，請到「設定」新增。", 14, INK3, false));
+        } else {
+            for (int i = 0; i < displayItems.size(); i += 2) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setBaselineAligned(false);
+                LinearLayout.LayoutParams rlp = mlp(-1, -2, 0, 0, 0, dp(10));
+                row.addView(buildItemCard(displayItems.get(i), displayExtra.get(i).booleanValue()), new LinearLayout.LayoutParams(0, -2, 1));
+                View spc = new View(this);
+                row.addView(spc, new LinearLayout.LayoutParams(dp(10), dp(1)));
+                if (i + 1 < displayItems.size()) {
+                    row.addView(buildItemCard(displayItems.get(i + 1), displayExtra.get(i + 1).booleanValue()), new LinearLayout.LayoutParams(0, -2, 1));
+                } else {
+                    row.addView(new View(this), new LinearLayout.LayoutParams(0, -2, 1));
+                }
+                itemList.addView(row, rlp);
             }
         }
         updateTotals();
     }
 
-    void addItemRow(final Db.Line it, final boolean extra) {
+    View buildItemCard(final Db.Line it, final boolean extra) {
         Integer remObj = extra ? null : remStock.get(it.key());
         final int rem = remObj == null ? -1 : remObj.intValue();
         final boolean soldOut = (rem == 0);
+        int inQty = extra ? it.qty : getQty(it);
 
-        final LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(8), dp(10), dp(6), dp(10));
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setMinimumHeight(dp(96));
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        card.setBackground(round(SURFACE, 14, inQty > 0 ? INK : BORDER));
+        card.setAlpha(soldOut ? 0.5f : 1f);
 
-        LinearLayout nm = new LinearLayout(this);
-        nm.setOrientation(LinearLayout.VERTICAL);
-        nm.addView(text(it.name + (extra ? "（其他）" : ""), 15, soldOut ? INK3 : INK, true));
+        LinearLayout tapArea = new LinearLayout(this);
+        tapArea.setOrientation(LinearLayout.VERTICAL);
+        tapArea.addView(text(it.name + (extra ? "（其他）" : ""), 14f, soldOut ? INK3 : INK, true));
 
-        LinearLayout meta = new LinearLayout(this);
-        meta.setGravity(Gravity.CENTER_VERTICAL);
-        meta.setPadding(0, dp(3), 0, 0);
+        LinearLayout priceRow = new LinearLayout(this);
+        priceRow.setGravity(Gravity.CENTER_VERTICAL);
+        priceRow.setPadding(0, dp(6), 0, 0);
         String priceStr = it.price == 0 ? "$0 兌換" : ("$" + ReceiptRenderer.fmt(it.price));
-        TextView tvPrice = text(priceStr, 13.5f, it.price == 0 ? ACCENT : INK2, it.price == 0);
-        tvPrice.setTypeface(Typeface.MONOSPACE, it.price == 0 ? Typeface.BOLD : Typeface.NORMAL);
-        meta.addView(tvPrice);
-
+        TextView tvPrice = text(priceStr, 15f, it.price == 0 ? ACCENT : INK, true);
+        tvPrice.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        priceRow.addView(tvPrice, new LinearLayout.LayoutParams(0, -2, 1));
         if (rem >= 0) {
-            TextView stBadge;
-            if (rem == 0) stBadge = pill("售完", DANGER_BG, DANGER, 0);
-            else if (rem <= 5) stBadge = pill("剩 " + rem, WARN_BG, WARN, 0);
-            else stBadge = pill("剩 " + rem, SOFT, INK2, 0);
-            meta.addView(stBadge, mlp(-2, -2, dp(8), 0, 0, 0));
+            TextView tvRem = text(soldOut ? "已售完" : ("剩 " + rem), 11f, soldOut ? DANGER : (rem <= 5 ? WARN : INK3), true);
+            priceRow.addView(tvRem);
         }
+        tapArea.addView(priceRow);
+
         if (!extra && it.perBadgeLimit > 0) {
-            meta.addView(pill("限領 " + it.perBadgeLimit, ACCENT_BG, ACCENT, 0), mlp(-2, -2, dp(6), 0, 0, 0));
-        }
-        nm.addView(meta);
-        row.addView(nm, new LinearLayout.LayoutParams(0, -2, 1));
-
-        final TextView q = text("", 16.5f, INK, true);
-        q.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        q.setGravity(Gravity.CENTER);
-        Button minus = stepBtn("−", false);
-        Button plus = stepBtn("＋", true);
-        if (soldOut) {
-            plus.setEnabled(false);
-            plus.setBackground(round(SOFT, 10, BORDER));
-            plus.setTextColor(INK3);
+            TextView limTv = text("限領 " + it.perBadgeLimit + "（需名牌）", 11f, WARN, false);
+            limTv.setPadding(0, dp(3), 0, 0);
+            tapArea.addView(limTv);
         }
 
-        final Runnable paintRow = new Runnable() { public void run() {
-            int n = extra ? it.qty : getQty(it);
-            q.setText(String.valueOf(n));
-            q.setTextColor(n > 0 ? ACCENT : INK3);
-            row.setBackground(n > 0 ? round(ACCENT_BG, 10, 0) : null);
-        }};
-        final Runnable refresh = new Runnable() { public void run() {
-            paintRow.run();
-            updateTotals();
-            rebuildChips();
-        }};
-        minus.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            if (extra) { it.qty--; if (it.qty <= 0) { extras.remove(it); rebuildItems(); rebuildChips(); return; } }
-            else if (getQty(it) > 0) qty.put(it.key(), getQty(it) - 1);
-            refresh.run();
-        }});
-        plus.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            int cur = extra ? it.qty : getQty(it);
-            if (rem >= 0 && cur + 1 > rem) { toast(it.name + " 庫存僅剩 " + rem); return; }
-            if (extra) it.qty++; else qty.put(it.key(), cur + 1);
-            refresh.run();
-        }});
-        row.addView(minus, new LinearLayout.LayoutParams(dp(38), dp(38)));
-        row.addView(q, new LinearLayout.LayoutParams(dp(38), -2));
-        row.addView(plus, new LinearLayout.LayoutParams(dp(38), dp(38)));
-        itemList.addView(row);
-        paintRow.run();
+        if (!soldOut) {
+            tapArea.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                int cur = extra ? it.qty : getQty(it);
+                if (rem >= 0 && cur + 1 > rem) { toast(it.name + " 庫存僅剩 " + rem); return; }
+                if (extra) it.qty++; else qty.put(it.key(), cur + 1);
+                rebuildChips();
+                rebuildItems();
+            }});
+        }
+        card.addView(tapArea);
+
+        if (inQty > 0) {
+            LinearLayout step = new LinearLayout(this);
+            step.setOrientation(LinearLayout.HORIZONTAL);
+            step.setGravity(Gravity.CENTER_VERTICAL);
+            step.setBackground(round(SOFT, 8, 0));
+
+            TextView minus = text(inQty == 1 ? "✕" : "−", 14f, inQty == 1 ? DANGER : INK, true);
+            minus.setGravity(Gravity.CENTER);
+            minus.setPadding(0, dp(6), 0, dp(6));
+            minus.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                if (extra) {
+                    it.qty--;
+                    if (it.qty <= 0) extras.remove(it);
+                } else {
+                    int cur = getQty(it);
+                    if (cur > 0) qty.put(it.key(), cur - 1);
+                }
+                rebuildChips();
+                rebuildItems();
+            }});
+
+            TextView qtyTv = text(String.valueOf(inQty), 13.5f, INK, true);
+            qtyTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            qtyTv.setGravity(Gravity.CENTER);
+
+            TextView plus = text("＋", 14f, soldOut ? INK3 : INK, true);
+            plus.setGravity(Gravity.CENTER);
+            plus.setPadding(0, dp(6), 0, dp(6));
+            if (!soldOut) {
+                plus.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                    int cur = extra ? it.qty : getQty(it);
+                    if (rem >= 0 && cur + 1 > rem) { toast(it.name + " 庫存僅剩 " + rem); return; }
+                    if (extra) it.qty++; else qty.put(it.key(), cur + 1);
+                    rebuildChips();
+                    rebuildItems();
+                }});
+            }
+
+            step.addView(minus, new LinearLayout.LayoutParams(0, -2, 1));
+            step.addView(qtyTv, new LinearLayout.LayoutParams(0, -2, 1));
+            step.addView(plus, new LinearLayout.LayoutParams(0, -2, 1));
+            card.addView(step, mlp(-1, -2, 0, dp(8), 0, 0));
+        }
+        return card;
     }
 
     int getQty(Db.Line it) { Integer n = qty.get(it.key()); return n == null ? 0 : n; }

@@ -1189,6 +1189,8 @@ public class ClientMainActivity extends Activity {
             checkoutScrollY = checkoutScrollView.getScrollY();
         }
         checkoutScrollView = null;
+        liveBadgeTextInDialog = null;
+        liveBadgeEditInDialog = null;
         rootLayout.removeAllViews();
 
         // Top Bar
@@ -1326,6 +1328,350 @@ public class ClientMainActivity extends Activity {
                 grid.addView(row, rlp);
             }
         }
+
+        // Inline Selected Summary (NB55 style, shows cross-category / custom items cleanly)
+        if (!cart.isEmpty()) {
+            LinearLayout selCard = card();
+            selCard.addView(tv("已選商品（" + cartCount() + " 件）", 14, C_TEXT, true));
+            for (final CartLine l : cart) {
+                LinearLayout row = hRow();
+                row.setPadding(0, dp(6), 0, dp(2));
+                row.addView(tv(l.name + " (" + money(l.amount()) + ")", 13, C_TEXT, false), lpWeight(1));
+                Button bMin = smallBtn("−", C_BG, C_TEXT);
+                bMin.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (submittingCheckout) return;
+                        updateCartQty(l.key, -1);
+                        revalidateCouponIfNeeded(null);
+                    }
+                });
+                TextView qTv = tv(" " + l.qty + " ", 13, C_TEXT, true);
+                Button bPls = smallBtn("＋", C_ACCENT_SOFT, C_ACCENT);
+                bPls.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (submittingCheckout) return;
+                        updateCartQty(l.key, 1);
+                        revalidateCouponIfNeeded(null);
+                    }
+                });
+                Button del = smallBtn("✕", 0xFFFEE2E2, C_RED);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                dlp.leftMargin = dp(4);
+                del.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (submittingCheckout) return;
+                        removeCartLine(l.key, null);
+                    }
+                });
+                row.addView(bMin);
+                row.addView(qTv);
+                row.addView(bPls);
+                row.addView(del, dlp);
+                selCard.addView(row);
+            }
+            grid.addView(selCard);
+        }
+
+        // Inline Coupon Card (NB55 style, Pixel 10 green theme)
+        LinearLayout cpCard = card();
+        cpCard.addView(tv("折扣碼", 15, C_TEXT, true));
+        LinearLayout cpRow = hRow();
+        LinearLayout.LayoutParams cpRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cpRowLp.topMargin = dp(8);
+        final EditText etCoupon = inputField("輸入折扣碼", couponCode, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        cpRow.addView(etCoupon, lpWeight(1));
+        Button btnCpApply = smallBtn("套用", C_ACCENT, Color.WHITE);
+        btnCpApply.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout.LayoutParams cpApplyLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cpApplyLp.leftMargin = dp(8);
+        Button btnCpClear = smallBtn("清除", C_BG, C_TEXT);
+        btnCpClear.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams cpClearLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cpClearLp.leftMargin = dp(6);
+        cpRow.addView(btnCpApply, cpApplyLp);
+        cpRow.addView(btnCpClear, cpClearLp);
+        cpCard.addView(cpRow, cpRowLp);
+        if (!couponCode.isEmpty() && cartDiscount() > 0) {
+            TextView cpStat = tv("✓ " + couponCode + (couponLabel.isEmpty() ? "" : ("（" + couponLabel + "）")) + " 折抵 -" + money(cartDiscount()), 12, C_ACCENT, true);
+            cpStat.setBackground(roundBg(C_ACCENT_SOFT, 8, C_ACCENT));
+            cpStat.setPadding(dp(10), dp(7), dp(10), dp(7));
+            LinearLayout.LayoutParams cslp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            cslp.topMargin = dp(8);
+            cpCard.addView(cpStat, cslp);
+        }
+        btnCpApply.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (submittingCheckout) return;
+                final String code = etCoupon.getText().toString().trim().toUpperCase(Locale.US);
+                final long seq = ++couponCheckSeq;
+                if (code.isEmpty()) {
+                    couponCode = ""; couponLabel = ""; couponDiscount = 0;
+                    renderMainScreen();
+                    toast("已清除折扣碼");
+                    return;
+                }
+                netExec.execute(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            final JSONObject r = api.checkCoupon(code, cartSubtotal());
+                            ui.post(new Runnable() {
+                                @Override public void run() {
+                                    if (seq != couponCheckSeq) return;
+                                    if (r.optBoolean("ok", false)) {
+                                        couponCode = r.optString("code", code);
+                                        couponLabel = r.optString("label", couponCode);
+                                        couponDiscount = r.optInt("discount", 0);
+                                        renderMainScreen();
+                                        toast("已套用 " + couponLabel + "（折 " + money(couponDiscount) + "）");
+                                    } else {
+                                        couponCode = ""; couponLabel = ""; couponDiscount = 0;
+                                        renderMainScreen();
+                                        toast(r.optString("error", "折扣碼無效"));
+                                    }
+                                }
+                            });
+                        } catch (final Exception e) {
+                            handleActionError(e, "折扣碼驗證失敗");
+                        }
+                    }
+                });
+            }
+        });
+        btnCpClear.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (submittingCheckout) return;
+                couponCode = ""; couponLabel = ""; couponDiscount = 0;
+                renderMainScreen();
+                toast("已清除折扣碼");
+            }
+        });
+        grid.addView(cpCard);
+
+        // Inline Attendee NFC Badge Card (NB55 style, Pixel 10 green theme + manual entry)
+        LinearLayout badgeCard = card();
+        badgeCard.addView(tv("會眾名牌（選填，限領商品必掃）", 15, C_TEXT, true));
+        LinearLayout badgeRow = hRow();
+        LinearLayout.LayoutParams bRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bRowLp.topMargin = dp(8);
+        liveBadgeTextInDialog = tv("", 12, C_MUTED, true);
+        liveBadgeTextInDialog.setPadding(dp(10), dp(9), dp(10), dp(9));
+        badgeRow.addView(liveBadgeTextInDialog, lpWeight(1));
+        Button btnClrBadge = smallBtn("清除", C_BG, C_TEXT);
+        btnClrBadge.setPadding(dp(12), dp(9), dp(12), dp(9));
+        LinearLayout.LayoutParams bClrLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bClrLp.leftMargin = dp(8);
+        badgeRow.addView(btnClrBadge, bClrLp);
+        badgeCard.addView(badgeRow, bRowLp);
+
+        final EditText etBadge = inputField("直接靠背面 NFC 感應，或手動輸入 14 碼 UID", badgeUid, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        liveBadgeEditInDialog = etBadge;
+        LinearLayout.LayoutParams bEditLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bEditLp.topMargin = dp(8);
+        badgeCard.addView(etBadge, bEditLp);
+
+        final Runnable updateInlineBadge = new Runnable() {
+            @Override public void run() {
+                if (liveBadgeTextInDialog == null) return;
+                String curBadge = etBadge.getText().toString().trim();
+                if (!curBadge.isEmpty()) {
+                    liveBadgeTextInDialog.setText("✓ 已感應／輸入名牌：" + curBadge);
+                    liveBadgeTextInDialog.setTextColor(C_ACCENT);
+                    liveBadgeTextInDialog.setBackground(roundBg(C_ACCENT_SOFT, 8, C_ACCENT));
+                } else if (cartRequiresBadge()) {
+                    liveBadgeTextInDialog.setText("⚠️ 含限領商品，請靠手機背面感應名牌");
+                    liveBadgeTextInDialog.setTextColor(C_ORANGE);
+                    liveBadgeTextInDialog.setBackground(roundBg(0xFFFEF3C7, 8, C_ORANGE));
+                } else {
+                    liveBadgeTextInDialog.setText("尚未感應（選填）");
+                    liveBadgeTextInDialog.setTextColor(C_MUTED);
+                    liveBadgeTextInDialog.setBackground(roundBg(C_BG, 8, C_BORDER));
+                }
+            }
+        };
+        updateInlineBadge.run();
+        etBadge.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                badgeUid = s == null ? "" : s.toString().trim().toUpperCase(Locale.US);
+                updateInlineBadge.run();
+            }
+        });
+        btnClrBadge.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (submittingCheckout) return;
+                badgeUid = "";
+                etBadge.setText("");
+                updateInlineBadge.run();
+            }
+        });
+        grid.addView(badgeCard);
+
+        // Inline Payment Method, Cash Quick Chips, Transfer Ref & Note Card (NB55 style, Pixel 10 green theme)
+        LinearLayout payCard = card();
+        payCard.addView(tv("付款方式", 15, C_TEXT, true));
+        final List<String> methods = new ArrayList<String>();
+        JSONArray mArr = infoJson != null ? infoJson.optJSONArray("methods") : null;
+        if (mArr != null && mArr.length() > 0) {
+            for (int i = 0; i < mArr.length(); i++) methods.add(mArr.optString(i));
+        } else {
+            methods.add("現金"); methods.add("轉帳"); methods.add("LINE Pay"); methods.add("其他");
+        }
+        if (!methods.contains(paymentMethod) && !methods.isEmpty()) paymentMethod = methods.get(0);
+
+        LinearLayout segTrack = hRow();
+        segTrack.setBackground(roundBg(C_BG, 10, C_BORDER));
+        segTrack.setPadding(dp(3), dp(3), dp(3), dp(3));
+        LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        segLp.topMargin = dp(8);
+        final Button[] mBtns = new Button[methods.size()];
+
+        final LinearLayout cashBox = new LinearLayout(this);
+        cashBox.setOrientation(LinearLayout.VERTICAL);
+        cashBox.addView(fieldLabel("實收金額"));
+        final EditText etPaid = inputField("留空＝剛剛好", cashPaidText, InputType.TYPE_CLASS_NUMBER);
+        etPaid.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        cashBox.addView(etPaid);
+
+        LinearLayout quickCashRow = hRow();
+        quickCashRow.setPadding(0, dp(8), 0, 0);
+        String[] chipLabels = {"剛好", "+$100", "+$500", "+$1000"};
+        final int[] chipVals = {0, 100, 500, 1000};
+        for (int ci = 0; ci < chipLabels.length; ci++) {
+            final int addV = chipVals[ci];
+            Button cb = smallBtn(chipLabels[ci], C_BG, C_TEXT);
+            cb.setSingleLine(true);
+            cb.setEllipsize(TextUtils.TruncateAt.END);
+            cb.setTextSize(12);
+            cb.setPadding(dp(4), dp(8), dp(4), dp(8));
+            cb.setBackground(roundBg(C_BG, 8, C_BORDER));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (ci > 0) clp.leftMargin = dp(6);
+            cb.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (submittingCheckout) return;
+                    if (addV == 0) {
+                        etPaid.setText("");
+                    } else {
+                        int cur = parseInt(etPaid.getText().toString(), 0);
+                        etPaid.setText(String.valueOf(cur + addV));
+                    }
+                }
+            });
+            quickCashRow.addView(cb, clp);
+        }
+        cashBox.addView(quickCashRow);
+
+        final TextView changeTv = tv("", 13, C_ACCENT, true);
+        changeTv.setPadding(0, dp(8), 0, 0);
+        cashBox.addView(changeTv);
+
+        final Runnable updateInlineChange = new Runnable() {
+            @Override public void run() {
+                if (!"現金".equals(paymentMethod)) {
+                    changeTv.setVisibility(View.GONE);
+                    return;
+                }
+                String raw = etPaid.getText().toString().trim();
+                int tot = cartTotal();
+                if (raw.isEmpty()) {
+                    if (tot > 0) {
+                        changeTv.setText("實收剛好 " + money(tot) + " · 找零 $0");
+                        changeTv.setTextColor(C_ACCENT);
+                        changeTv.setVisibility(View.VISIBLE);
+                    } else {
+                        changeTv.setVisibility(View.GONE);
+                    }
+                } else {
+                    int p = parseInt(raw, -1);
+                    int ch = p - tot;
+                    changeTv.setVisibility(View.VISIBLE);
+                    if (ch >= 0) {
+                        changeTv.setText("找零：" + money(ch));
+                        changeTv.setTextColor(C_ACCENT);
+                    } else {
+                        changeTv.setText("尚缺：" + money(-ch));
+                        changeTv.setTextColor(C_RED);
+                    }
+                }
+            }
+        };
+        etPaid.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                cashPaidText = s == null ? "" : s.toString().trim();
+                updateInlineChange.run();
+            }
+        });
+
+        final LinearLayout refBox = new LinearLayout(this);
+        refBox.setOrientation(LinearLayout.VERTICAL);
+        final TextView refLabel = fieldLabel("轉帳帳戶／後五碼（選填）");
+        refBox.addView(refLabel);
+        final EditText etRef = inputField("例：王小明 12345（選填）", paymentRef, InputType.TYPE_CLASS_TEXT);
+        etRef.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { paymentRef = s == null ? "" : s.toString().trim(); }
+        });
+        refBox.addView(etRef);
+
+        final Runnable stylePayMethods = new Runnable() {
+            @Override public void run() {
+                for (int i = 0; i < mBtns.length; i++) {
+                    boolean on = methods.get(i).equals(paymentMethod);
+                    mBtns[i].setBackground(roundBg(on ? C_CARD : Color.TRANSPARENT, 8, on ? C_ACCENT : 0));
+                    mBtns[i].setTextColor(on ? C_ACCENT : C_MUTED);
+                    mBtns[i].setTypeface(null, on ? Typeface.BOLD : Typeface.NORMAL);
+                }
+                cashBox.setVisibility("現金".equals(paymentMethod) ? View.VISIBLE : View.GONE);
+                boolean isTransfer = "轉帳".equals(paymentMethod);
+                boolean isLinePay = "LINE Pay".equals(paymentMethod);
+                refBox.setVisibility((isTransfer || isLinePay) ? View.VISIBLE : View.GONE);
+                if (isTransfer) {
+                    refLabel.setText("轉帳帳戶／後五碼（選填）");
+                    etRef.setHint("例：王小明 12345（選填）");
+                } else if (isLinePay) {
+                    refLabel.setText("LINE Pay 交易編號（選填）");
+                    etRef.setHint("例：2027031300123456（選填）");
+                }
+                updateInlineChange.run();
+            }
+        };
+
+        for (int i = 0; i < methods.size(); i++) {
+            final String m = methods.get(i);
+            Button mb = smallBtn(m, Color.TRANSPARENT, C_MUTED);
+            mb.setSingleLine(true);
+            mb.setEllipsize(TextUtils.TruncateAt.END);
+            mb.setTextSize(13);
+            mb.setPadding(dp(2), dp(9), dp(2), dp(9));
+            mb.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (submittingCheckout) return;
+                    paymentMethod = m;
+                    stylePayMethods.run();
+                }
+            });
+            mBtns[i] = mb;
+            segTrack.addView(mb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        payCard.addView(segTrack, segLp);
+        payCard.addView(cashBox);
+        payCard.addView(refBox);
+        stylePayMethods.run();
+
+        payCard.addView(fieldLabel("備註（選填）"));
+        final EditText etNote = inputField("輸入訂單備註", orderNote, InputType.TYPE_CLASS_TEXT);
+        etNote.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { orderNote = s == null ? "" : s.toString().trim(); }
+        });
+        payCard.addView(etNote);
+        grid.addView(payCard);
+
         sv.addView(grid);
         if (checkoutScrollY > 0) {
             final int targetY = checkoutScrollY;
@@ -1335,7 +1681,7 @@ public class ClientMainActivity extends Activity {
         }
         parent.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Bottom Checkout Bar
+        // Bottom Checkout Bar (NB55 style, Pixel 10 green theme — direct submit)
         parent.addView(divider());
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -1346,25 +1692,58 @@ public class ClientMainActivity extends Activity {
         LinearLayout sumCol = new LinearLayout(this);
         sumCol.setOrientation(LinearLayout.VERTICAL);
         String badgeInfo = cartRequiresBadge() ? (badgeUid.isEmpty() ? " · 需感應名牌" : " · 已掃名牌") : "";
-        sumCol.addView(tv(cartCount() + " 件商品" + badgeInfo, 12, cartRequiresBadge() && badgeUid.isEmpty() ? C_ORANGE : C_MUTED, false));
-        sumCol.addView(tv(money(cartTotal()), 19, C_ACCENT, true));
+        String discInfo = cartDiscount() > 0 ? (" · 折 -" + money(cartDiscount())) : "";
+        sumCol.addView(tv((cart.isEmpty() ? "合計" : ("共 " + cartCount() + " 件" + discInfo)) + badgeInfo, 12,
+                cartRequiresBadge() && badgeUid.isEmpty() ? C_ORANGE : (cartDiscount() > 0 ? C_ACCENT : C_MUTED), cartDiscount() > 0));
+        TextView barTotal = tv(money(cartTotal()), 21, C_ACCENT, true);
+        barTotal.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        sumCol.addView(barTotal);
         bar.addView(sumCol, lpWeight(1));
 
+        final Button btnClear;
         if (!cart.isEmpty()) {
-            Button btnClear = smallBtn("清空", 0xFFFEE2E2, C_RED);
+            btnClear = smallBtn("清空", 0xFFFEE2E2, C_RED);
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             clp.rightMargin = dp(8);
             btnClear.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { clearCart(); }
+                @Override public void onClick(View v) { if (!submittingCheckout) clearCart(); }
             });
             bar.addView(btnClear, clp);
+        } else {
+            btnClear = null;
         }
 
-        Button btnGo = smallBtn(cart.isEmpty() ? "購物車" : "前往結帳", cart.isEmpty() || offline ? C_BORDER : C_ACCENT, cart.isEmpty() || offline ? C_MUTED : Color.WHITE);
-        btnGo.setPadding(dp(18), dp(10), dp(18), dp(10));
-        btnGo.setEnabled(!cart.isEmpty());
+        final String submitLabel = "none".equals(printerTarget) ? "確認結帳（不出單）" : "結帳並列印";
+        boolean canSubmit = !cart.isEmpty() && !offline;
+        final Button btnGo = smallBtn(submitLabel, canSubmit ? C_ACCENT : C_BORDER, canSubmit ? Color.WHITE : C_MUTED);
+        btnGo.setTextSize(14);
+        btnGo.setPadding(dp(18), dp(12), dp(18), dp(12));
         btnGo.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showCheckoutDialog(); }
+            @Override public void onClick(View v) {
+                if (submittingCheckout) return;
+                if (offline) { toast("主機離線，已鎖定結帳"); return; }
+                if (cart.isEmpty()) { toast("請先選擇紀念品項目"); return; }
+                cashPaidText = etPaid.getText().toString().trim();
+                paymentRef = etRef.getText().toString().trim();
+                orderNote = etNote.getText().toString().trim();
+                badgeUid = etBadge.getText().toString().trim().toUpperCase(Locale.US).replace(":", "").replace(" ", "").replace("-", "");
+                if (!badgeUid.isEmpty() && !badgeUid.matches("[0-9A-F]{14}")) {
+                    toast("名牌 UID 格式無效（須為 14 碼十六進位 HEX）");
+                    return;
+                }
+                if (cartRequiresBadge() && badgeUid.isEmpty()) {
+                    toast("購物車含限領商品，請先感應或輸入會眾名牌 UID");
+                    return;
+                }
+                if ("現金".equals(paymentMethod) && !cashPaidText.isEmpty() && parseInt(cashPaidText, -1) < cartTotal()) {
+                    toast("實收現金不足（應收 " + money(cartTotal()) + "）");
+                    return;
+                }
+                btnGo.setEnabled(false);
+                btnGo.setText("送出中…");
+                if (btnClear != null) btnClear.setEnabled(false);
+                submitCheckout(null, btnGo, btnClear, submitLabel);
+            }
         });
         bar.addView(btnGo);
         parent.addView(bar);
@@ -1823,9 +2202,9 @@ public class ClientMainActivity extends Activity {
                 if (dlg != null && dlg.isShowing()) {
                     dlg.setCancelable(true);
                     dlg.setCanceledOnTouchOutside(true);
-                    if (btnPos != null) { btnPos.setEnabled(true); btnPos.setText(submitLabel); }
-                    if (btnNeg != null) btnNeg.setEnabled(true);
                 }
+                if (btnPos != null) { btnPos.setEnabled(true); btnPos.setText(submitLabel); }
+                if (btnNeg != null) btnNeg.setEnabled(true);
             }
         };
         if (submittingCheckout) return;
