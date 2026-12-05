@@ -314,15 +314,18 @@ public class WebServer {
         }
     }
 
-    /** 早期回傳 401/403 等錯誤且未讀 Body 時，排空小量殘留請求本體，避免核心送出 TCP RST 截斷回應 JSON。 */
+    /** 早期回傳 401/403 等錯誤且未讀 Body 時，於總牆鐘上限 300ms 內排空小量殘留請求本體，避免核心送出 TCP RST 同時防慢速滴流佔線。 */
     private static void drainUnreadBodyQuiet(Socket sock, BufferedInputStream in, HttpReq req) {
         if (sock == null || in == null || req == null || req.bodyLoaded) return;
         int rem = req.contentLength;
         if (rem <= 0 || rem > 65536) return;
         try {
-            sock.setSoTimeout(300);
+            long deadline = System.currentTimeMillis() + 300L;
             byte[] buf = new byte[Math.min(rem, 4096)];
             while (rem > 0) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0L) break;
+                sock.setSoTimeout((int) Math.max(1L, left));
                 int n = in.read(buf, 0, Math.min(buf.length, rem));
                 if (n <= 0) break;
                 rem -= n;

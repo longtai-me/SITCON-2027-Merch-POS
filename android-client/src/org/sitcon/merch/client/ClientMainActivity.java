@@ -1517,6 +1517,7 @@ public class ClientMainActivity extends Activity {
                         Button bMin = smallBtn("−", C_BG, C_TEXT);
                         bMin.setOnClickListener(new View.OnClickListener() {
                             @Override public void onClick(View v) {
+                                if (submittingCheckout) return;
                                 updateCartQty(l.key, -1);
                                 revalidateCouponIfNeeded(new Runnable() {
                                     @Override public void run() {
@@ -1530,6 +1531,7 @@ public class ClientMainActivity extends Activity {
                         Button bPls = smallBtn("＋", C_ACCENT_SOFT, C_ACCENT);
                         bPls.setOnClickListener(new View.OnClickListener() {
                             @Override public void onClick(View v) {
+                                if (submittingCheckout) return;
                                 updateCartQty(l.key, 1);
                                 revalidateCouponIfNeeded(new Runnable() {
                                     @Override public void run() {
@@ -1544,6 +1546,7 @@ public class ClientMainActivity extends Activity {
                         dlp.leftMargin = dp(4);
                         del.setOnClickListener(new View.OnClickListener() {
                             @Override public void onClick(View v) {
+                                if (submittingCheckout) return;
                                 removeCartLine(l.key, new Runnable() {
                                     @Override public void run() {
                                         if (liveBadgeTextInDialog != null && refreshHolder[0] != null) refreshHolder[0].run();
@@ -1575,6 +1578,7 @@ public class ClientMainActivity extends Activity {
         Button btnCp = smallBtn("套用", C_ACCENT_SOFT, C_ACCENT);
         btnCp.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
+                if (submittingCheckout) return;
                 final String code = etCoupon.getText().toString().trim().toUpperCase(Locale.US);
                 final long seq = ++couponCheckSeq;
                 if (code.isEmpty()) {
@@ -1641,6 +1645,13 @@ public class ClientMainActivity extends Activity {
             }
         };
         updateBadgeHintHolder[0].run();
+        etBadge.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                if (updateBadgeHintHolder[0] != null) updateBadgeHintHolder[0].run();
+            }
+        });
 
         // Payment Method
         box.addView(fieldLabel("付款方式"));
@@ -1786,6 +1797,8 @@ public class ClientMainActivity extends Activity {
                             toast("實收現金不足（應收 " + money(cartTotal()) + "）");
                             return;
                         }
+                        dlg.setCancelable(false);
+                        dlg.setCanceledOnTouchOutside(false);
                         btnPos.setEnabled(false);
                         btnPos.setText("送出中…");
                         if (btnNeg != null) btnNeg.setEnabled(false);
@@ -1808,6 +1821,8 @@ public class ClientMainActivity extends Activity {
             @Override public void run() {
                 submittingCheckout = false;
                 if (dlg != null && dlg.isShowing()) {
+                    dlg.setCancelable(true);
+                    dlg.setCanceledOnTouchOutside(true);
                     if (btnPos != null) { btnPos.setEnabled(true); btnPos.setText(submitLabel); }
                     if (btnNeg != null) btnNeg.setEnabled(true);
                 }
