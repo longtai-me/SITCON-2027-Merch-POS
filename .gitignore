@@ -1,6 +1,8 @@
 out/
+android-client/out/
 dist/
 qa/out/
+android-client/out/
 *.apk
 *.idsig
 *.keystore
