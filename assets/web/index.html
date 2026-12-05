@@ -1007,7 +1007,6 @@ dialog::backdrop {
       </nav>
 
       <div class="topbar-right">
-        <button id="top-shift" type="button" class="pill-btn" title="目前班別（管理員可點擊切換）">班別：--</button>
         <button id="top-terminal" type="button" class="pill-btn" title="本收銀台名稱（點擊可重新命名以分台對帳）">台：--</button>
         <span id="sync-pill" class="pill-status" title="與 NB55 主機即時同步狀態">
           <span id="sync-dot" class="dot ok"></span>
@@ -1139,7 +1138,7 @@ dialog::backdrop {
     <section id="tab-orders" class="hidden">
       <div class="kpi-grid">
         <div class="kpi cash-highlight">
-          <div class="kpi-label">今日營業</div>
+          <div id="ord-shift-label" class="kpi-label">班A 營業</div>
           <div id="ord-today-total" class="kpi-val">NT$ 0</div>
           <div id="ord-today-sub" class="kpi-sub">0 筆 · 現金 NT$ 0</div>
         </div>
@@ -2402,9 +2401,6 @@ dialog::backdrop {
   }
 
   function updateShiftTerminalPills() {
-    const curShift = (state.info && state.info.currentShift) || '班A';
-    const ts = $('top-shift');
-    if (ts) ts.textContent = `班別：${curShift}`;
     const tt = $('top-terminal');
     if (tt) tt.textContent = `台：${state.terminalName}`;
   }
@@ -2419,26 +2415,6 @@ dialog::backdrop {
     localStorage.setItem('sitcon_terminal', clean);
     updateShiftTerminalPills();
     toast(`已將本收銀台命名為：${clean}`);
-  });
-
-  $('top-shift').addEventListener('click', async () => {
-    const cur = (state.info && state.info.currentShift) || '班A';
-    if (!isAdmin()) {
-      toast(`目前班別：${cur}（切換班別須由管理員操作）`);
-      return;
-    }
-    const nextAuto = (state.info && state.info.nextShift) || '';
-    const list = (state.info && Array.isArray(state.info.availableShifts) && state.info.availableShifts.length)
-      ? state.info.availableShifts.slice() : ['班A', '班B', '班C'];
-    if (nextAuto && !list.includes(nextAuto)) list.push(nextAuto);
-    const next = prompt(`切換目前班別（同步所有收銀台，可任意自訂或往後延伸）\n建議：${list.join(' / ')}`, nextAuto || cur);
-    if (next === null) return;
-    const clean = next.trim().slice(0, 24);
-    if (!clean || clean === cur) return;
-    const { data } = await api('/api/shift', { method: 'POST', json: { shift: clean } });
-    if (!data.ok) { toast(data.error || '切換班別失敗', true); return; }
-    if (data.info) applyInfo(data.info, false);
-    toast(data.message || `已切換班別為：${clean}`);
   });
 
   function getCashCalc(total) {
@@ -2782,10 +2758,12 @@ dialog::backdrop {
     if (!data.ok) { toast(data.error || '讀取失敗', true); return; }
 
     state.orders = data.orders || [];
-    const ts = data.todayStats || { total: 0, cash: 0, count: 0 };
+    const curSh = data.currentShift || (state.info && state.info.currentShift) || '班A';
+    const ss = data.shiftStats || data.todayStats || { total: 0, cash: 0, count: 0 };
     const as = data.allStats || { total: 0, cash: 0, count: 0 };
-    $('ord-today-total').textContent = `NT$ ${fmt(ts.total)}`;
-    $('ord-today-sub').textContent = `${ts.count} 筆 · 現金 $${fmt(ts.cash)}`;
+    if ($('ord-shift-label')) $('ord-shift-label').textContent = `${curSh} 營業`;
+    $('ord-today-total').textContent = `NT$ ${fmt(ss.total)}`;
+    $('ord-today-sub').textContent = `${ss.count} 筆 · 現金 $${fmt(ss.cash)}`;
     $('ord-all-total').textContent = `NT$ ${fmt(as.total)}`;
     $('ord-all-sub').textContent = `${as.count} 筆 · 現金 $${fmt(as.cash)}`;
 
@@ -2970,12 +2948,14 @@ dialog::backdrop {
     if (data.printer) updatePrinterUI(data.printer);
     if (!data.ok) { toast(data.error || '報表列印失敗', true); return; }
     toast(data.message || '報表已列印');
-    const curSh = data.currentShift || (state.info && state.info.currentShift) || '班A';
-    const nextSh = data.nextShift || (state.info && state.info.nextShift) || '班B';
-    $('handover-desc').textContent = `目前班別為「${curSh}」。確認交班後，所有收銀台將自動切換為「${nextSh}」。`;
-    $('btn-handover-confirm').textContent = `確認交班（切至 ${nextSh}）`;
-    $('dlg-handover').showModal();
-    requestAnimationFrame(() => $('btn-handover-confirm').focus());
+    if (state.repMode !== 'all') {
+      const curSh = data.currentShift || (state.info && state.info.currentShift) || '班A';
+      const nextSh = data.nextShift || (state.info && state.info.nextShift) || '班B';
+      $('handover-desc').textContent = `目前班別為「${curSh}」。確認交班後，所有收銀台將自動切換為「${nextSh}」。`;
+      $('btn-handover-confirm').textContent = `確認交班（切至 ${nextSh}）`;
+      $('dlg-handover').showModal();
+      requestAnimationFrame(() => $('btn-handover-confirm').focus());
+    }
   });
 
   $('btn-handover-confirm').addEventListener('click', async () => {

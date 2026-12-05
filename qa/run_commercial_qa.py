@@ -86,10 +86,10 @@ def main() -> None:
 
     # aapt2 dump badging + manifest hardening
     badg = subprocess.check_output([f"{BT}/aapt2", "dump", "badging", RELEASE_APK], text=True)
-    assert "package: name='org.sitcon.merch' versionCode='6' versionName='2.3.1'" in badg, f"Bad badging:\n{badg[:300]}"
+    assert "package: name='org.sitcon.merch' versionCode='7' versionName='2.3.2'" in badg, f"Bad badging:\n{badg[:300]}"
     assert "sdkVersion:'29'" in badg and "targetSdkVersion:'33'" in badg
     assert "application-debuggable" not in badg, "Release APK MUST NOT be debuggable!"
-    record("QA-PKG-04", "Packaging", "Manifest 版本與商業合規（v2.3.1 / non-debuggable）", "org.sitcon.merch v2.3.1 (code 6), minSdk 29 / targetSdk 33")
+    record("QA-PKG-04", "Packaging", "Manifest 版本與商業合規（v2.3.2 / non-debuggable）", "org.sitcon.merch v2.3.2 (code 7), minSdk 29 / targetSdk 33")
 
     with zipfile.ZipFile(RELEASE_APK, "r") as zf:
         entries = set(zf.namelist())
@@ -295,16 +295,16 @@ def main() -> None:
     assert "catch (err)" in html and "防重複扣款保護" in html and "opts.timeoutMs || 15000" in html
     record("QA-REL-01", "Reliability", "斷網結帳保護、SQLite 持久化冪等、固定 SKU 與自動滾動備份驗證", "Schema v6 唯一冪等索引 / SKU 歸戶 / 10 份滾動快照 / 15s 逾時保護")
 
-    # v2.3.0-2.3.1 shift accounting, infinite handover, per-terminal separation, detailed report & transfer account
+    # v2.3.0-2.3.2 shift accounting, infinite handover, per-terminal separation, detailed report & transfer account
     rrj = read_text("src/org/sitcon/merch/ReceiptRenderer.java")
-    assert "merch_order_shift_term" in dbj and "transfer_account" in dbj and "queryByShiftTerminal" in dbj and "distinctShifts" in dbj
+    assert "merch_order_shift_term" in dbj and "transfer_account" in dbj and "queryByShiftTerminal" in dbj and "orderStatsForShift" in dbj
     assert "buildShiftReport" in ac and "【各收銀台彙總】" in ac and "【各班別結帳細項】" in ac and "setCurrentShift" in ac
     assert "handoverShift" in ac and "incrementAlphaSuffix" in ac and "作廢人員：" in ac
-    assert '"/api/shift"' in ws and '"/api/shift/handover"' in ws and '"shiftDetails"' in ws and '"byTerminal"' in ws and '"transferAccount"' in ws
-    assert "轉帳帳戶" in rrj and "transferBox" in ma and "etTransferAcct" in ma and "showSwitchShiftDialog" in ma and "askHandoverShift" in ma
-    assert "transfer-box" in html and "transfer-account" in html and "rep-shift-details" in html and "top-shift" in html and "top-terminal" in html and "dlg-handover" in html
-    assert 'android:versionCode="6"' in mf and 'android:versionName="2.3.1"' in mf
-    record("QA-SFT-01", "Shift & Terminal", "無限班別交班、收銀台分帳、詳細總報表（含作廢人員）與轉帳帳戶驗證", "Schema v7 / 班A→班B→...→班AA 無限延伸 / 列印後交班確認 / 作廢人員獨立標示")
+    assert '"/api/shift"' in ws and '"/api/shift/handover"' in ws and '"shiftDetails"' in ws and '"byTerminal"' in ws and '"transferAccount"' in ws and '"shiftStats"' in ws
+    assert "轉帳帳戶" in rrj and "transferBox" in ma and "etTransferAcct" in ma and "askHandoverShift" in ma and "!r.allTime" in ma and "btnShiftPill" not in ma
+    assert "transfer-box" in html and "transfer-account" in html and "rep-shift-details" in html and "top-terminal" in html and "dlg-handover" in html and "ord-shift-label" in html and "top-shift" not in html
+    assert 'android:versionCode="7"' in mf and 'android:versionName="2.3.2"' in mf
+    record("QA-SFT-01", "Shift & Terminal", "無限班別交班、收銀台分帳、詳細總報表（含作廢人員）與轉帳帳戶驗證", "Schema v7 / 班A→班B→...→班AA 無限延伸 / 僅班別報表提示交班 / 紀錄顯示 X 班營業")
 
     # =========================================================================
     # SUITE 5: Frontend Syntax, SDK Syntax & Commercial Documentation QA
@@ -334,7 +334,7 @@ def main() -> None:
     apidoc = read_text("API.md")
     manual = read_text("docs/USER_MANUAL.md")
     relnotes = read_text("RELEASE_NOTES.md")
-    assert "openapi: 3.1.0" in openapi and "version: 2.3.1" in openapi
+    assert "openapi: 3.1.0" in openapi and "version: 2.3.2" in openapi
     assert "CONFLICT_STOCK_MISMATCH" in openapi and "perBadgeLimit" in openapi and "expectedRemaining" in openapi and "sku:" in openapi
     for path_key in [
         "/api/v1/health:", "/api/v1/summary:", "/api/v1/inventory:", "/api/v1/inventory/item:",

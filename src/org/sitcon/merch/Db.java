@@ -668,6 +668,24 @@ public class Db extends SQLiteOpenHelper {
         return out;
     }
 
+    /** 以 SQL 聚合統計指定班別之有效訂單總額、現金與筆數。 */
+    public OrderStats orderStatsForShift(String shift) {
+        OrderStats s = new OrderStats();
+        String sh = shift == null ? "" : shift.trim();
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT COUNT(*), COALESCE(SUM(total), 0), COALESCE(SUM(CASE WHEN method='現金' THEN total ELSE 0 END), 0) " +
+                "FROM merch_order WHERE voided=0 AND shift=?",
+                new String[]{sh});
+        try {
+            if (c.moveToFirst()) {
+                s.count = c.getInt(0);
+                s.total = c.getInt(1);
+                s.cash = c.getInt(2);
+            }
+        } finally { c.close(); }
+        return s;
+    }
+
     public List<String> distinctShifts() {
         List<String> out = new ArrayList<String>();
         Cursor c = getReadableDatabase().rawQuery(

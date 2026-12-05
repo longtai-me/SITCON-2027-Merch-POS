@@ -48,7 +48,7 @@ import javax.crypto.spec.SecretKeySpec;
  * 統一管理商品目錄（含庫存）、優惠券折扣碼、SQLite 訂單、結帳報表、B1 優先雙向容錯印表機與網頁主機。
  */
 public class AppCore {
-    public static final String APP_VERSION = "2.3.1";
+    public static final String APP_VERSION = "2.3.2";
     public static final String API_VERSION = "v1";
     public static final String ORG = "SITCON 2027 學生計算機年會 · 紀念品攤位";
     public static final String[] METHODS = {"現金", "LINE Pay", "轉帳", "其他"};

@@ -2062,6 +2062,7 @@ public class WebServer {
         todayCal.set(Calendar.HOUR_OF_DAY, 0); todayCal.set(Calendar.MINUTE, 0);
         todayCal.set(Calendar.SECOND, 0); todayCal.set(Calendar.MILLISECOND, 0);
         Db.OrderStats todayStats = core.db.orderStatsSince(todayCal.getTimeInMillis());
+        Db.OrderStats shiftStats = core.db.orderStatsForShift(core.currentShift());
         Db.OrderStats allStats = core.db.orderStatsSince(0L);
         List<Db.Order> list = core.db.query(q, 0, limit);
         Map<String, Integer> byCat = core.db.validCategoryTotals();
@@ -2074,6 +2075,8 @@ public class WebServer {
 
         return new JSONObject()
                 .put("ok", true)
+                .put("currentShift", core.currentShift())
+                .put("shiftStats", statsJson(shiftStats))
                 .put("todayStats", statsJson(todayStats))
                 .put("allStats", statsJson(allStats))
                 .put("byCategory", catArr)

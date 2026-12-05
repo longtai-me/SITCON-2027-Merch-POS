@@ -113,7 +113,7 @@ public class MainActivity extends Activity {
     LinearLayout chipRow, itemList, cashBox, transferBox;
     EditText etCoupon, etPaid, etTransferAcct, etNote;
     TextView tvSelected, tvCouponStatus, tvChange, tvTotal, tvSubHint, tvAttendeeBadge;
-    Button btnCheckout, btnClearBadge, btnShiftPill;
+    Button btnCheckout, btnClearBadge;
 
     // 工作人員登入與網頁驗證
     Db.Staff currentStaff;
@@ -321,9 +321,6 @@ public class MainActivity extends Activity {
     /** 即時套用來自網頁端、外部 API 或印表機服務的資料異動，且絕不覆蓋正在輸入的欄位。 */
     void applyLiveDataChange(int flags) {
         if (isFinishing() || currentStaff == null) return;
-        if (curTab == 0 && (flags & AppCore.REV_SETTINGS) != 0 && btnShiftPill != null) {
-            btnShiftPill.setText("班別：" + core.currentShift());
-        }
         if (curTab == 0 && (flags & (AppCore.REV_ORDERS | AppCore.REV_CATALOG | AppCore.REV_COUPONS)) != 0) {
             reloadCatalogAndStock();
             StringBuilder clamped = new StringBuilder();
@@ -853,19 +850,6 @@ public class MainActivity extends Activity {
         LinearLayout c1Head = new LinearLayout(this);
         c1Head.setGravity(Gravity.CENTER_VERTICAL);
         c1Head.addView(text("紀念品", 15, INK, true), new LinearLayout.LayoutParams(0, -2, 1));
-        btnShiftPill = flatButton("班別：" + core.currentShift());
-        btnShiftPill.setTextSize(12.5f);
-        btnShiftPill.setTextColor(ACCENT);
-        btnShiftPill.setBackground(round(ACCENT_BG, 8, ACCENT_BORDER));
-        btnShiftPill.setPadding(dp(10), 0, dp(10), 0);
-        btnShiftPill.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            if (!isAdminStaff()) {
-                toast("目前班別：" + core.currentShift() + "（切換班別須由管理員操作）");
-                return;
-            }
-            showSwitchShiftDialog();
-        }});
-        c1Head.addView(btnShiftPill, mlp(-2, dp(34), 0, 0, dp(6), 0));
         Button addOther = flatButton("＋ 其他");
         addOther.setTextSize(13f);
         addOther.setTextColor(INK2);
@@ -1024,37 +1008,6 @@ public class MainActivity extends Activity {
         if (cashBox != null) cashBox.setVisibility("現金".equals(method) ? View.VISIBLE : View.GONE);
         if (transferBox != null) transferBox.setVisibility("轉帳".equals(method) ? View.VISIBLE : View.GONE);
         updateChangeDisplay();
-    }
-
-    void showSwitchShiftDialog() {
-        final List<String> shifts = new ArrayList<String>(core.availableShifts());
-        final String cur = core.currentShift();
-        final String nextAuto = core.nextShiftName(cur);
-        if (!shifts.contains(nextAuto)) shifts.add(nextAuto);
-        String[] items = new String[shifts.size()];
-        int checked = 0;
-        for (int i = 0; i < shifts.size(); i++) {
-            String s = shifts.get(i);
-            items[i] = s.equals(nextAuto) && !core.availableShifts().contains(s) ? ("＋ 下一班：" + s) : s;
-            if (s.equals(cur)) checked = i;
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("切換目前班別（同步所有收銀台）")
-                .setSingleChoiceItems(items, checked, new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface d, int which) {
-                        String chosen = shifts.get(which);
-                        try {
-                            core.setCurrentShift(chosen, staffName(), "NB55");
-                            if (btnShiftPill != null) btnShiftPill.setText("班別：" + core.currentShift());
-                            toast("已切換班別為：" + core.currentShift());
-                        } catch (Exception e) {
-                            toast(e.getMessage() != null ? e.getMessage() : "切換班別失敗");
-                        }
-                        d.dismiss();
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
     }
 
     String curCatName() { return categories.isEmpty() ? "紀念品" : categories.get(curCat).name; }
@@ -1532,14 +1485,12 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.addView(col);
 
-        Calendar cal = Calendar.getInstance();
-        cal.set(Calendar.HOUR_OF_DAY, 0); cal.set(Calendar.MINUTE, 0);
-        cal.set(Calendar.SECOND, 0); cal.set(Calendar.MILLISECOND, 0);
-        Db.OrderStats todayStats = db.orderStatsSince(cal.getTimeInMillis());
+        String curShift = core.currentShift();
+        Db.OrderStats shiftStats = db.orderStatsForShift(curShift);
         Db.OrderStats allStats = db.orderStatsSince(0L);
 
         LinearLayout stats = new LinearLayout(this);
-        stats.addView(statCard("今日營業", todayStats.total, todayStats.count + " 筆 · 現金 $" + ReceiptRenderer.fmt(todayStats.cash), true), mlp(0, -2, 0, 0, dp(5), 0, 1));
+        stats.addView(statCard(curShift + " 營業", shiftStats.total, shiftStats.count + " 筆 · 現金 $" + ReceiptRenderer.fmt(shiftStats.cash), true), mlp(0, -2, 0, 0, dp(5), 0, 1));
         stats.addView(statCard("全場累計", allStats.total, allStats.count + " 筆", false), mlp(0, -2, dp(5), 0, 0, 0, 1));
         col.addView(stats, mlp(-1, -2, 0, 0, 0, dp(10)));
 
@@ -1912,7 +1863,7 @@ public class MainActivity extends Activity {
             final boolean printedOk = ok;
             runOnUiThread(new Runnable() { public void run() {
                 toast(m);
-                if (printedOk && !isFinishing()) askHandoverShift();
+                if (printedOk && !r.allTime && !isFinishing()) askHandoverShift();
             }});
         }});
     }
@@ -1927,7 +1878,6 @@ public class MainActivity extends Activity {
                     public void onClick(DialogInterface d, int w) {
                         String switched = core.handoverShift(staffName(), "NB55");
                         repShift = switched;
-                        if (btnShiftPill != null) btnShiftPill.setText("班別：" + switched);
                         toast("✓ 已交班：" + cur + " → " + switched);
                         if (curTab == 4) showReport();
                     }

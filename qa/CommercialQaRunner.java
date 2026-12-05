@@ -98,7 +98,7 @@ public class CommercialQaRunner {
         Db.Line negPb = new Db.Line("兌換", "貼紙", 0, 1, -1, -5);
         check(negPb.perBadgeLimit == 0, "Db.Line negative perBadgeLimit must clamp to 0");
         check("12,500".equals(ReceiptRenderer.fmt(12500)), "ReceiptRenderer.fmt failed");
-        check("2.3.1".equals(AppCore.APP_VERSION) && "v1".equals(AppCore.API_VERSION), "Version constants mismatch");
+        check("2.3.2".equals(AppCore.APP_VERSION) && "v1".equals(AppCore.API_VERSION), "Version constants mismatch");
         check("B".equals(AppCore.incrementAlphaSuffix("A")), "Alpha A->B failed");
         check("D".equals(AppCore.incrementAlphaSuffix("C")), "Alpha C->D failed");
         check("AA".equals(AppCore.incrementAlphaSuffix("Z")), "Alpha Z->AA failed");
