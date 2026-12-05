@@ -340,11 +340,11 @@ public class Printer {
 
     public static String densityLabel(int d) {
         switch (Math.max(1, Math.min(5, d))) {
-            case 1: return "1 最淡";
+            case 1: return "1 極淡";
             case 2: return "2 偏淡";
             case 3: return "3 標準";
             case 4: return "4 偏濃";
-            default: return "5 最濃";
+            default: return "5 極濃";
         }
     }
 

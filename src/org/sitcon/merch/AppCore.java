@@ -48,7 +48,7 @@ import javax.crypto.spec.SecretKeySpec;
  * 統一管理商品目錄（含庫存）、優惠券折扣碼、SQLite 訂單、結帳報表、B1 優先雙向容錯印表機與網頁主機。
  */
 public class AppCore {
-    public static final String APP_VERSION = "2.5.1";
+    public static final String APP_VERSION = "2.5.2";
     public static final String API_VERSION = "v1";
     public static final String ORG = "SITCON 2027 學生計算機年會 · 紀念品攤位";
     public static final String[] METHODS = {"現金", "LINE Pay", "轉帳", "其他"};
@@ -1444,7 +1444,7 @@ public class AppCore {
             }
             badgeHash = hashCardUid(normBadgeUid);
             if (db.staffByCard(badgeHash) != null) {
-                throw new CheckoutException("此卡片為工作人員名牌，請勿作為會眾名牌感應（operatorSelfScan 防呆）", "OPERATOR_SELF_SCAN");
+                throw new CheckoutException("此卡片為工作人員名牌，請改刷會眾名牌", "OPERATOR_SELF_SCAN");
             }
         }
 
@@ -2300,7 +2300,11 @@ public class AppCore {
         }
         if (r.totalDiscount > 0) ops.add(new Object[]{"kv", "折扣折抵合計", "-$" + ReceiptRenderer.fmt(r.totalDiscount), 20, false});
         if (r.all.size() > 0) {
-            ops.add(new Object[]{"kv", "單號", r.firstNo + "～" + r.lastNo.substring(r.lastNo.lastIndexOf('-') + 1), 19, false});
+            int fDash = r.firstNo.lastIndexOf('-');
+            int lDash = r.lastNo.lastIndexOf('-');
+            boolean samePrefix = fDash > 0 && lDash > 0 && r.firstNo.substring(0, fDash).equals(r.lastNo.substring(0, lDash));
+            String rangeStr = samePrefix ? (r.firstNo + "～" + r.lastNo.substring(lDash + 1)) : (r.firstNo + "～" + r.lastNo);
+            ops.add(new Object[]{"kv", "單號", rangeStr, 19, false});
         }
         ops.add(new Object[]{"solid"});
         ops.add(new Object[]{"left", "【付款方式】", 21});
@@ -2335,7 +2339,7 @@ public class AppCore {
         }
         if (!r.byCoupon.isEmpty()) {
             ops.add(new Object[]{"dash"});
-            ops.add(new Object[]{"left", "【優惠券使用統計】", 21});
+            ops.add(new Object[]{"left", "【折扣碼使用統計】", 21});
             for (Map.Entry<String, int[]> e : r.byCoupon.entrySet()) {
                 ops.add(new Object[]{"kv", "  " + e.getKey() + " ×" + e.getValue()[0], "-$" + ReceiptRenderer.fmt(e.getValue()[1]), 20, false});
             }
@@ -2407,7 +2411,9 @@ public class AppCore {
             }
         }
         ops.add(new Object[]{"solid"});
-        if (cashierName != null && cashierName.length() > 0) ops.add(new Object[]{"kv", "交班人員", cashierName, 21, false});
+        if (cashierName != null && cashierName.length() > 0) {
+            ops.add(new Object[]{"kv", r.allTime ? "製表人員" : "交班人員", cashierName, 21, false});
+        }
         ops.add(new Object[]{"kv", "列印時間", new SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.TAIWAN).format(new Date()), 19, false});
         ops.add(new Object[]{"gap", 36});
         ops.add(new Object[]{"kv", "攤位負責人", "________________", 21, false});

@@ -212,10 +212,10 @@ public class MainActivity extends Activity {
         tvStaff.setPadding(dp(11), dp(6), dp(11), dp(6));
         tvStaff.setVisibility(View.GONE);
         tvStaff.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            new AlertDialog.Builder(MainActivity.this).setTitle("登出交班？")
-                    .setMessage("目前值班：" + staffName())
+            new AlertDialog.Builder(MainActivity.this).setTitle("登出 / 切換人員？")
+                    .setMessage("目前登入：" + staffName() + "（登出不影響目前班別）")
                     .setPositiveButton("登出", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
-                        core.audit(staffName(), "NB55", "LOGOUT", "主動交班登出");
+                        core.audit(staffName(), "NB55", "LOGOUT", "主動登出");
                         showLogin();
                     }})
                     .setNegativeButton("取消", null).show();
@@ -906,8 +906,8 @@ public class MainActivity extends Activity {
             updateTotals();
         }});
 
-        // 2.5. 會眾 NTAG 名牌感應（對齊 SITCON 2027 唯讀 7-byte NTAG 標準）
-        LinearLayout cBadge = card(col, "會眾 NTAG 名牌（選填，限領商品必掃）");
+        // 2.5. 會眾名牌感應（限領商品必掃）
+        LinearLayout cBadge = card(col, "會眾名牌（選填，限領商品必掃）");
         LinearLayout badgeRow = new LinearLayout(this);
         badgeRow.setGravity(Gravity.CENTER_VERTICAL);
         tvAttendeeBadge = text("", 13, INK3, true);
@@ -1141,22 +1141,27 @@ public class MainActivity extends Activity {
         box.setPadding(dp(20), dp(8), dp(20), 0);
         final EditText n = field(box, "品名", "商品名稱", InputType.TYPE_CLASS_TEXT);
         final EditText p = field(box, "單價（支援 0 元）", "0", InputType.TYPE_CLASS_NUMBER);
-        new AlertDialog.Builder(this).setTitle("加入「" + curCatName() + "」").setView(box)
+        new AlertDialog.Builder(this).setTitle("加入其他商品").setView(box)
                 .setPositiveButton("加入", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
                     String name = n.getText().toString().trim();
                     String ps = p.getText().toString().trim();
                     int price = AppCore.toInt(ps);
                     if (name.length() == 0 || ps.length() == 0 || price < 0) { toast("請輸入商品名稱與金額"); return; }
-                    extras.add(new Db.Line(curCatName(), name, price, 1));
+                    extras.add(new Db.Line("其他", name, price, 1));
                     rebuildItems(); rebuildChips();
                 }}).setNegativeButton("取消", null).show();
     }
 
     List<Db.Line> currentLines() {
         List<Db.Line> out = new ArrayList<Db.Line>();
+        java.util.Set<String> seenCats = new java.util.HashSet<String>();
         for (AppCore.Category c : categories) {
+            seenCats.add(c.name);
             for (Db.Line it : c.items) { int n = getQty(it); if (n > 0) out.add(new Db.Line(c.name, it.name, it.price, n, -1, 0, it.sku)); }
             for (Db.Line l : extras) if (l.qty > 0 && l.cat.equals(c.name)) out.add(new Db.Line(l.cat, l.name, l.price, l.qty));
+        }
+        for (Db.Line l : extras) {
+            if (l.qty > 0 && !seenCats.contains(l.cat)) out.add(new Db.Line(l.cat, l.name, l.price, l.qty));
         }
         return out;
     }
@@ -1295,8 +1300,9 @@ public class MainActivity extends Activity {
             sb.append("\n小計 $").append(ReceiptRenderer.fmt(sub));
             sb.append("\n折扣碼 ").append(appliedCouponCode).append("　-$").append(ReceiptRenderer.fmt(disc));
         }
-        sb.append("\n\n合計 NT$ ").append(ReceiptRenderer.fmt(total)).append("（").append(method).append("）");
-        if ("現金".equals(method)) {
+        boolean cashExact = "現金".equals(method) && etPaid.getText().toString().trim().length() == 0;
+        sb.append("\n\n合計 NT$ ").append(ReceiptRenderer.fmt(total)).append("（").append(cashExact ? "現金・剛剛好" : method).append("）");
+        if ("現金".equals(method) && !cashExact) {
             sb.append("\n實收 $").append(ReceiptRenderer.fmt(finalPaid)).append("　找零 $").append(ReceiptRenderer.fmt(finalChange));
         }
         final String transferAcct = (("轉帳".equals(method) || "LINE Pay".equals(method)) && etTransferAcct != null)
@@ -1446,9 +1452,12 @@ public class MainActivity extends Activity {
         final boolean[] done = {false};
         final int[] left = {10};
         final AlertDialog d = new AlertDialog.Builder(this).setTitle("收執聯已印出")
-                .setMessage("請撕下收執聯交給會眾，再按確認印出存根聯。\n沒有操作的話 10 秒後自動列印。")
-                .setCancelable(false)
-                .setPositiveButton("列印存根聯（10）", null).create();
+                .setMessage("請撕下收執聯交給會眾，再按確認印出存根聯。\n沒有操作的話 10 秒後自動列印，或點「略過」不列印。")
+                .setCancelable(true)
+                .setPositiveButton("列印存根聯（10）", null)
+                .setNegativeButton("略過", new DialogInterface.OnClickListener() { public void onClick(DialogInterface di, int w) { done[0] = true; } })
+                .create();
+        d.setOnCancelListener(new DialogInterface.OnCancelListener() { public void onCancel(DialogInterface di) { done[0] = true; } });
         final Runnable go = new Runnable() { public void run() {
             if (done[0]) return;
             done[0] = true;
@@ -1510,7 +1519,7 @@ public class MainActivity extends Activity {
         ba.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { repAllTime = true; repTerminal = ""; showReport(); } });
 
         LinearLayout c = card(col, null);
-        final EditText search = field(c, null, "搜尋單號、品名、折扣碼、備註", InputType.TYPE_CLASS_TEXT);
+        final EditText search = field(c, null, "搜尋單號、品名、折扣碼、收銀員、帳戶、備註", InputType.TYPE_CLASS_TEXT);
         search.setText(query);
         LinearLayout br = new LinearLayout(this);
         Button bs = secondaryButton("搜尋");
@@ -1643,8 +1652,8 @@ public class MainActivity extends Activity {
             mb[i].setTypeface(Typeface.DEFAULT, on ? Typeface.BOLD : Typeface.NORMAL);
             mode.addView(mb[i], mlp(0, dp(38), 0, 0, 0, 0, 1));
         }
-        bD.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (repAllTime) { repAllTime = false; if (repShift.length() == 0) repShift = core.currentShift(); showReport(); } } });
-        bA.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (!repAllTime) { repAllTime = true; showReport(); } } });
+        bD.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (repAllTime) { repAllTime = false; lastReportCounted = ""; if (repShift.length() == 0) repShift = core.currentShift(); showReport(); } } });
+        bA.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (!repAllTime) { repAllTime = true; lastReportCounted = ""; showReport(); } } });
         col.addView(mode, mlp(-1, -2, 0, 0, 0, dp(10)));
 
         // 班別快速切換列（依班別模式）
@@ -1660,7 +1669,7 @@ public class MainActivity extends Activity {
                 sb.setTypeface(Typeface.DEFAULT, on ? Typeface.BOLD : Typeface.NORMAL);
                 sb.setTextSize(13f);
                 sb.setPadding(dp(14), 0, dp(14), 0);
-                sb.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { repShift = sh; showReport(); } });
+                sb.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { repShift = sh; lastReportCounted = ""; showReport(); } });
                 shRow.addView(sb, mlp(-2, dp(34), 0, 0, dp(6), 0));
             }
             shScroll.addView(shRow);
@@ -1683,18 +1692,24 @@ public class MainActivity extends Activity {
             tb.setTypeface(Typeface.DEFAULT, on ? Typeface.BOLD : Typeface.NORMAL);
             tb.setTextSize(12.5f);
             tb.setPadding(dp(12), 0, dp(12), 0);
-            tb.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { repTerminal = tm; showReport(); } });
+            tb.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { repTerminal = tm; lastReportCounted = ""; showReport(); } });
             tmRow.addView(tb, mlp(-2, dp(32), 0, 0, dp(6), 0));
         }
         tmScroll.addView(tmRow);
         col.addView(tmScroll, mlp(-1, -2, 0, 0, 0, dp(8)));
 
-        TextView tvPer = text(r.period, 13, INK3, true);
+        String rangeHint = r.firstNo.length() > 0 ? ("單號：" + r.firstNo + " ～ " + r.lastNo) : "尚無訂單";
+        if (r.totalDiscount > 0 || !r.voided.isEmpty()) {
+            rangeHint += " · 折抵 -$" + ReceiptRenderer.fmt(r.totalDiscount) + " · 作廢 " + r.voided.size() + " 筆";
+        }
+        TextView tvPer = text(rangeHint, 12.5f, INK3, false);
         col.addView(tvPer, mlp(-1, -2, dp(2), 0, 0, dp(8)));
 
+        int[] cashBucket = r.byMethod.get("現金");
+        int cashCnt = cashBucket != null ? cashBucket[0] : 0;
         LinearLayout stats = new LinearLayout(this);
         stats.addView(statCard("營業淨額", r.total, r.valid.size() + " 筆 · " + r.totalQty + " 件", false), mlp(0, -2, 0, 0, dp(5), 0, 1));
-        stats.addView(statCard("現金應收", r.cashTotal, "折抵 -$" + ReceiptRenderer.fmt(r.totalDiscount), true), mlp(0, -2, dp(5), 0, 0, 0, 1));
+        stats.addView(statCard("現金應收", r.cashTotal, "現金 " + cashCnt + " 筆", true), mlp(0, -2, dp(5), 0, 0, 0, 1));
         col.addView(stats, mlp(-1, -2, 0, 0, 0, dp(12)));
 
         // 交班錢箱實盤對帳卡片
@@ -1736,11 +1751,11 @@ public class MainActivity extends Activity {
                     tvDrawerResult.setTextColor(ACCENT);
                     tvDrawerResult.setBackground(round(ACCENT_BG, 8, ACCENT_BORDER));
                 } else if (diff > 0) {
-                    tvDrawerResult.setText("應有 $" + ReceiptRenderer.fmt(expected) + " · 溢款 +NT$ " + ReceiptRenderer.fmt(diff));
+                    tvDrawerResult.setText("應有 $" + ReceiptRenderer.fmt(expected) + " · 溢款 +$" + ReceiptRenderer.fmt(diff));
                     tvDrawerResult.setTextColor(WARN);
                     tvDrawerResult.setBackground(round(WARN_BG, 8, 0));
                 } else {
-                    tvDrawerResult.setText("應有 $" + ReceiptRenderer.fmt(expected) + " · 短款 -NT$ " + ReceiptRenderer.fmt(-diff));
+                    tvDrawerResult.setText("應有 $" + ReceiptRenderer.fmt(expected) + " · 短款 -$" + ReceiptRenderer.fmt(-diff));
                     tvDrawerResult.setTextColor(DANGER);
                     tvDrawerResult.setBackground(round(DANGER_BG, 8, 0));
                 }
@@ -1780,7 +1795,7 @@ public class MainActivity extends Activity {
                 }
 
                 if (!r.byCoupon.isEmpty()) {
-                    LinearLayout cc = card(col, "優惠券");
+                    LinearLayout cc = card(col, "折扣碼");
                     for (Map.Entry<String, int[]> e : r.byCoupon.entrySet())
                         cc.addView(row3(e.getKey(), "× " + e.getValue()[0], "-$" + ReceiptRenderer.fmt(e.getValue()[1]), false));
                 }
@@ -1883,7 +1898,10 @@ public class MainActivity extends Activity {
             final boolean printedOk = ok;
             runOnUiThread(new Runnable() { public void run() {
                 toast(m);
-                if (printedOk && !r.allTime && isAdminStaff() && !isFinishing()) askHandoverShift();
+                boolean canHandover = printedOk && !r.allTime && isAdminStaff() && !isFinishing()
+                        && core.currentShift().equals(r.shiftFilter)
+                        && (r.terminalFilter == null || r.terminalFilter.length() == 0);
+                if (canHandover) askHandoverShift();
             }});
         }});
     }
@@ -1916,7 +1934,7 @@ public class MainActivity extends Activity {
         if (!isAdminStaff()) {
             LinearLayout cNotice = card(col, "收銀員權限說明");
             cNotice.addView(text("目前登入身分：" + staffName() + "（收銀員）", 14.5f, INK, true));
-            cNotice.addView(text("收銀員可執行結帳、列印、查單與對帳。商品定價、作廢訂單、網頁主機、外部 API、備份還原與人員卡片管理須由攤位管理員刷卡操作。", 13, INK2, false),
+            cNotice.addView(text("收銀員可執行結帳、列印、查單與對帳。商品定價、作廢訂單、匯出 CSV、交班切換、修改零用金、網頁主機、外部 API、備份還原與人員卡片管理須由攤位管理員刷卡操作。", 13, INK2, false),
                     mlp(-1, -2, 0, dp(6), 0, 0));
 
             LinearLayout cPrt = card(col, "印表機狀態");
@@ -3030,7 +3048,7 @@ public class MainActivity extends Activity {
                 final String rawJson = new String(bo.toByteArray(), "UTF-8");
                 new AlertDialog.Builder(this)
                         .setTitle("確認還原完整備份？")
-                        .setMessage("將以備份檔內容覆蓋商品目錄、折扣碼與訂單紀錄（本機已綁定之 NFC 卡片與 PIN 會保留）。")
+                        .setMessage("將以備份檔內容覆蓋商品目錄、折扣碼、訂單紀錄、班別、單號前綴、頁尾、零用金與人員角色，並強制登出所有網頁端（本機已綁定之 NFC 卡片與 PIN 會保留）。")
                         .setPositiveButton("確認還原", new DialogInterface.OnClickListener() {
                             public void onClick(DialogInterface d, int w) {
                                 try {

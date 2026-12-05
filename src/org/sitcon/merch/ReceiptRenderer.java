@@ -122,7 +122,19 @@ public class ReceiptRenderer {
         try {
             x.y = 0;
             if (logo != null) { x.c.drawBitmap(logo, (W - logo.getWidth()) / 2f, x.y, null); x.y += logo.getHeight() + 6; }
-            for (Object[] o : ops) {
+            int lastSolidIdx = -1;
+            for (int i = ops.size() - 1; i >= 0; i--) {
+                if ("solid".equals(ops.get(i)[0])) { lastSolidIdx = i; break; }
+            }
+            boolean truncated = false;
+            for (int i = 0; i < ops.size(); i++) {
+                if (!truncated && lastSolidIdx > i && x.y > x.bmp.getHeight() - 420) {
+                    x.wrap("（細項過多已截斷，完整明細請匯出 CSV）", 18);
+                    truncated = true;
+                    i = lastSolidIdx - 1;
+                    continue;
+                }
+                Object[] o = ops.get(i);
                 String k = (String) o[0];
                 if (k.equals("center")) x.center((String) o[1], ((Number) o[2]).floatValue(), (Boolean) o[3]);
                 else if (k.equals("left")) x.left((String) o[1], ((Number) o[2]).floatValue());
@@ -131,7 +143,7 @@ public class ReceiptRenderer {
                 else if (k.equals("dash")) x.dash();
                 else if (k.equals("solid")) x.solid();
                 else if (k.equals("gap")) x.y += ((Number) o[1]).intValue();
-                if (x.y > x.bmp.getHeight() - 80) break;
+                if (x.y > x.bmp.getHeight() - 40) break;
             }
             x.y += 4;
             int outH = Math.max(1, Math.min(x.y, x.bmp.getHeight()));

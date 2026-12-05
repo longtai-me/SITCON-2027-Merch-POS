@@ -913,21 +913,27 @@ dialog::backdrop {
 .mobile-nav, .mobile-bar { display: none; }
 
 @media (max-width: 1160px) {
-  .pill-status { display: none; }
+  #sync-text, #top-printer-text { display: none; }
+  .pill-status { padding: 5px 8px; }
+}
+
+@media (pointer: coarse) {
+  .kbd { display: none !important; }
 }
 
 @media (max-width: 960px) {
   .topbar-inner { grid-template-columns: 1fr auto; padding: 10px 14px; }
-  .nav-tabs, .pill-status { display: none; }
+  .nav-tabs { display: none; }
   .pos-grid, .two-col { grid-template-columns: 1fr; gap: 14px; }
   .cart-card { position: static; }
+  .cart-card #btn-checkout { display: none; }
   .kpi-grid { grid-template-columns: 1fr; gap: 10px; }
-  .main-wrap { padding: 14px 14px 148px; }
+  .main-wrap { padding: 14px 14px calc(148px + env(safe-area-inset-bottom, 0px)); }
   .card { padding: 15px 16px; }
   .seg-btn { font-size: 12.5px; padding: 8px 2px; }
   .settings-actions .btn-primary { width: 100%; }
   .mobile-bar {
-    position: fixed; left: 0; right: 0; bottom: 56px; z-index: 35;
+    position: fixed; left: 0; right: 0; bottom: calc(56px + env(safe-area-inset-bottom, 0px)); z-index: 35;
     background: var(--surface);
     border-top: 1px solid var(--border);
     padding: 10px 14px;
@@ -936,11 +942,11 @@ dialog::backdrop {
   }
   .mobile-bar.hidden { display: none !important; }
   .mobile-nav {
-    position: fixed; left: 0; right: 0; bottom: 0; height: 56px; z-index: 38;
+    position: fixed; left: 0; right: 0; bottom: 0; height: calc(56px + env(safe-area-inset-bottom, 0px)); z-index: 38;
     background: var(--surface);
     border-top: 1px solid var(--border);
     display: grid; grid-template-columns: repeat(3, 1fr);
-    padding-bottom: env(safe-area-inset-bottom, 0);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
   .mobile-tab {
     border: 0; background: transparent; color: var(--muted);
@@ -950,7 +956,12 @@ dialog::backdrop {
   .mobile-tab[aria-selected="true"] {
     color: var(--ink); font-weight: 800; box-shadow: inset 0 2px 0 var(--ink);
   }
-  .toast-region { bottom: 128px; right: 12px; left: 12px; max-width: none; }
+  .toast-region { bottom: calc(128px + env(safe-area-inset-bottom, 0px)); right: 12px; left: 12px; max-width: none; }
+}
+
+@media (max-width: 480px) {
+  .brand-pill { display: none; }
+  #top-terminal { max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -989,7 +1000,7 @@ dialog::backdrop {
     <h1 class="auth-title">輸入存取碼</h1>
     <form id="pin-form">
       <label class="sr-only" for="pin-input">存取碼</label>
-      <input id="pin-input" class="auth-input" type="password" inputmode="numeric" autocomplete="one-time-code" placeholder="PIN 碼" required>
+      <input id="pin-input" class="auth-input" type="password" autocomplete="one-time-code" placeholder="PIN 碼" required>
       <div id="pin-err" class="auth-err" role="alert"></div>
       <button type="submit" class="btn btn-primary btn-lg">確認</button>
     </form>
@@ -1019,7 +1030,7 @@ dialog::backdrop {
     </div>
 
     <ol class="auth-steps">
-      <li>在 NB55 開啟「<strong>設定 → 網頁主機</strong>」點選登入請求。</li>
+      <li>請由<strong>管理員</strong>於 NB55 開啟「<strong>設定 → 網頁主機</strong>」點選登入請求。</li>
       <li>核對驗證碼後感應卡片或核准，此頁將自動登入。</li>
     </ol>
 
@@ -1056,7 +1067,7 @@ dialog::backdrop {
           <span id="top-printer-text">檢查中…</span>
         </span>
         <button id="btn-theme" type="button" class="pill-btn" aria-label="切換深淺色主題">深色</button>
-        <button id="btn-staff" type="button" class="pill-btn staff" title="登出交班">● --</button>
+        <button id="btn-staff" type="button" class="pill-btn staff" title="登出 / 切換人員">● --</button>
       </div>
     </div>
   </header>
@@ -1118,9 +1129,9 @@ dialog::backdrop {
             </div>
 
             <div class="field" style="margin-top:14px;">
-              <label for="attendee-badge">會眾 NTAG 名牌 UID（選填，支援 USB 讀卡機／限領商品必掃）</label>
+              <label for="attendee-badge">會眾名牌（選填，限領商品必掃）</label>
               <div class="row-nowrap">
-                <input id="attendee-badge" class="input mono grow" type="text" placeholder="7-byte / 14 位十六進位（例：04A1B2C3D4E5F6）" autocomplete="off" style="text-transform:uppercase;">
+                <input id="attendee-badge" class="input mono grow" type="text" placeholder="請以讀卡機感應名牌" autocomplete="off" style="text-transform:uppercase;">
                 <button id="btn-badge-clear" type="button" class="btn btn-soft hidden">清除</button>
               </div>
               <div id="badge-feedback" class="hidden" role="status"></div>
@@ -1166,7 +1177,7 @@ dialog::backdrop {
             <button id="btn-clear-cart" type="button" class="btn btn-ghost btn-clear">清空</button>
             <button id="btn-checkout" type="button" class="btn btn-primary btn-lg grow" disabled>
               <span>結帳並列印</span>
-              <span class="kbd">⌘↵</span>
+              <span id="checkout-kbd" class="kbd">⌘↵</span>
             </button>
           </div>
         </aside>
@@ -1179,12 +1190,12 @@ dialog::backdrop {
         <div class="kpi cash-highlight">
           <div id="ord-shift-label" class="kpi-label">班A 營業</div>
           <div id="ord-today-total" class="kpi-val">NT$ 0</div>
-          <div id="ord-today-sub" class="kpi-sub">0 筆 · 現金 NT$ 0</div>
+          <div id="ord-today-sub" class="kpi-sub">0 筆 · 現金 $0</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">全場累計</div>
           <div id="ord-all-total" class="kpi-val">NT$ 0</div>
-          <div id="ord-all-sub" class="kpi-sub">0 筆 · 現金 NT$ 0</div>
+          <div id="ord-all-sub" class="kpi-sub">0 筆 · 現金 $0</div>
         </div>
         <div class="kpi" style="display:flex;flex-direction:column;justify-content:center;gap:8px;">
           <button id="btn-open-day-report" type="button" class="btn btn-primary">班別報表</button>
@@ -1197,7 +1208,7 @@ dialog::backdrop {
       <div class="card">
         <div class="row" style="margin-bottom:14px;">
           <label class="sr-only" for="ord-search">搜尋訂單</label>
-          <input id="ord-search" class="input grow" type="search" placeholder="搜尋單號、品名、折扣碼、備註">
+          <input id="ord-search" class="input grow" type="search" placeholder="搜尋單號、品名、折扣碼、收銀員、帳戶、備註">
           <button id="btn-ord-refresh" type="button" class="btn btn-soft">重新整理</button>
           <button id="btn-ord-csv" type="button" class="btn btn-primary">匯出 CSV</button>
         </div>
@@ -1300,7 +1311,7 @@ dialog::backdrop {
             <ul id="rep-by-shift" class="kv-list"></ul>
           </div>
           <div class="card">
-            <div class="card-hd"><h2 class="card-title">優惠券</h2></div>
+            <div class="card-hd"><h2 class="card-title">折扣碼</h2></div>
             <ul id="rep-by-coupon" class="kv-list"></ul>
           </div>
           <div class="card">
@@ -1331,7 +1342,7 @@ dialog::backdrop {
 
     <!-- ========== Tab 2: Settings ========== -->
     <section id="tab-settings" class="hidden">
-      <div id="settings-cashier-banner" class="callout warn hidden" style="margin:0 0 14px;">目前登入身分為「收銀員」：僅可檢視狀態與測試列印；系統設定、補貨、人員匯入、備份與稽核須由攤位管理員操作。</div>
+      <div id="settings-cashier-banner" class="callout warn hidden" style="margin:0 0 14px;">目前登入身分為「收銀員」：僅可檢視印表機狀態與測試列印；系統設定、補貨、匯出 CSV、交班切換、修改零用金、人員匯入、備份與稽核須由攤位管理員操作。</div>
       <div class="two-col">
         <div>
           <div class="card">
@@ -1344,7 +1355,7 @@ dialog::backdrop {
             <div class="field">
               <label>收執聯</label>
               <div class="seg-track" style="grid-template-columns:repeat(3,minmax(0,1fr));">
-                <button type="button" class="seg-btn pr-mode-btn" data-mode="auto">自動(B1)</button>
+                <button type="button" class="seg-btn pr-mode-btn" data-mode="auto">自動（藍牙優先）</button>
                 <button type="button" class="seg-btn pr-mode-btn" data-mode="b1">藍牙</button>
                 <button type="button" class="seg-btn pr-mode-btn" data-mode="nb55">NB55 內建</button>
               </div>
@@ -1358,7 +1369,7 @@ dialog::backdrop {
                 <button type="button" class="seg-btn pr-stub-btn" data-stub-mode="b1">藍牙</button>
                 <button type="button" class="seg-btn pr-stub-btn" data-stub-mode="auto">自動</button>
               </div>
-              <div id="s-route-hint" class="callout muted"></div>
+              <div id="s-route-hint" class="callout muted hidden"></div>
             </div>
 
             <div class="field">
@@ -1380,7 +1391,7 @@ dialog::backdrop {
             </div>
           </div>
 
-          <div class="card">
+          <div class="card admin-only-card">
             <div class="card-hd"><h2 class="card-title">收據與安全</h2></div>
 
             <div class="toggle-row">
@@ -1428,7 +1439,7 @@ dialog::backdrop {
           </div>
         </div>
 
-        <div>
+        <div class="admin-only-card">
           <div class="card">
             <div class="card-hd">
               <h2 class="card-title">商品與折扣碼</h2>
@@ -1485,7 +1496,8 @@ dialog::backdrop {
                 <button id="btn-cat-add-row" type="button" class="btn btn-sm btn-soft">＋ 新增商品</button>
               </div>
               <textarea id="s-catalog" class="textarea mono hidden" rows="10"></textarea>
-              <div class="hint"><code>[分類]</code> 與 <code>品名,單價[,庫存[,每人限領[,SKU]]]</code>（庫存／限領留空表示不限，固定 SKU 可防止改名錯帳，支援 <code>0</code> 元）</div>
+              <div id="cat-table-hint" class="hint">庫存與限領留空表示不限；填寫固定 SKU 可防止日後改名造成庫存分裂。</div>
+              <div id="cat-raw-hint" class="hint hidden"><code>[分類]</code> 與 <code>品名,單價[,庫存[,每人限領[,SKU]]]</code>（庫存／限領留空表示不限，支援 <code>0</code> 元）</div>
             </div>
 
             <div class="field">
@@ -1505,7 +1517,7 @@ dialog::backdrop {
         </div>
       </div>
 
-      <div class="settings-actions">
+      <div class="settings-actions admin-only-card">
         <button id="btn-save-settings" type="button" class="btn btn-primary">儲存設定</button>
       </div>
     </section>
@@ -1692,7 +1704,6 @@ dialog::backdrop {
   </div>
 </dialog>
 
-<p class="sr-only">系統通知</p>
 <div id="sr-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 <div id="toast-region" class="toast-region" role="region" aria-label="系統通知"></div>
 
@@ -1804,6 +1815,13 @@ dialog::backdrop {
     document.querySelectorAll('.pr-mode-btn, .pr-stub-btn, .pr-density-btn').forEach((b) => {
       b.disabled = !adm;
     });
+    document.querySelectorAll('.admin-only-card').forEach((el) => {
+      el.classList.toggle('hidden', !adm);
+    });
+  }
+  const ckKbd = $('checkout-kbd');
+  if (ckKbd && navigator.platform && !/Mac|iPhone|iPad/i.test(navigator.platform)) {
+    ckKbd.textContent = 'Ctrl+↵';
   }
 
   function makeOrderKey() {
@@ -2138,7 +2156,7 @@ dialog::backdrop {
   function updatePrinterUI(p) {
     if (!p) return;
     if (state.info) state.info.printer = p;
-    const stubOn = $('s-stub') ? $('s-stub').checked : !!(state.info && state.info.stub);
+    const stubOn = !!(state.info && state.info.stub);
     $('top-printer-dot').className = 'dot ' + (p.connected ? 'ok' : 'err');
 
     let pillText = shortModeName(p.mode);
@@ -2175,16 +2193,17 @@ dialog::backdrop {
     const rh = $('s-route-hint');
     if (rh) {
       if (p.splitConfigured) {
+        rh.classList.remove('hidden');
         if (stubOn) {
           rh.className = 'callout ok';
           rh.textContent = `✓ 雙機分流：${p.routingSummary}`;
         } else {
           rh.className = 'callout warn';
-          rh.textContent = '請開啟下方「雙聯出單」才會印出存根聯';
+          rh.textContent = '請開啟下方「雙聯出單」並儲存設定，才會自動印出存根聯';
         }
       } else {
-        rh.className = 'callout muted';
-        rh.textContent = p.routingSummary || '同機出紙';
+        rh.className = 'callout muted hidden';
+        rh.textContent = '';
       }
     }
   }
@@ -2483,8 +2502,9 @@ dialog::backdrop {
   }
 
   function updateShiftTerminalPills() {
+    const curShift = (state.info && state.info.currentShift) || '班A';
     const tt = $('top-terminal');
-    if (tt) tt.textContent = `台：${state.terminalName}`;
+    if (tt) tt.textContent = `${curShift} · ${state.terminalName}`;
   }
   updateShiftTerminalPills();
 
@@ -2493,6 +2513,12 @@ dialog::backdrop {
     if (next === null) return;
     const clean = next.trim().slice(0, 32);
     if (!clean) { toast('收銀台名稱不可為空', true); return; }
+    if (/[\\/]|\.\./.test(clean)) { toast('收銀台名稱不可包含 /、\\ 或 ..', true); return; }
+    const nb55Name = (state.info && state.info.nb55Terminal) || 'NB55-主機';
+    if (clean.toLowerCase() === nb55Name.toLowerCase()) {
+      toast(`不可與 NB55 本機名稱「${nb55Name}」重複`, true);
+      return;
+    }
     state.terminalName = clean;
     localStorage.setItem('sitcon_terminal', clean);
     updateShiftTerminalPills();
@@ -2564,10 +2590,10 @@ dialog::backdrop {
         sumChRow.classList.add('hidden');
       } else {
         readout.className = 'change-readout ok';
-        readout.textContent = `找零 NT$ ${fmt(cash.change)}`;
+        readout.textContent = `找零 $${fmt(cash.change)}`;
         sumChRow.classList.remove('hidden');
         $('sum-change-label').textContent = `實收 $${fmt(cash.paid)}`;
-        $('sum-change-val').textContent = `找零 NT$ ${fmt(cash.change)}`;
+        $('sum-change-val').textContent = `找零 $${fmt(cash.change)}`;
       }
     } else {
       readout.className = 'change-readout hidden';
@@ -2640,8 +2666,9 @@ dialog::backdrop {
       html += `<div class="sum-row disc"><span>折扣 ${esc(state.coupon.code)}</span><span class="mono">- NT$ ${fmt(disc)}</span></div>`;
     }
     html += `<div class="sum-row total"><span>合計</span><span class="sum-total-amt">NT$ ${fmt(total)}</span></div>`;
-    html += `<div class="sum-row"><span>付款</span><strong>${esc(state.method)}</strong></div>`;
-    if (state.method === '現金') {
+    const cashExact = state.method === '現金' && cash.exact;
+    html += `<div class="sum-row"><span>付款</span><strong>${esc(cashExact ? '現金（剛剛好）' : state.method)}</strong></div>`;
+    if (state.method === '現金' && !cashExact) {
       html += `<div class="sum-row"><span>實收 / 找零</span><span class="mono"><strong>$${fmt(cash.paid)}</strong> / <strong>$${fmt(cash.change)}</strong></span></div>`;
     }
     const transferAcct = (state.method === '轉帳' || state.method === 'LINE Pay') && $('transfer-account')
@@ -2805,15 +2832,19 @@ dialog::backdrop {
     clearStubTimer();
     state.stubAction = actionFn;
     let sec = 10;
-    $('stub-desc').textContent = `${orderNo} 收執聯已印出，撕紙後點下方印出存根聯。`;
+    $('stub-desc').textContent = `${orderNo} 收執聯已印出，撕紙後 10 秒將自動列印存根聯，或點「略過」不列印。`;
     const lbl = $('stub-print-label');
     if (lbl) lbl.textContent = `列印存根聯（${sec}）`;
     $('dlg-stub').showModal();
     requestAnimationFrame(() => $('btn-stub-print').focus());
     state.stubTimer = setInterval(() => {
       sec--;
-      if (sec <= 0) { clearStubTimer(); if ($('dlg-stub').open) $('dlg-stub').close(); }
-      else if (lbl) lbl.textContent = `列印存根聯（${sec}）`;
+      if (sec <= 0) {
+        clearStubTimer();
+        if ($('dlg-stub').open) $('btn-stub-print').click();
+      } else if (lbl) {
+        lbl.textContent = `列印存根聯（${sec}）`;
+      }
     }, 1000);
   }
   $('btn-stub-skip').addEventListener('click', () => { clearStubTimer(); $('dlg-stub').close(); });
@@ -2884,8 +2915,8 @@ dialog::backdrop {
       return `<tr class="${o.voided ? 'is-void' : ''}">
         <th scope="row">${esc(o.no)}${cpBadge}${badgeTag}${voidBadge}</th>
         <td class="mono col-time">${esc(o.timeStr)}</td>
-        <td><div>${esc(itemsSummary)}</div>${noteTxt}${voidReasonTxt}</td>
-        <td><div style="white-space:nowrap;">${esc(o.method)} · ${esc(o.cashier || '--')}</div>${acctMeta}${cashMeta}${shiftTermMeta}</td>
+        <td><div><div>${esc(itemsSummary)}</div>${noteTxt}${voidReasonTxt}</div></td>
+        <td><div><div style="white-space:nowrap;">${esc(o.method)} · ${esc(o.cashier || '--')}</div>${acctMeta}${cashMeta}${shiftTermMeta}</div></td>
         <td class="mono col-num${o.voided ? ' amt-void' : ''}" style="font-weight:800;">$${fmt(o.total)}</td>
         <td class="col-act">
           <div class="row-nowrap" style="gap:6px;">
@@ -2972,11 +3003,12 @@ dialog::backdrop {
   $('btn-rep-mode-day').addEventListener('click', () => {
     state.repMode = 'shift';
     if (!state.repShift) state.repShift = (state.info && state.info.currentShift) || '';
+    $('rep-cash-counted').value = '';
     loadReport();
   });
-  $('btn-rep-mode-all').addEventListener('click', () => { state.repMode = 'all'; loadReport(); });
-  $('rep-shift').addEventListener('change', () => { state.repShift = $('rep-shift').value; loadReport(); });
-  $('rep-terminal').addEventListener('change', () => { state.repTerminal = $('rep-terminal').value; loadReport(); });
+  $('btn-rep-mode-all').addEventListener('click', () => { state.repMode = 'all'; $('rep-cash-counted').value = ''; loadReport(); });
+  $('rep-shift').addEventListener('change', () => { state.repShift = $('rep-shift').value; $('rep-cash-counted').value = ''; loadReport(); });
+  $('rep-terminal').addEventListener('change', () => { state.repTerminal = $('rep-terminal').value; $('rep-cash-counted').value = ''; loadReport(); });
   $('btn-rep-csv').addEventListener('click', () => {
     const qs = new URLSearchParams({
       mode: state.repMode,
@@ -3003,17 +3035,18 @@ dialog::backdrop {
       badge.textContent = `應有 $${fmt(expected)} · ✓ 帳實相符 ($0)`;
     } else if (diff > 0) {
       badge.className = 'badge badge-cp';
-      badge.textContent = `應有 $${fmt(expected)} · 溢款 +NT$ ${fmt(diff)}`;
+      badge.textContent = `應有 $${fmt(expected)} · 溢款 +$${fmt(diff)}`;
     } else {
       badge.className = 'badge badge-void';
-      badge.textContent = `應有 $${fmt(expected)} · 短款 -NT$ ${fmt(-diff)}`;
+      badge.textContent = `應有 $${fmt(expected)} · 短款 -$${fmt(-diff)}`;
     }
   }
   $('rep-cash-float').addEventListener('input', updateDrawerReconcile);
   $('rep-cash-counted').addEventListener('input', updateDrawerReconcile);
   $('rep-cash-float').addEventListener('change', async () => {
     const cf = Math.max(0, parseInt($('rep-cash-float').value, 10) || 0);
-    await api('/api/report/cash-float', { method: 'POST', json: { cashFloat: cf } });
+    const { data } = await api('/api/report/cash-float', { method: 'POST', json: { cashFloat: cf } });
+    if (!data.ok) { toast(data.error || '更新開攤零用金失敗', true); loadReport(); }
   });
 
   $('btn-rep-print').addEventListener('click', async () => {
@@ -3033,10 +3066,10 @@ dialog::backdrop {
     if (data.printer) updatePrinterUI(data.printer);
     if (!data.ok) { toast(data.error || '報表列印失敗', true); return; }
     toast(data.message || '報表已列印');
-    if (isAdmin() && state.repMode !== 'all') {
-      const curSh = data.currentShift || (state.info && state.info.currentShift) || '班A';
+    const curActiveShift = data.currentShift || (state.info && state.info.currentShift) || '班A';
+    if (isAdmin() && state.repMode !== 'all' && state.repShift === curActiveShift && !state.repTerminal) {
       const nextSh = data.nextShift || (state.info && state.info.nextShift) || '班B';
-      $('handover-desc').textContent = `目前班別為「${curSh}」。確認交班後，所有收銀台將自動切換為「${nextSh}」。`;
+      $('handover-desc').textContent = `目前班別為「${curActiveShift}」。確認交班後，所有收銀台將自動切換為「${nextSh}」。`;
       $('btn-handover-confirm').textContent = `確認交班（切至 ${nextSh}）`;
       $('dlg-handover').showModal();
       requestAnimationFrame(() => $('btn-handover-confirm').focus());
@@ -3092,7 +3125,7 @@ dialog::backdrop {
     }
     updateDrawerReconcile();
 
-    $('rep-period').textContent = `${data.title} · ${data.period}`;
+    $('rep-period').textContent = data.firstNo ? `單號區間：${data.firstNo} ～ ${data.lastNo}` : '此區間尚無訂單';
     $('rep-total').textContent = `NT$ ${fmt(data.total)}`;
     $('rep-valid-sub').textContent = `${data.validCount} 筆 · ${data.totalQty} 件`;
     $('rep-cash').textContent = `NT$ ${fmt(data.cashTotal)}`;
@@ -3170,7 +3203,7 @@ dialog::backdrop {
           </div>
           <div class="detail-table-wrap">
             <table class="detail-table">
-              <thead><tr><th>結帳人員</th><th>時間</th><th>支付方式</th><th class="col-num">金額</th><th>帳戶 / 備註</th></tr></thead>
+              <thead><tr><th>結帳人員</th><th>時間</th><th>付款方式</th><th class="col-num">金額</th><th>交易資訊 / 備註</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>
           </div>
@@ -3284,6 +3317,8 @@ dialog::backdrop {
     $('btn-cat-mode-raw').className = !isTbl ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-soft';
     $('catalog-table-editor').classList.toggle('hidden', !isTbl);
     $('s-catalog').classList.toggle('hidden', isTbl);
+    if ($('cat-table-hint')) $('cat-table-hint').classList.toggle('hidden', !isTbl);
+    if ($('cat-raw-hint')) $('cat-raw-hint').classList.toggle('hidden', isTbl);
     if (isTbl) {
       state.catRows = parseCatalogToRows($('s-catalog').value);
       renderCatalogTable();
@@ -3346,7 +3381,7 @@ dialog::backdrop {
     const extEl = $('s-ext-api-status');
     if (extEl) {
       if (info.extApiEnabled) {
-        const sc = Array.isArray(info.extApiScopes) && info.extApiScopes.length ? info.extApiScopes.join('、') : '無權限';
+        const sc = Array.isArray(info.extApiScopes) && info.extApiScopes.length ? info.extApiScopes.join('、') : (isAdmin() ? '未開放權限' : '僅管理員檢視');
         const mode = info.extApiRequireHmac ? '強制 HMAC 防重放' : 'HMAC/Bearer';
         const wl = info.extApiHasAllowlist ? ' · IP 白名單' : '';
         const gb = info.extApiGameBridge ? ' · 大地遊戲橋接' : '';
@@ -3367,7 +3402,6 @@ dialog::backdrop {
   });
   $('s-stub').addEventListener('change', () => {
     state.settingsDirty = true;
-    if (state.info && state.info.printer) updatePrinterUI(state.info.printer);
   });
   $('s-watermark').addEventListener('change', () => { state.settingsDirty = true; });
 
@@ -3413,6 +3447,7 @@ dialog::backdrop {
     btn.addEventListener('click', async () => {
       const { data } = await api('/api/printer/config', { method: 'POST', json: { mode: btn.dataset.mode } });
       if (data.printer) updatePrinterUI(data.printer);
+      if (!data.ok) { toast(data.error || '設定收執聯失敗', true); return; }
       toast(`收執聯：${btn.textContent}`);
     });
   });
@@ -3421,6 +3456,7 @@ dialog::backdrop {
     btn.addEventListener('click', async () => {
       const { data } = await api('/api/printer/config', { method: 'POST', json: { stubMode: btn.dataset.stubMode } });
       if (data.printer) updatePrinterUI(data.printer);
+      if (!data.ok) { toast(data.error || '設定存根聯失敗', true); return; }
       toast(`存根聯：${btn.textContent}`);
     });
   });
@@ -3430,6 +3466,7 @@ dialog::backdrop {
       const d = Number(btn.dataset.density);
       const { data } = await api('/api/printer/config', { method: 'POST', json: { density: d } });
       if (data.printer) updatePrinterUI(data.printer);
+      if (!data.ok) { toast(data.error || '設定濃度失敗', true); return; }
       toast(`濃度：${btn.textContent}`);
     });
   });
@@ -3472,12 +3509,14 @@ dialog::backdrop {
     toast('連線藍牙中…');
     const { data } = await api('/api/printer/config', { method: 'POST', json: { connect: true } });
     if (data.printer) updatePrinterUI(data.printer);
+    if (!data.ok) { toast(data.error || '藍牙連線失敗', true); return; }
     toast(data.printer ? data.printer.status : '已送出連線');
   });
 
   $('btn-bt-disconnect').addEventListener('click', async () => {
     const { data } = await api('/api/printer/config', { method: 'POST', json: { disconnect: true } });
     if (data.printer) updatePrinterUI(data.printer);
+    if (!data.ok) { toast(data.error || '中斷藍牙失敗', true); return; }
     toast('已中斷藍牙');
   });
 
