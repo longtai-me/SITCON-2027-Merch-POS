@@ -3000,60 +3000,20 @@ public class ClientMainActivity extends Activity {
         sv.addView(body);
         parent.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Staff card
-        LinearLayout stCard = card();
-        stCard.addView(tv("登入身分：" + staffName() + "（" + (isAdmin() ? "管理員" : "收銀員") + "）", 15, C_TEXT, true));
-        stCard.addView(tv("目前班別：" + currentShift() + " · 主機：" + serverUrl, 12, C_MUTED, false));
-        Button btnLogout = smallBtn("登出 / 切換人員", 0xFFFEE2E2, C_RED);
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        llp.topMargin = dp(10);
-        btnLogout.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { performLogout(); }
-        });
-        stCard.addView(btnLogout, llp);
-        body.addView(stCard);
+        final boolean adm = isAdmin() && infoJson != null;
+        JSONObject pObj = infoJson != null ? infoJson.optJSONObject("printer") : null;
 
-        // Terminal name card
-        LinearLayout termCard = card();
-        termCard.addView(tv("本機收銀台名稱", 15, C_TEXT, true));
-        LinearLayout tRow = hRow();
-        LinearLayout.LayoutParams tRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tRowLp.topMargin = dp(8);
-        final EditText etTerm = inputField("例如：Android-A台", terminalName, InputType.TYPE_CLASS_TEXT);
-        tRow.addView(etTerm, lpWeight(1));
-        Button btnSaveT = smallBtn("儲存", C_ACCENT, Color.WHITE);
-        btnSaveT.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                String val = etTerm.getText().toString().trim();
-                if (val.isEmpty() || val.length() > 24 || val.contains("/") || val.contains("\\") || val.contains("..")) {
-                    toast("收銀台名稱無效（1～24 字且不可含 / \\ ..）");
-                    return;
-                }
-                String nb55 = infoJson != null ? infoJson.optString("nb55Terminal", "") : "";
-                if (!nb55.isEmpty() && nb55.equals(val)) {
-                    toast("不可與 NB55 主機名稱重複");
-                    return;
-                }
-                terminalName = val;
-                sp.edit().putString("terminal_name", val).apply();
-                toast("已更新收銀台名稱：" + val);
-                renderMainScreen();
-            }
-        });
-        LinearLayout.LayoutParams tBtnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tBtnLp.leftMargin = dp(8);
-        tRow.addView(btnSaveT, tBtnLp);
-        termCard.addView(tRow, tRowLp);
-        body.addView(termCard);
-
-        // Per-terminal Printer Selector Card
+        // 1. 印表機與濃度（對齊 NB55 順序 #1）
         LinearLayout prCard = card();
-        prCard.addView(tv("本機指定出單機（各台獨立設定）", 15, C_TEXT, true));
-        prCard.addView(tv("僅影響這台 Android 手機／平板的出單目標，不影響其他收銀台。", 11, C_MUTED, false));
-
+        prCard.addView(tv("印表機與濃度", 15, C_TEXT, true));
+        if (pObj != null) {
+            TextView stTv = tv(pObj.optString("status", "--"), 12, C_MUTED, false);
+            stTv.setPadding(0, dp(4), 0, dp(4));
+            prCard.addView(stTv);
+        }
+        prCard.addView(fieldLabel("本機指定出單機（各台獨立設定）"));
         final List<String> tIds = new ArrayList<String>();
         final List<String> tLabels = new ArrayList<String>();
-        JSONObject pObj = infoJson != null ? infoJson.optJSONObject("printer") : null;
         JSONArray av = pObj != null ? pObj.optJSONArray("availableTargets") : null;
         if (av != null && av.length() > 0) {
             for (int i = 0; i < av.length(); i++) {
@@ -3083,54 +3043,271 @@ public class ClientMainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
         prCard.addView(spPr);
-        if (pObj != null) {
-            prCard.addView(tv("主機狀態：" + pObj.optString("status", "--"), 12, C_MUTED, false));
-        }
-        Button btnTest = smallBtn("列印測試頁", C_ACCENT_SOFT, C_ACCENT);
-        LinearLayout.LayoutParams testLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        testLp.topMargin = dp(10);
-        btnTest.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                netExec.execute(new Runnable() {
-                    @Override public void run() {
-                        try {
-                            final JSONObject r = api.testPrint("收執聯", printerTarget);
-                            ui.post(new Runnable() {
-                                @Override public void run() {
-                                    toast(r.optBoolean("ok", false) ? r.optString("message", "已送出測試頁") : r.optString("error", "測試列印失敗"));
-                                }
-                            });
-                        } catch (final Exception e) {
-                            handleActionError(e, "測試列印失敗");
-                        }
-                    }
+
+        if (adm) {
+            // 主機收執聯預設（NB55 分段列樣式，Pixel 10 綠色高亮）
+            prCard.addView(fieldLabel("主機收執聯預設"));
+            final String[] rModes = {"auto", "b1", "nb55"};
+            final String[] rLabels = {"自動(藍牙)", "藍牙", "NB55 內建"};
+            String curMode = pObj != null ? pObj.optString("mode", "auto") : "auto";
+            LinearLayout rTrack = hRow();
+            rTrack.setBackground(roundBg(C_BG, 10, C_BORDER));
+            rTrack.setPadding(dp(3), dp(3), dp(3), dp(3));
+            for (int i = 0; i < rModes.length; i++) {
+                final String m = rModes[i];
+                final String lbl = rLabels[i];
+                boolean sel = m.equals(curMode);
+                Button b = smallBtn(lbl, sel ? C_CARD : Color.TRANSPARENT, sel ? C_ACCENT : C_MUTED);
+                if (sel) b.setBackground(roundBg(C_CARD, 8, C_ACCENT));
+                b.setSingleLine(true);
+                b.setEllipsize(TextUtils.TruncateAt.END);
+                b.setPadding(dp(4), dp(8), dp(4), dp(8));
+                b.setMinHeight(dp(36));
+                b.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { sendPrinterConfig("mode", m, "收執聯：" + lbl); }
                 });
+                rTrack.addView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             }
-        });
-        prCard.addView(btnTest, testLp);
+            prCard.addView(rTrack);
+
+            // 主機存根聯預設
+            prCard.addView(fieldLabel("主機存根聯預設"));
+            final String[] sModes = {"same", "nb55", "b1", "auto"};
+            final String[] sLabels = {"同收執聯", "NB55", "藍牙", "自動"};
+            String curStub = pObj != null ? pObj.optString("stubMode", "same") : "same";
+            LinearLayout sTrack = hRow();
+            sTrack.setBackground(roundBg(C_BG, 10, C_BORDER));
+            sTrack.setPadding(dp(3), dp(3), dp(3), dp(3));
+            for (int i = 0; i < sModes.length; i++) {
+                final String m = sModes[i];
+                final String lbl = sLabels[i];
+                boolean sel = m.equals(curStub);
+                Button b = smallBtn(lbl, sel ? C_CARD : Color.TRANSPARENT, sel ? C_ACCENT : C_MUTED);
+                if (sel) b.setBackground(roundBg(C_CARD, 8, C_ACCENT));
+                b.setSingleLine(true);
+                b.setEllipsize(TextUtils.TruncateAt.END);
+                b.setPadding(dp(4), dp(8), dp(4), dp(8));
+                b.setMinHeight(dp(36));
+                b.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { sendPrinterConfig("stubMode", m, "存根聯：" + lbl); }
+                });
+                sTrack.addView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            }
+            prCard.addView(sTrack);
+
+            // 墨水濃度 1..5
+            prCard.addView(fieldLabel("墨水濃度"));
+            int curD = pObj != null ? pObj.optInt("density", 3) : 3;
+            final String[] dLabels = {"1 極淡", "2 偏淡", "3 標準", "4 偏濃", "5 極濃"};
+            LinearLayout dTrack = hRow();
+            dTrack.setBackground(roundBg(C_BG, 10, C_BORDER));
+            dTrack.setPadding(dp(3), dp(3), dp(3), dp(3));
+            for (int i = 0; i < 5; i++) {
+                final int dVal = i + 1;
+                final String lbl = dLabels[i];
+                boolean sel = (dVal == curD);
+                Button b = smallBtn(String.valueOf(dVal), sel ? C_CARD : Color.TRANSPARENT, sel ? C_ACCENT : C_MUTED);
+                if (sel) b.setBackground(roundBg(C_CARD, 8, C_ACCENT));
+                b.setSingleLine(true);
+                b.setPadding(dp(4), dp(8), dp(4), dp(8));
+                b.setMinHeight(dp(36));
+                b.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { sendPrinterConfig("density", Integer.valueOf(dVal), "濃度：" + lbl); }
+                });
+                dTrack.addView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            }
+            prCard.addView(dTrack);
+
+            // 藍牙三鍵列（連線藍牙 / 中斷藍牙 / 選擇藍牙 — 對齊 NB55）
+            LinearLayout btRow = hRow();
+            btRow.setPadding(0, dp(10), 0, 0);
+            Button btnConn = smallBtn("連線藍牙", C_BG, C_TEXT);
+            btnConn.setBackground(roundBg(C_BG, 10, C_BORDER));
+            btnConn.setSingleLine(true);
+            btnConn.setPadding(dp(6), dp(9), dp(6), dp(9));
+            btnConn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { sendPrinterConfig("connect", Boolean.TRUE, "已送出藍牙連線"); }
+            });
+            Button btnDisc = smallBtn("中斷藍牙", 0xFFFEE2E2, C_RED);
+            btnDisc.setBackground(roundBg(0xFFFEE2E2, 10, C_BORDER));
+            btnDisc.setSingleLine(true);
+            btnDisc.setPadding(dp(6), dp(9), dp(6), dp(9));
+            btnDisc.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { sendPrinterConfig("disconnect", Boolean.TRUE, "已中斷藍牙"); }
+            });
+            Button btnPick = smallBtn("選擇藍牙", C_ACCENT_SOFT, C_ACCENT);
+            btnPick.setBackground(roundBg(C_ACCENT_SOFT, 10, C_ACCENT));
+            btnPick.setSingleLine(true);
+            btnPick.setPadding(dp(6), dp(9), dp(6), dp(9));
+            btnPick.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showBtDevicePickerDialog(); }
+            });
+            LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            b2Lp.leftMargin = dp(6);
+            LinearLayout.LayoutParams b3Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            b3Lp.leftMargin = dp(6);
+            btRow.addView(btnConn, b1Lp);
+            btRow.addView(btnDisc, b2Lp);
+            btRow.addView(btnPick, b3Lp);
+            prCard.addView(btRow);
+        } else {
+            Button btnTestC = smallBtn("測試列印", C_ACCENT_SOFT, C_ACCENT);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = dp(10);
+            btnTestC.setPadding(dp(12), dp(10), dp(12), dp(10));
+            btnTestC.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { triggerTestPrint(); }
+            });
+            prCard.addView(btnTestC, tlp);
+        }
         body.addView(prCard);
 
-        // Display & Security card
-        LinearLayout secCard = card();
-        secCard.addView(tv("連線與裝置設定", 15, C_TEXT, true));
-        Switch swAwake = styledSwitch("收銀時保持螢幕常亮", keepAwake);
-        swAwake.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
-            @Override public void onCheckedChanged(android.widget.CompoundButton b, boolean isChecked) {
-                keepAwake = isChecked;
-                sp.edit().putBoolean("keep_awake", isChecked).apply();
-                updateKeepScreenOn();
+        // 2. 收據選項（管理員，對齊 NB55 順序 #2）
+        final boolean[] stubState = {adm && infoJson.optBoolean("stub", false)};
+        final boolean[] wmState = {adm && infoJson.optBoolean("testWatermark", false)};
+        final EditText[] etFooterRef = new EditText[1];
+        if (adm) {
+            LinearLayout rcCard = card();
+            rcCard.addView(tv("收據選項", 15, C_TEXT, true));
+
+            final Button bStub = smallBtn("", C_BG, C_TEXT);
+            bStub.setTextSize(13);
+            bStub.setPadding(dp(12), dp(11), dp(12), dp(11));
+            final Runnable refreshStubBtn = new Runnable() {
+                @Override public void run() {
+                    bStub.setText(stubState[0] ? "雙聯出單：收執聯＋存根聯" : "單聯出單：僅收執聯");
+                    bStub.setTextColor(stubState[0] ? C_ACCENT : C_TEXT);
+                    bStub.setBackground(roundBg(stubState[0] ? C_ACCENT_SOFT : C_BG, 10, stubState[0] ? C_ACCENT : C_BORDER));
+                }
+            };
+            refreshStubBtn.run();
+            bStub.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { stubState[0] = !stubState[0]; refreshStubBtn.run(); }
+            });
+            LinearLayout.LayoutParams stubLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            stubLp.topMargin = dp(10);
+            rcCard.addView(bStub, stubLp);
+
+            final Button bWm = smallBtn("", C_BG, C_TEXT);
+            bWm.setTextSize(13);
+            bWm.setPadding(dp(12), dp(11), dp(12), dp(11));
+            final Runnable refreshWmBtn = new Runnable() {
+                @Override public void run() {
+                    bWm.setText(wmState[0] ? "測試浮水印：開啟" : "測試浮水印：關閉");
+                    bWm.setTextColor(wmState[0] ? C_RED : C_TEXT);
+                    bWm.setBackground(roundBg(wmState[0] ? 0xFFFEE2E2 : C_BG, 10, C_BORDER));
+                }
+            };
+            refreshWmBtn.run();
+            bWm.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { wmState[0] = !wmState[0]; refreshWmBtn.run(); }
+            });
+            LinearLayout.LayoutParams wmLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            wmLp.topMargin = dp(8);
+            rcCard.addView(bWm, wmLp);
+
+            rcCard.addView(fieldLabel("收據頁尾"));
+            EditText etFooter = inputField("收據頁尾文字", infoJson.optString("footer", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            etFooter.setMinLines(2);
+            etFooter.setMaxLines(Integer.MAX_VALUE);
+            etFooter.setVerticalScrollBarEnabled(false);
+            etFooterRef[0] = etFooter;
+            rcCard.addView(etFooter);
+
+            Button btnTest = smallBtn("測試列印", C_BG, C_TEXT);
+            btnTest.setBackground(roundBg(C_BG, 10, C_BORDER));
+            btnTest.setTextSize(13);
+            btnTest.setPadding(dp(12), dp(11), dp(12), dp(11));
+            LinearLayout.LayoutParams testLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            testLp.topMargin = dp(10);
+            btnTest.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { triggerTestPrint(); }
+            });
+            rcCard.addView(btnTest, testLp);
+            body.addView(rcCard);
+        }
+
+        // 3. 收銀端與主機連線（對齊 NB55 順序 #3「網頁主機」位置）
+        LinearLayout connCard = card();
+        connCard.addView(tv("收銀端與主機連線", 15, C_TEXT, true));
+        String hostMeta = "主機：" + serverUrl + "\n登入身分：" + staffName() + "（" + (isAdmin() ? "管理員" : "收銀員") + "）· 班別：" + currentShift();
+        if (infoJson != null) {
+            hostMeta += "\nHTTPS：" + (infoJson.optBoolean("webTlsActive", false) ? "已啟用" : "停用")
+                    + " · PIN：" + (infoJson.optBoolean("pinEnabled", false) ? "已啟用" : "未設")
+                    + " · 外部 API：" + (infoJson.optBoolean("extApiEnabled", false) ? "已啟用" : "關閉");
+        }
+        TextView hostTv = tv(hostMeta, 12, C_MUTED, false);
+        hostTv.setPadding(0, dp(4), 0, 0);
+        connCard.addView(hostTv);
+
+        connCard.addView(fieldLabel("本機收銀台名稱"));
+        LinearLayout tRow = hRow();
+        final EditText etTerm = inputField("例如：Android-A台", terminalName, InputType.TYPE_CLASS_TEXT);
+        tRow.addView(etTerm, lpWeight(1));
+        Button btnSaveT = smallBtn("儲存", C_ACCENT, Color.WHITE);
+        btnSaveT.setPadding(dp(14), dp(10), dp(14), dp(10));
+        btnSaveT.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String val = etTerm.getText().toString().trim();
+                if (val.isEmpty() || val.length() > 24 || val.contains("/") || val.contains("\\") || val.contains("..")) {
+                    toast("收銀台名稱無效（1～24 字且不可含 / \\ ..）");
+                    return;
+                }
+                String nb55 = infoJson != null ? infoJson.optString("nb55Terminal", "") : "";
+                if (!nb55.isEmpty() && nb55.equals(val)) {
+                    toast("不可與 NB55 主機名稱重複");
+                    return;
+                }
+                terminalName = val;
+                sp.edit().putString("terminal_name", val).apply();
+                toast("已更新收銀台名稱：" + val);
+                renderMainScreen();
             }
         });
-        secCard.addView(swAwake);
-        secCard.addView(tv("本機 NFC 狀態：" + (nfcAdapter == null ? "裝置不支援 NFC" : (nfcAdapter.isEnabled() ? "已開啟（直接靠背面感應名牌）" : "未開啟（請至系統設定開啟 NFC）")), 12, C_MUTED, false));
+        LinearLayout.LayoutParams tBtnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tBtnLp.leftMargin = dp(8);
+        tRow.addView(btnSaveT, tBtnLp);
+        connCard.addView(tRow);
+
+        final Button bAwake = smallBtn("", C_BG, C_TEXT);
+        bAwake.setTextSize(13);
+        bAwake.setPadding(dp(12), dp(10), dp(12), dp(10));
+        final Runnable refreshAwakeBtn = new Runnable() {
+            @Override public void run() {
+                bAwake.setText(keepAwake ? "收銀時保持螢幕常亮：開啟" : "收銀時保持螢幕常亮：關閉");
+                bAwake.setTextColor(keepAwake ? C_ACCENT : C_TEXT);
+                bAwake.setBackground(roundBg(keepAwake ? C_ACCENT_SOFT : C_BG, 10, keepAwake ? C_ACCENT : C_BORDER));
+            }
+        };
+        refreshAwakeBtn.run();
+        bAwake.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                keepAwake = !keepAwake;
+                sp.edit().putBoolean("keep_awake", keepAwake).apply();
+                updateKeepScreenOn();
+                refreshAwakeBtn.run();
+            }
+        });
+        LinearLayout.LayoutParams awLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        awLp.topMargin = dp(10);
+        connCard.addView(bAwake, awLp);
+
+        TextView nfcTv = tv("本機 NFC：" + (nfcAdapter == null ? "裝置不支援 NFC" : (nfcAdapter.isEnabled() ? "已開啟（直接靠背面感應名牌）" : "未開啟（請至系統設定開啟 NFC）")), 12, C_MUTED, false);
+        nfcTv.setPadding(0, dp(8), 0, 0);
+        connCard.addView(nfcTv);
+
         if (!pinnedFp.isEmpty()) {
-            TextView fpTv = tv("TLS 指紋：" + pinnedFp, 11, C_MUTED, false);
+            LinearLayout tlsBox = new LinearLayout(this);
+            tlsBox.setOrientation(LinearLayout.VERTICAL);
+            tlsBox.setBackground(roundBg(C_BG, 10, C_BORDER));
+            tlsBox.setPadding(dp(10), dp(8), dp(10), dp(8));
+            tlsBox.addView(tv("HTTPS 憑證 SHA-256 指紋", 11, C_MUTED, true));
+            TextView fpTv = tv(formatTlsFp(pinnedFp), 11, C_TEXT, false);
             fpTv.setTypeface(Typeface.MONOSPACE);
-            fpTv.setPadding(0, dp(8), 0, 0);
-            secCard.addView(fpTv);
+            fpTv.setPadding(0, dp(4), 0, dp(6));
+            tlsBox.addView(fpTv);
             Button btnClrFp = smallBtn("清除憑證綁定", 0xFFFEE2E2, C_RED);
-            LinearLayout.LayoutParams clrLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            clrLp.topMargin = dp(6);
             btnClrFp.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     pinnedFp = "";
@@ -3140,133 +3317,232 @@ public class ClientMainActivity extends Activity {
                     renderMainScreen();
                 }
             });
-            secCard.addView(btnClrFp, clrLp);
+            tlsBox.addView(btnClrFp, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams tlsLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlsLp.topMargin = dp(8);
+            connCard.addView(tlsBox, tlsLp);
         }
+
         LinearLayout actRow = hRow();
-        actRow.setPadding(0, dp(8), 0, 0);
+        actRow.setPadding(0, dp(10), 0, 0);
         Button btnRe = smallBtn("立即重連", C_ACCENT_SOFT, C_ACCENT);
+        btnRe.setBackground(roundBg(C_ACCENT_SOFT, 10, C_ACCENT));
+        btnRe.setPadding(dp(10), dp(10), dp(10), dp(10));
         btnRe.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { reconnectNow(false); }
         });
-        actRow.addView(btnRe);
-        if (isAdmin()) {
-            Button btnRs = smallBtn("快速補貨", C_ACCENT_SOFT, C_ACCENT);
-            LinearLayout.LayoutParams rslp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rslp.leftMargin = dp(8);
-            btnRs.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { showRestockDialog(); }
-            });
-            actRow.addView(btnRs, rslp);
-        }
-        secCard.addView(actRow);
-        body.addView(secCard);
+        Button btnLogout = smallBtn("登出 / 切換人員", 0xFFFEE2E2, C_RED);
+        btnLogout.setBackground(roundBg(0xFFFEE2E2, 10, C_BORDER));
+        btnLogout.setPadding(dp(10), dp(10), dp(10), dp(10));
+        btnLogout.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { performLogout(); }
+        });
+        LinearLayout.LayoutParams reLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams loLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        loLp.leftMargin = dp(8);
+        actRow.addView(btnRe, reLp);
+        actRow.addView(btnLogout, loLp);
+        connCard.addView(actRow);
+        body.addView(connCard);
 
-        // Full Admin Controls (Parity with Web POS)
-        if (isAdmin() && infoJson != null) {
-            buildAdminPrinterConfigCard(body, pObj);
-            buildAdminBackupAuditCard(body);
-            buildAdminSystemSettingsCard(body);
-        }
+        if (!adm) return;
+
+        // 4. 基本設定（對齊 NB55 順序 #4）
+        LinearLayout baseCard = card();
+        baseCard.addView(tv("基本設定", 15, C_TEXT, true));
+        baseCard.addView(fieldLabel("單號前綴"));
+        final EditText etPrefix = inputField("S27", infoJson.optString("prefix", "S27"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        baseCard.addView(etPrefix);
+        baseCard.addView(fieldLabel("NB55 主機收銀台名稱"));
+        final EditText etNb55Term = inputField("NB55-主機", infoJson.optString("nb55Terminal", "NB55-主機"), InputType.TYPE_CLASS_TEXT);
+        baseCard.addView(etNb55Term);
+        baseCard.addView(fieldLabel("班別清單（每行一個）"));
+        final EditText etShifts = inputField("班A\n班B\n班C", infoJson.optString("shiftsRaw", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        etShifts.setMinLines(2);
+        etShifts.setMaxLines(Integer.MAX_VALUE);
+        etShifts.setVerticalScrollBarEnabled(false);
+        baseCard.addView(etShifts);
+        body.addView(baseCard);
+
+        // 5. 折扣碼（對齊 NB55 順序 #5）
+        LinearLayout cpCard = card();
+        cpCard.addView(tv("折扣碼", 15, C_TEXT, true));
+        TextView cpHint = tv("折扣碼,折抵值[,說明[,上限]]（如 42 或 10%）", 12, C_MUTED, false);
+        cpHint.setPadding(0, dp(4), 0, dp(8));
+        cpCard.addView(cpHint);
+        final EditText etCoupons = inputField("SITCON42,42,大會折抵", infoJson.optString("couponsRaw", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        etCoupons.setMinLines(3);
+        etCoupons.setMaxLines(Integer.MAX_VALUE);
+        etCoupons.setVerticalScrollBarEnabled(false);
+        etCoupons.setTypeface(Typeface.MONOSPACE);
+        etCoupons.setTextSize(12);
+        cpCard.addView(etCoupons);
+        body.addView(cpCard);
+
+        // 6. 商品目錄與庫存（對齊 NB55 順序 #6：標題列含「表格編輯」＋「＋ 快速補貨」）
+        LinearLayout catCard = card();
+        LinearLayout catHd = hRow();
+        catHd.addView(tv("商品目錄與庫存", 15, C_TEXT, true), lpWeight(1));
+        final EditText etCatalog = inputField("[服飾]\n品名,單價[,庫存[,限領[,SKU]]]", infoJson.optString("catalogRaw", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        etCatalog.setMinLines(5);
+        etCatalog.setMaxLines(Integer.MAX_VALUE);
+        etCatalog.setVerticalScrollBarEnabled(false);
+        etCatalog.setTypeface(Typeface.MONOSPACE);
+        etCatalog.setTextSize(12);
+        Button btnCatVisual = smallBtn("表格編輯", C_ACCENT_SOFT, C_ACCENT);
+        btnCatVisual.setBackground(roundBg(C_ACCENT_SOFT, 8, C_ACCENT));
+        btnCatVisual.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showVisualCatalogEditor(etCatalog); }
+        });
+        Button btnRestock = smallBtn("＋ 快速補貨", C_BG, C_TEXT);
+        btnRestock.setBackground(roundBg(C_BG, 8, C_BORDER));
+        LinearLayout.LayoutParams rsLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rsLp.leftMargin = dp(6);
+        btnRestock.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showRestockDialog(); }
+        });
+        catHd.addView(btnCatVisual);
+        catHd.addView(btnRestock, rsLp);
+        catCard.addView(catHd);
+        TextView catHint = tv("[分類] 與 品名,單價[,庫存[,每人限領[,SKU]]]（固定 SKU 防改名錯帳）", 12, C_MUTED, false);
+        catHint.setPadding(0, dp(6), 0, dp(8));
+        catCard.addView(catHint);
+        catCard.addView(etCatalog);
+        body.addView(catCard);
+
+        // 7. 授權人員（對齊 NB55 順序 #7）
+        LinearLayout stCard = card();
+        stCard.addView(tv("授權人員", 15, C_TEXT, true));
+        TextView stHint = tv("每行一個工號（已綁卡後僅限名單內卡片登入，留空不限制）", 12, C_MUTED, false);
+        stHint.setPadding(0, dp(4), 0, dp(8));
+        stCard.addView(stHint);
+        final EditText etStaff = inputField("例如：\nS01\nS02", infoJson.optString("staffRaw", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        etStaff.setMinLines(2);
+        etStaff.setMaxLines(Integer.MAX_VALUE);
+        etStaff.setVerticalScrollBarEnabled(false);
+        etStaff.setTextSize(12);
+        stCard.addView(etStaff);
+        Button btnStaffCsv = smallBtn("匯出人員 CSV", C_BG, C_TEXT);
+        btnStaffCsv.setBackground(roundBg(C_BG, 10, C_BORDER));
+        btnStaffCsv.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        scLp.topMargin = dp(10);
+        btnStaffCsv.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                toast("下載工作人員 CSV…");
+                netExec.execute(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            final byte[] csv = api.exportStaffCsv();
+                            ui.post(new Runnable() { @Override public void run() { launchFileExport("SITCON2027_staff.csv", "text/csv", csv); } });
+                        } catch (Exception e) { handleActionError(e, "匯出人員失敗"); }
+                    }
+                });
+            }
+        });
+        stCard.addView(btnStaffCsv, scLp);
+        body.addView(stCard);
+
+        // 8. 備份與稽核（對齊 NB55 順序 #8）
+        LinearLayout bkCard = card();
+        bkCard.addView(tv("備份與稽核", 15, C_TEXT, true));
+        LinearLayout bkRow = hRow();
+        bkRow.setPadding(0, dp(10), 0, 0);
+        Button btnBk = smallBtn("匯出備份", C_BG, C_TEXT);
+        btnBk.setBackground(roundBg(C_BG, 10, C_BORDER));
+        btnBk.setPadding(dp(10), dp(10), dp(10), dp(10));
+        btnBk.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                toast("下載完整備份 JSON…");
+                netExec.execute(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            final byte[] json = api.exportBackupJson();
+                            final String fn = "SITCON2027_backup_" + new SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(new Date()) + ".json";
+                            ui.post(new Runnable() { @Override public void run() { launchFileExport(fn, "application/json", json); } });
+                        } catch (Exception e) { handleActionError(e, "匯出備份失敗"); }
+                    }
+                });
+            }
+        });
+        Button btnAud = smallBtn("稽核紀錄", C_BG, C_TEXT);
+        btnAud.setBackground(roundBg(C_BG, 10, C_BORDER));
+        btnAud.setPadding(dp(10), dp(10), dp(10), dp(10));
+        btnAud.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showAuditsDialog(); }
+        });
+        LinearLayout.LayoutParams bk1Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams bk2Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        bk2Lp.leftMargin = dp(8);
+        bkRow.addView(btnBk, bk1Lp);
+        bkRow.addView(btnAud, bk2Lp);
+        bkCard.addView(bkRow);
+        body.addView(bkCard);
+
+        // 底部「儲存設定」主按鈕（對齊 NB55 底部位置）
+        Button btnSaveAll = primaryBtn("儲存設定");
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(4);
+        btnSaveAll.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                toast("儲存設定中…");
+                netExec.execute(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            JSONObject payload = new JSONObject()
+                                    .put("prefix", etPrefix.getText().toString().trim())
+                                    .put("nb55Terminal", etNb55Term.getText().toString().trim())
+                                    .put("footer", etFooterRef[0] != null ? etFooterRef[0].getText().toString() : infoJson.optString("footer", ""))
+                                    .put("shiftsRaw", etShifts.getText().toString())
+                                    .put("coupons", etCoupons.getText().toString())
+                                    .put("catalog", etCatalog.getText().toString())
+                                    .put("staffRaw", etStaff.getText().toString())
+                                    .put("stub", stubState[0])
+                                    .put("testWatermark", wmState[0]);
+                            final JSONObject res = api.saveSettings(payload);
+                            ui.post(new Runnable() {
+                                @Override public void run() {
+                                    if (!res.optBoolean("ok", false)) { toast(res.optString("error", "儲存失敗")); return; }
+                                    if (res.has("info")) applyInfo(res.optJSONObject("info"));
+                                    toast(res.optString("message", "已儲存全部設定"));
+                                    renderMainScreen();
+                                }
+                            });
+                        } catch (Exception e) { handleActionError(e, "儲存設定失敗"); }
+                    }
+                });
+            }
+        });
+        body.addView(btnSaveAll, slp);
     }
 
-    private void buildAdminPrinterConfigCard(LinearLayout body, JSONObject pObj) {
-        LinearLayout c = card();
-        c.addView(tv("NB55 主機全域印表機設定（管理員）", 15, C_TEXT, true));
-
-        // Receipt mode
-        c.addView(fieldLabel("主機收執聯預設"));
-        final String[] rModes = {"auto", "b1", "nb55"};
-        final String[] rLabels = {"自動(藍牙)", "藍牙", "NB55 內建"};
-        String curMode = pObj != null ? pObj.optString("mode", "auto") : "auto";
-        LinearLayout rRow = hRow();
-        for (int i = 0; i < rModes.length; i++) {
-            final String m = rModes[i];
-            final String lbl = rLabels[i];
-            boolean sel = m.equals(curMode);
-            Button b = smallBtn(lbl, sel ? C_ACCENT : C_BG, sel ? Color.WHITE : C_TEXT);
-            b.setSingleLine(true);
-            b.setEllipsize(TextUtils.TruncateAt.END);
-            b.setPadding(dp(6), dp(8), dp(6), dp(8));
-            b.setMinHeight(dp(36));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = dp(6);
-            b.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { sendPrinterConfig("mode", m, "收執聯：" + lbl); }
-            });
-            rRow.addView(b, lp);
-        }
-        c.addView(rRow);
-
-        // Stub mode
-        c.addView(fieldLabel("主機存根聯預設"));
-        final String[] sModes = {"same", "nb55", "b1", "auto"};
-        final String[] sLabels = {"同收執聯", "NB55", "藍牙", "自動"};
-        String curStub = pObj != null ? pObj.optString("stubMode", "same") : "same";
-        LinearLayout sRow = hRow();
-        for (int i = 0; i < sModes.length; i++) {
-            final String m = sModes[i];
-            final String lbl = sLabels[i];
-            boolean sel = m.equals(curStub);
-            Button b = smallBtn(lbl, sel ? C_ACCENT : C_BG, sel ? Color.WHITE : C_TEXT);
-            b.setSingleLine(true);
-            b.setEllipsize(TextUtils.TruncateAt.END);
-            b.setPadding(dp(6), dp(8), dp(6), dp(8));
-            b.setMinHeight(dp(36));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = dp(4);
-            b.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { sendPrinterConfig("stubMode", m, "存根聯：" + lbl); }
-            });
-            sRow.addView(b, lp);
-        }
-        c.addView(sRow);
-
-        // Density 1..5
-        c.addView(fieldLabel("墨水濃度"));
-        int curD = pObj != null ? pObj.optInt("density", 3) : 3;
-        final String[] dLabels = {"1 極淡", "2 偏淡", "3 標準", "4 偏濃", "5 極濃"};
-        LinearLayout dRow = hRow();
-        for (int i = 0; i < 5; i++) {
-            final int dVal = i + 1;
-            final String lbl = dLabels[i];
-            boolean sel = (dVal == curD);
-            Button b = smallBtn(String.valueOf(dVal), sel ? C_ACCENT : C_BG, sel ? Color.WHITE : C_TEXT);
-            b.setSingleLine(true);
-            b.setPadding(dp(6), dp(8), dp(6), dp(8));
-            b.setMinHeight(dp(36));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = dp(4);
-            b.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { sendPrinterConfig("density", Integer.valueOf(dVal), "濃度：" + lbl); }
-            });
-            dRow.addView(b, lp);
-        }
-        c.addView(dRow);
-
-        // BT controls
-        LinearLayout btRow = hRow();
-        btRow.setPadding(0, dp(10), 0, 0);
-        Button btnPick = smallBtn("選擇藍牙", C_ACCENT_SOFT, C_ACCENT);
-        btnPick.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showBtDevicePickerDialog(); }
+    private void triggerTestPrint() {
+        netExec.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    final JSONObject r = api.testPrint("收執聯", printerTarget);
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            toast(r.optBoolean("ok", false) ? r.optString("message", "已送出測試頁") : r.optString("error", "測試列印失敗"));
+                        }
+                    });
+                } catch (final Exception e) {
+                    handleActionError(e, "測試列印失敗");
+                }
+            }
         });
-        Button btnConn = smallBtn("連線藍牙", C_ACCENT, Color.WHITE);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.leftMargin = dp(6);
-        btnConn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { sendPrinterConfig("connect", Boolean.TRUE, "已送出藍牙連線"); }
-        });
-        Button btnDisc = smallBtn("中斷", 0xFFFEE2E2, C_RED);
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dlp.leftMargin = dp(6);
-        btnDisc.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { sendPrinterConfig("disconnect", Boolean.TRUE, "已中斷藍牙"); }
-        });
-        btRow.addView(btnPick);
-        btRow.addView(btnConn, clp);
-        btRow.addView(btnDisc, dlp);
-        c.addView(btRow);
-        body.addView(c);
+    }
+
+    private static String formatTlsFp(String fp) {
+        if (fp == null || fp.isEmpty()) return "";
+        String[] parts = fp.trim().split(":");
+        if (parts.length <= 16) return fp.trim();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.length; i++) {
+            if (i > 0) sb.append(i % 16 == 0 ? '\n' : ':');
+            sb.append(parts[i]);
+        }
+        return sb.toString();
     }
 
     private void sendPrinterConfig(final String key, final Object val, final String okMsg) {
