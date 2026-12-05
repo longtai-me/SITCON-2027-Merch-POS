@@ -105,6 +105,8 @@ struct SettingsView: View {
 
                 // Connection & TLS Security
                 Section("連線與安全資訊") {
+                    Toggle("收銀時保持螢幕常亮", isOn: $store.keepScreenAwake)
+
                     HStack {
                         Text("主機網址")
                         Spacer()
@@ -129,14 +131,28 @@ struct SettingsView: View {
                     }
                     if !store.pinnedFingerprint.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("已綁定 TLS SHA-256 指紋")
+                            HStack {
+                                Text("已綁定 TLS SHA-256 指紋")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("清除綁定", role: .destructive) {
+                                    store.pinnedFingerprint = ""
+                                    store.showToast("已清除綁定指紋，下次連線將重新核對")
+                                }
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                            }
                             Text(store.pinnedFingerprint)
                                 .font(.system(.caption2, design: .monospaced))
                                 .foregroundStyle(.secondary)
                                 .textSelection(.enabled)
                         }
+                    }
+
+                    Button {
+                        Task { await store.reconnectNow(silent: false) }
+                    } label: {
+                        Label("立即重連並同步主機", systemImage: "arrow.triangle.2.circlepath")
                     }
                 }
             }
@@ -158,6 +174,7 @@ struct SettingsView: View {
             .sheet(isPresented: $showRestockSheet) {
                 QuickRestockSheet()
                     .environmentObject(store)
+                    .toastOverlay(store: store)
             }
         }
     }

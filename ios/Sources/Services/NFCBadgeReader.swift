@@ -1,6 +1,6 @@
 import Foundation
 #if canImport(CoreNFC)
-import CoreNFC
+@preconcurrency import CoreNFC
 #endif
 
 @MainActor
@@ -9,6 +9,7 @@ final class NFCBadgeReader: NSObject, ObservableObject {
     @Published var lastError: String?
 
     private var onUIDScanned: ((String) -> Void)?
+    private var onScanError: ((String) -> Void)?
 
     #if canImport(CoreNFC)
     private var session: NFCTagReaderSession?
@@ -22,21 +23,36 @@ final class NFCBadgeReader: NSObject, ObservableObject {
         #endif
     }
 
-    func startScanning(prompt: String = "請將 SITCON 會眾 NTAG 名牌靠近 iPhone 頂端感應", onResult: @escaping (String) -> Void) {
+    func startScanning(
+        prompt: String = "請將 SITCON 會眾 NTAG 名牌靠近 iPhone 頂端感應",
+        onResult: @escaping (String) -> Void,
+        onError: @escaping (String) -> Void
+    ) {
         lastError = nil
         #if canImport(CoreNFC)
         guard NFCTagReaderSession.readingAvailable else {
-            lastError = "此裝置不支援 NFC 感應（可使用手動輸入名牌 UID）"
+            let msg = "此裝置不支援 NFC 感應（可使用手動輸入名牌 UID）"
+            lastError = msg
+            onError(msg)
             return
         }
         onUIDScanned = onResult
+        onScanError = onError
         let newSession = NFCTagReaderSession(pollingOption: [.iso14443], delegate: self, queue: nil)
-        newSession?.alertMessage = prompt
+        guard let newSession else {
+            let msg = "無法啟動 NFC 感應（若使用免費個人 Apple ID 簽章，請改用手動輸入或於 NB55 端感應）"
+            lastError = msg
+            onError(msg)
+            return
+        }
+        newSession.alertMessage = prompt
         session = newSession
         isScanning = true
-        newSession?.begin()
+        newSession.begin()
         #else
-        lastError = "此環境不支援 CoreNFC"
+        let msg = "此環境不支援 CoreNFC"
+        lastError = msg
+        onError(msg)
         #endif
     }
 }
@@ -49,12 +65,18 @@ extension NFCBadgeReader: NFCTagReaderSessionDelegate {
         Task { @MainActor in
             self.isScanning = false
             self.session = nil
+            let errCallback = self.onScanError
+            self.onUIDScanned = nil
+            self.onScanError = nil
+
             if let nfcErr = error as? NFCReaderError,
                nfcErr.code == .readerSessionInvalidationErrorUserCanceled ||
                nfcErr.code == .readerSessionInvalidationErrorFirstNDEFTagRead {
                 return
             }
-            self.lastError = "NFC 讀取中止：\(error.localizedDescription)"
+            let msg = "NFC 感應失敗（若為免費個人帳號簽章不支援 NFC 權限，請改手動輸入）：\(error.localizedDescription)"
+            self.lastError = msg
+            errCallback?(msg)
         }
     }
 
@@ -84,8 +106,10 @@ extension NFCBadgeReader: NFCTagReaderSessionDelegate {
             Task { @MainActor in
                 self.isScanning = false
                 self.session = nil
-                self.onUIDScanned?(hex)
+                let resultCallback = self.onUIDScanned
                 self.onUIDScanned = nil
+                self.onScanError = nil
+                resultCallback?(hex)
             }
         }
     }

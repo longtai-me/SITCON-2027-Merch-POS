@@ -1,27 +1,46 @@
 import SwiftUI
 
-struct RootView: View {
-    @EnvironmentObject private var store: POSStore
+struct ToastOverlayModifier: ViewModifier {
+    @ObservedObject var store: POSStore
 
-    var body: some View {
+    func body(content: Content) -> some View {
         ZStack(alignment: .top) {
-            Group {
-                switch store.authStage {
-                case .authenticated:
-                    MainTabView()
-                default:
-                    ConnectAuthView()
-                }
-            }
-
+            content
             if let toast = store.toast {
                 ToastView(banner: toast)
                     .padding(.top, 8)
                     .padding(.horizontal, 16)
                     .transition(.move(edge: .top).combined(with: .opacity))
-                    .zIndex(100)
+                    .zIndex(999)
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            store.toast = nil
+                        }
+                    }
             }
         }
+    }
+}
+
+extension View {
+    func toastOverlay(store: POSStore) -> some View {
+        modifier(ToastOverlayModifier(store: store))
+    }
+}
+
+struct RootView: View {
+    @EnvironmentObject private var store: POSStore
+
+    var body: some View {
+        Group {
+            switch store.authStage {
+            case .authenticated:
+                MainTabView()
+            default:
+                ConnectAuthView()
+            }
+        }
+        .toastOverlay(store: store)
         .sheet(isPresented: Binding(
             get: { store.pendingCertPrompt != nil },
             set: { if !$0 { store.pendingCertPrompt = nil } }
@@ -29,11 +48,13 @@ struct RootView: View {
             if let cert = store.pendingCertPrompt {
                 TLSCertConfirmSheet(cert: cert)
                     .environmentObject(store)
+                    .toastOverlay(store: store)
             }
         }
         .sheet(item: $store.pendingStubOrder) { order in
             StubPrintCountdownSheet(order: order)
                 .environmentObject(store)
+                .toastOverlay(store: store)
         }
         .alert(
             "列印完成，是否立即交班？",

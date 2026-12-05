@@ -68,9 +68,13 @@ struct OrdersView: View {
             .task {
                 await store.loadOrders(query: searchText)
             }
+            .onChange(of: store.syncDataVersion) { _ in
+                Task { await store.loadOrders(query: searchText) }
+            }
             .sheet(item: $selectedOrder) { order in
                 OrderDetailSheet(order: order)
                     .environmentObject(store)
+                    .toastOverlay(store: store)
             }
         }
     }

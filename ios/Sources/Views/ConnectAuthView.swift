@@ -7,26 +7,27 @@ struct ConnectAuthView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 24) {
+                VStack(spacing: 20) {
                     // Header Brand
                     VStack(spacing: 10) {
                         Image(systemName: "bag.fill.badge.plus")
-                            .font(.system(size: 48))
+                            .font(.system(size: 46))
                             .foregroundStyle(Color.accentColor)
-                            .padding(18)
+                            .padding(16)
                             .background(Color.accentColor.opacity(0.12))
                             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
                         Text("SITCON 2027 紀念品 POS")
                             .font(.title2.weight(.bold))
-                        Text("iOS 原生收銀端 · 支援 CoreNFC 會眾名牌感應")
+                        Text("iOS 原生收銀端 · 支援區網自動探索與 TLS 指紋綁定")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.top, 20)
+                    .padding(.top, 16)
 
                     switch store.authStage {
                     case .connect:
+                        discoveredHostsCard
                         connectCard
                     case .pinRequired:
                         pinCard
@@ -43,21 +44,95 @@ struct ConnectAuthView: View {
             }
             .background(Color(.systemGroupedBackground))
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if store.authStage == .connect {
+                    store.lanBrowser.start()
+                }
+            }
+            .onDisappear {
+                store.lanBrowser.stop()
+            }
         }
+    }
+
+    // MARK: - Bonjour Auto-Discovery Card
+
+    private var discoveredHostsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("自動偵測現場 NB55 主機", systemImage: "bonjour")
+                    .font(.subheadline.weight(.bold))
+                Spacer()
+                Button {
+                    store.lanBrowser.start()
+                } label: {
+                    Label("重新掃描", systemImage: "arrow.clockwise")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            if store.lanBrowser.hosts.isEmpty {
+                HStack(spacing: 8) {
+                    if store.lanBrowser.isSearching {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Text("搜尋同 Wi-Fi 下的 NB55 網頁主機中…（亦可直接於下方手動輸入 IP）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
+            } else {
+                ForEach(store.lanBrowser.hosts) { host in
+                    Button {
+                        store.serverURL = host.urlString
+                        store.startConnect()
+                    } label: {
+                        HStack {
+                            Image(systemName: host.isTLS ? "lock.fill" : "network")
+                                .foregroundStyle(Color.accentColor)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(host.name)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text(host.urlString + (host.version.isEmpty ? "" : " · v\(host.version)"))
+                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("連線")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .padding(10)
+                        .background(Color(.secondarySystemBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isConnecting)
+                }
+            }
+        }
+        .padding(16)
+        .background(Color(.systemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
     }
 
     // MARK: - Step 1: Connect to NB55
 
     private var connectCard: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("連線至 NB55 主機")
+            Text("手動連線至 NB55 主機")
                 .font(.headline)
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("NB55 HTTPS 網址")
+                Text("NB55 HTTPS 網址（僅填 IP 會自動補上 :8081）")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                TextField("https://192.168.1.100:8443", text: $store.serverURL)
+                TextField("https://192.168.1.100:8081", text: $store.serverURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
@@ -98,21 +173,34 @@ struct ConnectAuthView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10))
             }
 
-            Button {
-                Task { await store.connect() }
-            } label: {
-                HStack {
-                    if store.isConnecting {
-                        ProgressView().tint(.white)
+            if store.isConnecting {
+                HStack(spacing: 10) {
+                    Button {
+                        store.cancelConnect()
+                    } label: {
+                        HStack {
+                            ProgressView()
+                            Text("連線中…點此取消")
+                                .font(.headline)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
                     }
-                    Text(store.isConnecting ? "連線中…" : "連線至 NB55")
-                        .font(.headline)
+                    .buttonStyle(.bordered)
+                    .tint(.red)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
+            } else {
+                Button {
+                    store.startConnect()
+                } label: {
+                    Text("連線至 NB55")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(store.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(store.isConnecting || store.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .padding(20)
         .background(Color(.systemBackground))
@@ -175,7 +263,7 @@ struct ConnectAuthView: View {
             Text("等待 NB55 實體機核准")
                 .font(.headline)
 
-            Text("請持授權工作人員卡於 NB55 核對以下驗證碼並點選「核准登入」：")
+            Text("請持授權工作人員卡於 NB55 核對以下 4 位數驗證碼並點選「核准登入」：")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

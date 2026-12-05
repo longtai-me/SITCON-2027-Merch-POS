@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import SwiftUI
 import UIKit
 
@@ -25,9 +26,11 @@ final class POSStore: ObservableObject {
     private static let kServerURL = "sitcon_pos_server_url"
     private static let kPinnedFP = "sitcon_pos_pinned_fp"
     private static let kTerminalName = "sitcon_pos_terminal_name"
+    private static let kKeepAwake = "sitcon_pos_keep_awake"
 
     let api = POSAPIClient()
     let nfcReader = NFCBadgeReader()
+    let lanBrowser = LANHostBrowser()
 
     // MARK: - Connection & Auth
     @Published var serverURL: String {
@@ -39,13 +42,21 @@ final class POSStore: ObservableObject {
     @Published var terminalName: String {
         didSet { UserDefaults.standard.set(terminalName, forKey: Self.kTerminalName) }
     }
+    @Published var keepScreenAwake: Bool {
+        didSet {
+            UserDefaults.standard.set(keepScreenAwake, forKey: Self.kKeepAwake)
+            updateIdleTimer()
+        }
+    }
 
     @Published var authStage: AuthStage = .connect
     @Published var pendingCertPrompt: TLSUntrustedCertInfo?
     @Published var isConnecting = false
     @Published var isOffline = false
+    @Published var hasLocalNetworkPath = true
     @Published var info: POSInfo?
     @Published var toast: ToastBanner?
+    @Published var syncDataVersion: Int = 0
 
     // MARK: - Checkout State
     @Published var cart: [CartLine] = []
@@ -68,15 +79,22 @@ final class POSStore: ObservableObject {
     @Published var isLoadingReport = false
     @Published var pendingHandover: HandoverPrompt?
 
-    // MARK: - Background Tasks
+    // MARK: - Background Tasks & Lifecycle
+    private var connectTask: Task<Void, Never>?
     private var approvalPollTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
     private var syncTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
+    private let pathMonitor = NWPathMonitor()
+    private let pathQueue = DispatchQueue(label: "org.sitcon.merch.ios.netpath")
+
     private var consecutivePingFailures = 0
+    private var lastSyncRev: Int64 = 0
+    private var lastSuccessfulRequestAt: Date = .distantPast
+    private var isInBackground = false
 
     init() {
-        let savedURL = UserDefaults.standard.string(forKey: Self.kServerURL) ?? "https://192.168.1.100:8443"
+        let savedURL = UserDefaults.standard.string(forKey: Self.kServerURL) ?? "https://192.168.1.100:8081"
         let savedFP = UserDefaults.standard.string(forKey: Self.kPinnedFP) ?? ""
         let defaultName: String
         #if targetEnvironment(simulator)
@@ -85,17 +103,67 @@ final class POSStore: ObservableObject {
         defaultName = UIDevice.current.userInterfaceIdiom == .pad ? "iPad-收銀台" : "iPhone-收銀台"
         #endif
         let savedTerm = UserDefaults.standard.string(forKey: Self.kTerminalName) ?? defaultName
+        let savedAwake = UserDefaults.standard.object(forKey: Self.kKeepAwake) as? Bool ?? true
 
         self.serverURL = savedURL
         self.pinnedFingerprint = savedFP
         self.terminalName = savedTerm
+        self.keepScreenAwake = savedAwake
+
+        startPathMonitor()
     }
 
     deinit {
+        pathMonitor.cancel()
+        connectTask?.cancel()
         approvalPollTask?.cancel()
         heartbeatTask?.cancel()
         syncTask?.cancel()
         toastDismissTask?.cancel()
+    }
+
+    // MARK: - Network Path & ScenePhase Lifecycle
+
+    private func startPathMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let available = (path.status == .satisfied)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let wasAvailable = self.hasLocalNetworkPath
+                self.hasLocalNetworkPath = available
+                if !available && self.authStage == .authenticated {
+                    self.isOffline = true
+                } else if available && !wasAvailable && self.authStage == .authenticated && !self.isInBackground {
+                    await self.reconnectNow(silent: true)
+                }
+            }
+        }
+        pathMonitor.start(queue: pathQueue)
+    }
+
+    func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .background:
+            isInBackground = true
+            stopBackgroundLoops()
+            lanBrowser.stop()
+            UIApplication.shared.isIdleTimerDisabled = false
+        case .inactive:
+            break
+        case .active:
+            let returningFromBg = isInBackground
+            isInBackground = false
+            updateIdleTimer()
+            if authStage == .authenticated && returningFromBg {
+                Task { await reconnectNow(silent: true) }
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    private func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = (authStage == .authenticated && keepScreenAwake && !isInBackground)
     }
 
     // MARK: - Computed Helpers
@@ -160,7 +228,7 @@ final class POSStore: ObservableObject {
             toast = ToastBanner(message: message, isError: isError)
         }
         toastDismissTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: isError ? 4_000_000_000 : 2_600_000_000)
+            try? await Task.sleep(nanoseconds: isError ? 4_200_000_000 : 2_600_000_000)
             guard !Task.isCancelled else { return }
             withAnimation(.easeInOut(duration: 0.2)) {
                 self?.toast = nil
@@ -168,16 +236,44 @@ final class POSStore: ObservableObject {
         }
     }
 
+    private func markRequestSucceeded() {
+        lastSuccessfulRequestAt = Date()
+        consecutivePingFailures = 0
+        if isOffline {
+            isOffline = false
+            showToast("已恢復與 NB55 主機連線")
+        }
+    }
+
     // MARK: - Connection & Auth Flow
+
+    func startConnect() {
+        connectTask?.cancel()
+        connectTask = Task { await connect() }
+    }
+
+    func cancelConnect() {
+        connectTask?.cancel()
+        connectTask = nil
+        api.resetSessions()
+        isConnecting = false
+        showToast("已取消連線")
+    }
 
     func connect() async {
         stopBackgroundLoops()
         isConnecting = true
         defer { isConnecting = false }
 
+        let normalized = POSAPIClient.normalizeBaseURLString(serverURL)
+        if normalized != serverURL {
+            serverURL = normalized
+        }
+
         do {
-            try api.configure(baseURLString: serverURL, pinnedFingerprint: pinnedFingerprint)
-            let fetched = try await api.fetchInfo()
+            try api.configure(baseURLString: serverURL, pinnedFingerprint: pinnedFingerprint, resetConnectionPool: true)
+            let fetched = try await api.fetchInfo(timeout: 6)
+            markRequestSucceeded()
             applyInfo(fetched)
 
             if fetched.needPin == true {
@@ -187,6 +283,8 @@ final class POSStore: ObservableObject {
             } else {
                 enterAuthenticatedState()
             }
+        } catch is CancellationError {
+            return
         } catch POSAPIError.untrustedCertificate(let certInfo) {
             pendingCertPrompt = certInfo
         } catch {
@@ -194,11 +292,56 @@ final class POSStore: ObservableObject {
         }
     }
 
+    func reconnectNow(silent: Bool = false) async {
+        guard authStage == .authenticated else {
+            await connect()
+            return
+        }
+        stopBackgroundLoops()
+        api.resetSessions()
+        do {
+            let fetched = try await api.fetchInfo(timeout: 6)
+            if fetched.needPin == true || fetched.needWebLogin == true {
+                handleSessionExpired(needPin: fetched.needPin == true, needWebLogin: fetched.needWebLogin == true)
+                return
+            }
+            markRequestSucceeded()
+            applyInfo(fetched)
+            syncDataVersion &+= 1
+            startHeartbeat()
+            startSyncLoop()
+            if !silent {
+                showToast("已重新連線並同步最新狀態")
+            }
+        } catch POSAPIError.untrustedCertificate(let certInfo) {
+            isOffline = true
+            pendingCertPrompt = certInfo
+        } catch let POSAPIError.httpError(_, _, needPin, needWebLogin, _) {
+            handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
+        } catch {
+            isOffline = true
+            if !silent {
+                showToast(error.localizedDescription, isError: true)
+            }
+            startHeartbeat()
+            startSyncLoop()
+        }
+    }
+
     func trustPendingCertificateAndRetry() async {
         guard let cert = pendingCertPrompt else { return }
         pinnedFingerprint = cert.fingerprint
         pendingCertPrompt = nil
-        await connect()
+        if authStage == .authenticated {
+            do {
+                try api.configure(baseURLString: serverURL, pinnedFingerprint: pinnedFingerprint, resetConnectionPool: true)
+                await reconnectNow(silent: false)
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        } else {
+            await connect()
+        }
     }
 
     func submitPin(_ pin: String) async {
@@ -215,13 +358,16 @@ final class POSStore: ObservableObject {
                 showToast(res.error ?? "存取碼錯誤", isError: true)
                 return
             }
-            let fetched = try await api.fetchInfo()
+            markRequestSucceeded()
+            let fetched = try await api.fetchInfo(timeout: 6)
             applyInfo(fetched)
             if fetched.needWebLogin == true {
                 await beginWebLoginRequest()
             } else {
                 enterAuthenticatedState()
             }
+        } catch POSAPIError.untrustedCertificate(let certInfo) {
+            pendingCertPrompt = certInfo
         } catch {
             showToast(error.localizedDescription, isError: true)
         }
@@ -237,8 +383,11 @@ final class POSStore: ObservableObject {
                 showToast(res.error ?? "無法發起登入申請", isError: true)
                 return
             }
+            markRequestSucceeded()
             authStage = .approvalRequired(reqId: reqId, code: code, clientIp: res.clientIp ?? "")
             startApprovalPolling(reqId: reqId)
+        } catch POSAPIError.untrustedCertificate(let certInfo) {
+            pendingCertPrompt = certInfo
         } catch {
             showToast(error.localizedDescription, isError: true)
         }
@@ -247,18 +396,47 @@ final class POSStore: ObservableObject {
     private func startApprovalPolling(reqId: String) {
         approvalPollTask?.cancel()
         approvalPollTask = Task { [weak self] in
+            var consecutiveErrors = 0
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 guard let self, !Task.isCancelled else { return }
                 do {
                     let st = try await self.api.pollWebLoginStatus(reqId: reqId)
+                    consecutiveErrors = 0
+                    self.markRequestSucceeded()
+
                     if st.status == "approved" {
-                        let fetched = try await self.api.fetchInfo()
+                        // Retry fetchInfo up to 3 times without re-polling the consumed one-time reqId
+                        var fetched: POSInfo?
+                        for attempt in 0..<3 {
+                            if attempt > 0 {
+                                try? await Task.sleep(nanoseconds: 600_000_000)
+                            }
+                            if let infoRes = try? await self.api.fetchInfo(timeout: 6) {
+                                fetched = infoRes
+                                break
+                            }
+                        }
+                        guard let fetched else {
+                            self.showToast("NB55 已核准，但載入資料失敗，請重新連線", isError: true)
+                            self.authStage = .connect
+                            return
+                        }
+                        if fetched.needPin == true {
+                            self.authStage = .pinRequired
+                            self.showToast("存取碼狀態已變更，請重新輸入", isError: true)
+                            return
+                        }
+                        if fetched.needWebLogin == true {
+                            self.authStage = .connect
+                            self.showToast("未取得有效登入 Cookie，請重試登入", isError: true)
+                            return
+                        }
                         self.applyInfo(fetched)
                         self.enterAuthenticatedState()
                         self.showToast("已登入：\(self.currentStaff.name)")
                         return
-                    } else if st.status == "rejected" {
+                    } else if st.status == "cancelled" || st.status == "rejected" {
                         self.showToast("NB55 已拒絕此登入申請", isError: true)
                         self.authStage = .connect
                         return
@@ -267,27 +445,61 @@ final class POSStore: ObservableObject {
                         self.authStage = .connect
                         return
                     }
+                } catch is CancellationError {
+                    return
+                } catch POSAPIError.untrustedCertificate(let certInfo) {
+                    self.pendingCertPrompt = certInfo
+                    self.authStage = .connect
+                    return
+                } catch let POSAPIError.httpError(status, msg, needPin, _, _) {
+                    if needPin {
+                        self.authStage = .pinRequired
+                        self.showToast(msg, isError: true)
+                        return
+                    }
+                    if status == 401 || status == 403 {
+                        self.authStage = .connect
+                        self.showToast(msg, isError: true)
+                        return
+                    }
+                    consecutiveErrors += 1
+                    if consecutiveErrors >= 3 {
+                        self.authStage = .connect
+                        self.showToast("輪詢失敗：\(msg)", isError: true)
+                        return
+                    }
                 } catch {
-                    // Keep polling on transient error unless auth reset
+                    consecutiveErrors += 1
+                    if consecutiveErrors >= 3 {
+                        self.authStage = .connect
+                        self.showToast("等待核准時與主機斷線：\(error.localizedDescription)", isError: true)
+                        return
+                    }
                 }
             }
         }
     }
 
     func cancelLoginAndDisconnect() {
+        connectTask?.cancel()
         stopBackgroundLoops()
+        api.resetSessions()
         authStage = .connect
+        updateIdleTimer()
     }
 
     func logout() async {
         stopBackgroundLoops()
         _ = try? await api.logout()
         api.clearCookies()
+        api.resetSessions()
         info = nil
         ordersResponse = nil
         report = nil
+        lastSyncRev = 0
         clearCart()
         authStage = .connect
+        updateIdleTimer()
         showToast("已登出")
     }
 
@@ -295,6 +507,8 @@ final class POSStore: ObservableObject {
         isOffline = false
         consecutivePingFailures = 0
         authStage = .authenticated
+        lanBrowser.stop()
+        updateIdleTimer()
         startHeartbeat()
         startSyncLoop()
     }
@@ -310,6 +524,9 @@ final class POSStore: ObservableObject {
 
     private func applyInfo(_ newInfo: POSInfo) {
         self.info = newInfo
+        if let rev = newInfo.rev {
+            self.lastSyncRev = max(self.lastSyncRev, rev)
+        }
         if let cats = newInfo.catalog, !cats.isEmpty {
             if selectedCategory.isEmpty || !cats.contains(where: { $0.name == selectedCategory }) {
                 selectedCategory = cats[0].name
@@ -321,7 +538,7 @@ final class POSStore: ObservableObject {
         reconcileCartStock()
     }
 
-    // MARK: - 3-Second Heartbeat & Long-Poll Sync
+    // MARK: - Smart 3-Second Heartbeat & Long-Poll Sync
 
     private func startHeartbeat() {
         heartbeatTask?.cancel()
@@ -329,17 +546,33 @@ final class POSStore: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 guard let self, !Task.isCancelled else { return }
+
+                // Skip redundant TLS handshake if another API/sync succeeded within last 3 seconds
+                if !self.isOffline && Date().timeIntervalSince(self.lastSuccessfulRequestAt) < 3.0 {
+                    continue
+                }
+
                 do {
-                    _ = try await self.api.ping()
-                    self.consecutivePingFailures = 0
-                    if self.isOffline {
-                        self.isOffline = false
-                        self.showToast("已恢復與 NB55 主機連線")
+                    let pingRes = try await self.api.ping()
+                    let wasOffline = self.isOffline
+                    self.markRequestSucceeded()
+                    if let rev = pingRes.rev, rev > self.lastSyncRev {
+                        self.lastSyncRev = rev
+                    }
+                    if wasOffline {
                         await self.refreshInfo()
                     }
-                } catch let POSAPIError.httpError(_, _, needPin, needWebLogin, _) {
-                    self.handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
+                } catch is CancellationError {
                     return
+                } catch POSAPIError.untrustedCertificate(let certInfo) {
+                    self.isOffline = true
+                    self.pendingCertPrompt = certInfo
+                    return
+                } catch let POSAPIError.httpError(_, _, needPin, needWebLogin, _) {
+                    if needPin || needWebLogin {
+                        self.handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
+                        return
+                    }
                 } catch {
                     self.consecutivePingFailures += 1
                     if self.consecutivePingFailures >= 2 && !self.isOffline {
@@ -353,22 +586,42 @@ final class POSStore: ObservableObject {
     private func startSyncLoop() {
         syncTask?.cancel()
         syncTask = Task { [weak self] in
+            var backoffSec: UInt64 = 1
             while !Task.isCancelled {
                 guard let self else { return }
-                let rev = self.info?.rev ?? 0
+                let since = self.lastSyncRev
                 do {
-                    let res = try await self.api.syncLongPoll(since: rev, wait: 12)
+                    let res = try await self.api.syncLongPoll(since: since, wait: 12)
+                    backoffSec = 1
+                    self.markRequestSucceeded()
+                    if let rev = res.rev {
+                        self.lastSyncRev = rev
+                    }
                     if res.changed == true, let updated = res.info {
                         self.applyInfo(updated)
+                        let flags = res.flags ?? 0
+                        if (flags & 19) != 0 {
+                            self.syncDataVersion &+= 1
+                        }
                     }
-                    if let retryMs = res.retryMs, retryMs > 0 {
-                        try? await Task.sleep(nanoseconds: UInt64(retryMs) * 1_000_000)
-                    }
-                } catch let POSAPIError.httpError(_, _, needPin, needWebLogin, _) {
-                    self.handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
+                    let pauseMs = max(150, res.retryMs ?? 150)
+                    try? await Task.sleep(nanoseconds: UInt64(pauseMs) * 1_000_000)
+                } catch is CancellationError {
                     return
+                } catch POSAPIError.untrustedCertificate(let certInfo) {
+                    self.isOffline = true
+                    self.pendingCertPrompt = certInfo
+                    return
+                } catch let POSAPIError.httpError(_, _, needPin, needWebLogin, _) {
+                    if needPin || needWebLogin {
+                        self.handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: backoffSec * 1_000_000_000)
+                    backoffSec = min(4, backoffSec * 2)
                 } catch {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    try? await Task.sleep(nanoseconds: backoffSec * 1_000_000_000)
+                    backoffSec = min(4, backoffSec * 2)
                 }
             }
         }
@@ -376,6 +629,7 @@ final class POSStore: ObservableObject {
 
     private func handleSessionExpired(needPin: Bool, needWebLogin: Bool) {
         stopBackgroundLoops()
+        updateIdleTimer()
         if needPin {
             authStage = .pinRequired
             showToast("請重新輸入網頁存取碼", isError: true)
@@ -387,8 +641,15 @@ final class POSStore: ObservableObject {
 
     func refreshInfo() async {
         do {
-            let fetched = try await api.fetchInfo()
+            let fetched = try await api.fetchInfo(timeout: 8)
+            if fetched.needPin == true || fetched.needWebLogin == true {
+                handleSessionExpired(needPin: fetched.needPin == true, needWebLogin: fetched.needWebLogin == true)
+                return
+            }
+            markRequestSucceeded()
             applyInfo(fetched)
+        } catch POSAPIError.untrustedCertificate(let certInfo) {
+            pendingCertPrompt = certInfo
         } catch let POSAPIError.httpError(_, _, needPin, needWebLogin, _) {
             handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
         } catch {
@@ -432,6 +693,33 @@ final class POSStore: ObservableObject {
         revalidateCouponIfNeeded()
     }
 
+    func addCustomItem(name: String, price: Int) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, price >= 0 else {
+            showToast("請輸入有效品名與金額", isError: true)
+            return
+        }
+        let key = "其他|\(trimmed)|\(price)"
+        if let idx = cart.firstIndex(where: { $0.key == key }) {
+            cart[idx].qty += 1
+        } else {
+            cart.append(CartLine(
+                key: key,
+                cat: "其他",
+                name: trimmed,
+                sku: "",
+                price: price,
+                qty: 1,
+                perBadgeLimit: 0,
+                stockLimit: -1,
+                remaining: -1
+            ))
+        }
+        invalidateActiveOrderId()
+        revalidateCouponIfNeeded()
+        showToast("已加入自訂商品：\(trimmed)（\(POSFormat.currency(price))）")
+    }
+
     func updateCartQty(key: String, delta: Int) {
         guard let idx = cart.firstIndex(where: { $0.key == key }) else { return }
         let next = cart[idx].qty + delta
@@ -468,27 +756,53 @@ final class POSStore: ObservableObject {
     }
 
     private func reconcileCartStock() {
-        guard let cats = info?.catalog else { return }
+        guard let cats = info?.catalog, !cart.isEmpty else { return }
         var lookup: [String: CatalogItem] = [:]
         for c in cats {
             for item in c.items {
                 lookup[item.id] = item
             }
         }
-        for i in cart.indices {
-            if let fresh = lookup[cart[i].key] {
-                cart[i] = CartLine(
-                    key: fresh.id,
-                    cat: fresh.cat,
-                    name: fresh.name,
-                    sku: fresh.sku,
-                    price: fresh.price,
-                    qty: cart[i].qty,
-                    perBadgeLimit: fresh.perBadgeLimit,
-                    stockLimit: fresh.stockLimit,
-                    remaining: fresh.remaining
-                )
+        var adjustedMessages: [String] = []
+        var updatedCart: [CartLine] = []
+        for line in cart {
+            guard let fresh = lookup[line.key] else {
+                updatedCart.append(line)
+                continue
             }
+            var newQty = line.qty
+            if fresh.stockLimit >= 0 {
+                if fresh.remaining <= 0 {
+                    adjustedMessages.append("「\(fresh.name)」已售完，已自購物車移除")
+                    continue
+                } else if newQty > fresh.remaining {
+                    newQty = fresh.remaining
+                    adjustedMessages.append("「\(fresh.name)」庫存剩 \(fresh.remaining)，已自動調整數量")
+                }
+            }
+            if fresh.perBadgeLimit > 0 && newQty > fresh.perBadgeLimit {
+                newQty = fresh.perBadgeLimit
+                adjustedMessages.append("「\(fresh.name)」每人限領 \(fresh.perBadgeLimit) 件")
+            }
+            updatedCart.append(CartLine(
+                key: fresh.id,
+                cat: fresh.cat,
+                name: fresh.name,
+                sku: fresh.sku,
+                price: fresh.price,
+                qty: newQty,
+                perBadgeLimit: fresh.perBadgeLimit,
+                stockLimit: fresh.stockLimit,
+                remaining: fresh.remaining
+            ))
+        }
+        if updatedCart != cart {
+            cart = updatedCart
+            invalidateActiveOrderId()
+            revalidateCouponIfNeeded()
+        }
+        if !adjustedMessages.isEmpty {
+            showToast(adjustedMessages.joined(separator: "；"), isError: true)
         }
     }
 
@@ -504,6 +818,7 @@ final class POSStore: ObservableObject {
         }
         do {
             let res = try await api.checkCoupon(code: code, subtotal: cartSubtotal)
+            markRequestSucceeded()
             if res.ok {
                 appliedCoupon = res
                 couponInput = res.code ?? code
@@ -542,14 +857,16 @@ final class POSStore: ObservableObject {
     // MARK: - CoreNFC Badge Scan
 
     func scanAttendeeBadge() {
-        nfcReader.startScanning { [weak self] uid in
-            guard let self else { return }
-            self.badgeUid = uid
-            self.showToast("已感應會眾名牌：\(uid)")
-        }
-        if let err = nfcReader.lastError {
-            showToast(err, isError: true)
-        }
+        nfcReader.startScanning(
+            onResult: { [weak self] uid in
+                guard let self else { return }
+                self.badgeUid = uid
+                self.showToast("已感應會眾名牌：\(uid)")
+            },
+            onError: { [weak self] errMsg in
+                self?.showToast(errMsg, isError: true)
+            }
+        )
     }
 
     // MARK: - Checkout
@@ -606,6 +923,7 @@ final class POSStore: ObservableObject {
 
         do {
             let res = try await api.checkout(req)
+            markRequestSucceeded()
             guard res.ok, let order = res.order else {
                 showToast(res.error ?? "結帳失敗", isError: true)
                 return
@@ -620,10 +938,13 @@ final class POSStore: ObservableObject {
             }
             showToast(msg, isError: !(res.printError ?? "").isEmpty)
             clearCart()
+            syncDataVersion &+= 1
             if res.stub == true {
                 pendingStubOrder = order
             }
             await refreshInfo()
+        } catch POSAPIError.untrustedCertificate(let certInfo) {
+            pendingCertPrompt = certInfo
         } catch let POSAPIError.httpError(_, msg, needPin, needWebLogin, _) {
             if needPin || needWebLogin {
                 handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
@@ -638,6 +959,7 @@ final class POSStore: ObservableObject {
     func printOrder(id: Int64, label: String) async -> Bool {
         do {
             let res = try await api.printOrder(id: id, label: label)
+            markRequestSucceeded()
             if res.ok {
                 showToast(res.message ?? "已送出列印")
                 return true
@@ -658,6 +980,9 @@ final class POSStore: ObservableObject {
         defer { isLoadingOrders = false }
         do {
             ordersResponse = try await api.fetchOrders(query: query)
+            markRequestSucceeded()
+        } catch POSAPIError.untrustedCertificate(let certInfo) {
+            pendingCertPrompt = certInfo
         } catch let POSAPIError.httpError(_, msg, needPin, needWebLogin, _) {
             if needPin || needWebLogin {
                 handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
@@ -672,8 +997,10 @@ final class POSStore: ObservableObject {
     func voidOrder(id: Int64, reason: String, printReceipt: Bool) async -> Bool {
         do {
             let res = try await api.voidOrder(id: id, reason: reason, print: printReceipt)
+            markRequestSucceeded()
             if res.ok {
                 showToast(res.message ?? "已作廢訂單")
+                syncDataVersion &+= 1
                 await loadOrders()
                 await refreshInfo()
                 return true
@@ -694,6 +1021,9 @@ final class POSStore: ObservableObject {
         defer { isLoadingReport = false }
         do {
             report = try await api.fetchReport(mode: mode, shift: shift, terminal: terminal)
+            markRequestSucceeded()
+        } catch POSAPIError.untrustedCertificate(let certInfo) {
+            pendingCertPrompt = certInfo
         } catch let POSAPIError.httpError(_, msg, needPin, needWebLogin, _) {
             if needPin || needWebLogin {
                 handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
@@ -708,6 +1038,7 @@ final class POSStore: ObservableObject {
     func saveCashFloat(_ amount: Int) async {
         do {
             let res = try await api.updateCashFloat(amount)
+            markRequestSucceeded()
             if res.ok {
                 showToast("開攤零用金已更新為 \(POSFormat.currency(amount))")
                 await refreshInfo()
@@ -728,6 +1059,7 @@ final class POSStore: ObservableObject {
                 cashFloat: isAdmin ? cashFloat : nil,
                 countedCash: countedCash
             )
+            markRequestSucceeded()
             if res.ok {
                 showToast(res.message ?? "報表已列印")
                 let activeShift = res.currentShift ?? currentShift
@@ -747,10 +1079,12 @@ final class POSStore: ObservableObject {
         pendingHandover = nil
         do {
             let res = try await api.handoverShift()
+            markRequestSucceeded()
             if res.ok {
                 if let updated = res.info {
                     applyInfo(updated)
                 }
+                syncDataVersion &+= 1
                 showToast(res.message ?? "已完成交班")
             } else {
                 showToast(res.error ?? "交班失敗", isError: true)
@@ -780,6 +1114,7 @@ final class POSStore: ObservableObject {
     func restock(cat: String, name: String, delta: Int) async {
         do {
             let res = try await api.restockItem(cat: cat, name: name, delta: delta)
+            markRequestSucceeded()
             if res.ok {
                 if let updated = res.info { applyInfo(updated) }
                 showToast(res.message ?? "已更新庫存")
@@ -794,6 +1129,7 @@ final class POSStore: ObservableObject {
     func runTestPrint() async {
         do {
             let res = try await api.testPrint()
+            markRequestSucceeded()
             if res.ok {
                 showToast(res.message ?? "已送出測試頁")
             } else {

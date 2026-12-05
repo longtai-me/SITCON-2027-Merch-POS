@@ -4,6 +4,9 @@ struct CheckoutView: View {
     @EnvironmentObject private var store: POSStore
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showCartSheet = false
+    @State private var showCustomItemAlert = false
+    @State private var customItemName = ""
+    @State private var customItemPrice = ""
 
     private var activeItems: [CatalogItem] {
         if let cat = store.categories.first(where: { $0.name == store.selectedCategory }) {
@@ -75,6 +78,27 @@ struct CheckoutView: View {
                             }
                         }
                 }
+                .toastOverlay(store: store)
+            }
+            .alert("新增自訂商品（其他）", isPresented: $showCustomItemAlert) {
+                TextField("品名（例如：加購紙袋）", text: $customItemName)
+                TextField("單價（整數）", text: $customItemPrice)
+                    .keyboardType(.numberPad)
+                Button("加入購物車") {
+                    if let p = Int(customItemPrice.trimmingCharacters(in: .whitespacesAndNewlines)), p >= 0 {
+                        store.addCustomItem(name: customItemName, price: p)
+                    } else {
+                        store.showToast("請輸入有效單價金額", isError: true)
+                    }
+                    customItemName = ""
+                    customItemPrice = ""
+                }
+                Button("取消", role: .cancel) {
+                    customItemName = ""
+                    customItemPrice = ""
+                }
+            } message: {
+                Text("臨時商品將歸類於「其他」並納入結帳與報表統計。")
             }
         }
     }
@@ -82,9 +106,17 @@ struct CheckoutView: View {
     private var offlineBanner: some View {
         HStack(spacing: 8) {
             Image(systemName: "wifi.slash")
-            Text("與 NB55 主機連線中斷，已暫時鎖定結帳以避免超賣")
+            Text("與 NB55 主機離線，已鎖定結帳")
                 .font(.caption.weight(.semibold))
             Spacer()
+            Button("立即重連") {
+                Task { await store.reconnectNow(silent: false) }
+            }
+            .font(.caption.weight(.bold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Color.white.opacity(0.22))
+            .clipShape(Capsule())
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
@@ -114,6 +146,22 @@ struct CheckoutView: View {
                                         .stroke(selected ? Color.clear : Color(.separator), lineWidth: 0.5)
                                 )
                         }
+                    }
+
+                    Button {
+                        showCustomItemAlert = true
+                    } label: {
+                        Label("其他", systemImage: "plus")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color(.systemBackground))
+                            .foregroundStyle(Color.accentColor)
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .stroke(Color.accentColor.opacity(0.6), lineWidth: 0.8)
+                            )
                     }
                 }
                 .padding(.horizontal, 14)
@@ -255,6 +303,7 @@ struct ProductCardView: View {
 struct CartCheckoutPanel: View {
     @EnvironmentObject private var store: POSStore
     let onFinished: () -> Void
+    @State private var showConfirmCheckout = false
 
     var body: some View {
         ScrollView {
@@ -546,12 +595,7 @@ struct CartCheckoutPanel: View {
             }
 
             Button {
-                Task {
-                    await store.submitCheckout()
-                    if store.cart.isEmpty {
-                        onFinished()
-                    }
-                }
+                showConfirmCheckout = true
             } label: {
                 HStack {
                     if store.isSubmittingCheckout {
@@ -565,9 +609,34 @@ struct CartCheckoutPanel: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(store.cart.isEmpty || store.isSubmittingCheckout || store.isOffline)
+            .confirmationDialog("確認結帳並送出列印？", isPresented: $showConfirmCheckout, titleVisibility: .visible) {
+                Button("確認結帳 \(POSFormat.currency(store.cartTotal))（\(store.paymentMethod)）") {
+                    Task {
+                        await store.submitCheckout()
+                        if store.cart.isEmpty {
+                            onFinished()
+                        }
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text(checkoutConfirmSummary)
+            }
         }
         .padding(14)
         .background(Color(.systemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private var checkoutConfirmSummary: String {
+        var parts = ["共 \(store.cartItemCount) 件，應收 \(POSFormat.currency(store.cartTotal))（\(store.paymentMethod)）"]
+        if store.paymentMethod == "現金" {
+            if store.cashPaidText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                parts.append("實收剛好 \(POSFormat.currency(store.cartTotal))，找零 $0")
+            } else {
+                parts.append("實收 \(POSFormat.currency(store.cashPaidValue))，找零 \(POSFormat.currency(max(0, store.cashChange)))")
+            }
+        }
+        return parts.joined(separator: "\n")
     }
 }

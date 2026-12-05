@@ -290,6 +290,9 @@ struct ReportView: View {
                 countedCashText = ""
                 Task { await reloadReport() }
             }
+            .onChange(of: store.syncDataVersion) { _ in
+                Task { await reloadReport() }
+            }
         }
     }
 

@@ -10,7 +10,7 @@ enum POSAPIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidBaseURL:
-            return "伺服器網址格式無效，請輸入例如 https://192.168.1.100:8443"
+            return "伺服器網址格式無效，請輸入例如 https://192.168.1.100:8081"
         case .untrustedCertificate(let info):
             if info.isMismatch {
                 return "NB55 主機憑證指紋已變更，請重新核對指紋後再連線"
@@ -21,48 +21,108 @@ enum POSAPIError: LocalizedError {
         case .decodingError(let msg):
             return "伺服器回應解析失敗：\(msg)"
         case .networkError(let msg):
-            return "連線失敗：\(msg)"
+            return msg
         }
     }
 }
 
 final class POSAPIClient {
-    private let tlsDelegate = TLSClientDelegate()
-    private lazy var session: URLSession = {
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 15
-        cfg.timeoutIntervalForResource = 25
-        cfg.httpCookieAcceptPolicy = .always
-        cfg.httpShouldSetCookies = true
-        cfg.httpCookieStorage = .shared
-        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: cfg, delegate: tlsDelegate, delegateQueue: nil)
-    }()
+    static let defaultPort = 8081
 
-    private lazy var syncSession: URLSession = {
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 20
-        cfg.timeoutIntervalForResource = 25
-        cfg.httpCookieAcceptPolicy = .always
-        cfg.httpShouldSetCookies = true
-        cfg.httpCookieStorage = .shared
-        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: cfg, delegate: tlsDelegate, delegateQueue: nil)
-    }()
+    private var mainDelegate = TLSClientDelegate()
+    private var syncDelegate = TLSClientDelegate()
+    private var session: URLSession?
+    private var syncSession: URLSession?
 
     private var baseURL: URL?
+    private var currentHost: String = ""
+    private var currentPinnedFP: String = ""
+    private var isPrivateLanHost: Bool = false
 
-    func configure(baseURLString: String, pinnedFingerprint: String) throws {
-        var trimmed = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+    func configure(baseURLString: String, pinnedFingerprint: String, resetConnectionPool: Bool = true) throws {
+        let normalized = Self.normalizeBaseURLString(baseURLString)
+        guard let url = URL(string: normalized), let host = url.host, !host.isEmpty else {
+            throw POSAPIError.invalidBaseURL
+        }
+        self.baseURL = url
+        self.currentHost = host
+        self.currentPinnedFP = pinnedFingerprint
+        self.isPrivateLanHost = Self.isPrivateLAN(host: host)
+
+        if resetConnectionPool || session == nil || syncSession == nil {
+            resetSessions()
+        } else {
+            mainDelegate.configurePin(host: host, fingerprint: pinnedFingerprint)
+            syncDelegate.configurePin(host: host, fingerprint: pinnedFingerprint)
+        }
+    }
+
+    func resetSessions() {
+        session?.invalidateAndCancel()
+        syncSession?.invalidateAndCancel()
+
+        let newMainDel = TLSClientDelegate()
+        let newSyncDel = TLSClientDelegate()
+        newMainDel.configurePin(host: currentHost, fingerprint: currentPinnedFP)
+        newSyncDel.configurePin(host: currentHost, fingerprint: currentPinnedFP)
+        mainDelegate = newMainDel
+        syncDelegate = newSyncDel
+
+        let mainCfg = URLSessionConfiguration.ephemeral
+        mainCfg.timeoutIntervalForRequest = 12
+        mainCfg.timeoutIntervalForResource = 20
+        mainCfg.httpCookieAcceptPolicy = .always
+        mainCfg.httpShouldSetCookies = true
+        mainCfg.httpCookieStorage = .shared
+        mainCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        mainCfg.httpMaximumConnectionsPerHost = 3
+        mainCfg.allowsCellularAccess = !isPrivateLanHost
+        if #available(iOS 13.0, *) {
+            mainCfg.waitsForConnectivity = false
+        }
+        session = URLSession(configuration: mainCfg, delegate: newMainDel, delegateQueue: nil)
+
+        let syncCfg = URLSessionConfiguration.ephemeral
+        syncCfg.timeoutIntervalForRequest = 18
+        syncCfg.timeoutIntervalForResource = 24
+        syncCfg.httpCookieAcceptPolicy = .always
+        syncCfg.httpShouldSetCookies = true
+        syncCfg.httpCookieStorage = .shared
+        syncCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        syncCfg.httpMaximumConnectionsPerHost = 1
+        syncCfg.allowsCellularAccess = !isPrivateLanHost
+        if #available(iOS 13.0, *) {
+            syncCfg.waitsForConnectivity = false
+        }
+        syncSession = URLSession(configuration: syncCfg, delegate: newSyncDel, delegateQueue: nil)
+    }
+
+    static func normalizeBaseURLString(_ raw: String) -> String {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasSuffix("/") { trimmed.removeLast() }
         if !trimmed.lowercased().hasPrefix("https://") && !trimmed.lowercased().hasPrefix("http://") {
             trimmed = "https://" + trimmed
         }
-        guard let url = URL(string: trimmed), let host = url.host, !host.isEmpty else {
-            throw POSAPIError.invalidBaseURL
+        if var comps = URLComponents(string: trimmed), comps.port == nil, let h = comps.host, !h.isEmpty {
+            comps.port = defaultPort
+            return comps.string ?? trimmed
         }
-        self.baseURL = url
-        tlsDelegate.configurePin(host: host, fingerprint: pinnedFingerprint)
+        return trimmed
+    }
+
+    private static func isPrivateLAN(host: String) -> Bool {
+        let lower = host.lowercased()
+        if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" || lower.hasSuffix(".local") {
+            return true
+        }
+        if lower.hasPrefix("192.168.") || lower.hasPrefix("10.") || lower.hasPrefix("169.254.") || lower.hasPrefix("fe80:") {
+            return true
+        }
+        let parts = lower.split(separator: ".")
+        if parts.count == 4, parts[0] == "172", let second = Int(parts[1]), (16...31).contains(second) {
+            return true
+        }
+        return false
     }
 
     func clearCookies() {
@@ -74,13 +134,15 @@ final class POSAPIClient {
 
     // MARK: - Core Request Runner
 
-    private func makeRequest(path: String, method: String = "GET", body: Data? = nil, timeout: TimeInterval = 15) throws -> URLRequest {
+    private func makeRequest(path: String, method: String = "GET", body: Data? = nil, timeout: TimeInterval = 12) throws -> URLRequest {
         guard let base = baseURL, let url = URL(string: path, relativeTo: base) else {
             throw POSAPIError.invalidBaseURL
         }
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method
         req.setValue("fetch", forHTTPHeaderField: "X-Requested-With")
+        // NB55 WebServer always replies Connection: close; explicitly closing avoids stale keep-alive socket stalls
+        req.setValue("close", forHTTPHeaderField: "Connection")
         if body != nil {
             req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
             req.httpBody = body
@@ -89,20 +151,54 @@ final class POSAPIClient {
     }
 
     private func performRaw(_ req: URLRequest, useSyncSession: Bool = false) async throws -> (Data, HTTPURLResponse) {
-        let activeSession = useSyncSession ? syncSession : session
+        if session == nil || syncSession == nil {
+            resetSessions()
+        }
+        guard let activeSession = useSyncSession ? syncSession : session else {
+            throw POSAPIError.invalidBaseURL
+        }
+        let activeDelegate = useSyncSession ? syncDelegate : mainDelegate
+
         do {
             let (data, response) = try await activeSession.data(for: req)
             guard let http = response as? HTTPURLResponse else {
-                throw POSAPIError.networkError("非預期的回應格式")
+                throw POSAPIError.networkError("非預期的伺服器回應格式")
             }
             return (data, http)
         } catch let err as POSAPIError {
             throw err
-        } catch {
-            if let untrusted = tlsDelegate.consumeLastUntrusted() {
+        } catch let urlErr as URLError {
+            if let untrusted = activeDelegate.consumeLastUntrusted() {
                 throw POSAPIError.untrustedCertificate(untrusted)
             }
-            throw POSAPIError.networkError(error.localizedDescription)
+            if urlErr.code == .cancelled {
+                throw CancellationError()
+            }
+            throw POSAPIError.networkError(Self.friendlyNetworkError(urlErr, isLan: isPrivateLanHost))
+        } catch {
+            if let untrusted = activeDelegate.consumeLastUntrusted() {
+                throw POSAPIError.untrustedCertificate(untrusted)
+            }
+            throw POSAPIError.networkError("連線失敗：\(error.localizedDescription)")
+        }
+    }
+
+    private static func friendlyNetworkError(_ err: URLError, isLan: Bool) -> String {
+        switch err.code {
+        case .timedOut:
+            return isLan
+                ? "連線逾時，請確認已連上攤位 Wi-Fi 且 NB55 網頁主機已啟動"
+                : "連線逾時，請檢查網路狀態"
+        case .cannotConnectToHost, .cannotFindHost:
+            return isLan
+                ? "無法連上 NB55 主機，請檢查 IP／埠號（預設 8081）與 iOS「設定 → SITCON POS → 區域網路」權限"
+                : "無法連線至伺服器，請檢查網址與埠號"
+        case .notConnectedToInternet:
+            return "目前未連接 Wi-Fi，請確認 iPhone 已連上攤位無線網路"
+        case .networkConnectionLost:
+            return "與 NB55 主機的連線中斷，請稍候重試"
+        default:
+            return "連線失敗：\(err.localizedDescription)"
         }
     }
 
@@ -110,7 +206,7 @@ final class POSAPIClient {
         path: String,
         method: String = "GET",
         payload: Encodable? = nil,
-        timeout: TimeInterval = 15,
+        timeout: TimeInterval = 12,
         useSyncSession: Bool = false
     ) async throws -> T {
         let bodyData: Data?
@@ -150,24 +246,24 @@ final class POSAPIClient {
 
     // MARK: - Auth & Health
 
-    func fetchInfo() async throws -> POSInfo {
-        try await sendJSON(path: "/api/info")
+    func fetchInfo(timeout: TimeInterval = 6) async throws -> POSInfo {
+        try await sendJSON(path: "/api/info", timeout: timeout)
     }
 
     func submitPin(_ pin: String) async throws -> BasicResponse {
-        try await sendJSON(path: "/api/auth", method: "POST", payload: ["pin": pin])
+        try await sendJSON(path: "/api/auth", method: "POST", payload: ["pin": pin], timeout: 8)
     }
 
     func requestWebLogin() async throws -> WebLoginRequestResponse {
-        try await sendJSON(path: "/api/web-login/request", method: "POST", payload: EmptyPayload())
+        try await sendJSON(path: "/api/web-login/request", method: "POST", payload: EmptyPayload(), timeout: 8)
     }
 
     func pollWebLoginStatus(reqId: String) async throws -> WebLoginStatusResponse {
-        try await sendJSON(path: "/api/web-login/status", method: "POST", payload: ["reqId": reqId])
+        try await sendJSON(path: "/api/web-login/status", method: "POST", payload: ["reqId": reqId], timeout: 6)
     }
 
     func logout() async throws -> BasicResponse {
-        try await sendJSON(path: "/api/web-login/logout", method: "POST", payload: EmptyPayload())
+        try await sendJSON(path: "/api/web-login/logout", method: "POST", payload: EmptyPayload(), timeout: 5)
     }
 
     func ping() async throws -> PingResponse {
@@ -175,7 +271,7 @@ final class POSAPIClient {
     }
 
     func syncLongPoll(since: Int64, wait: Int = 12) async throws -> SyncResponse {
-        try await sendJSON(path: "/api/sync?since=\(since)&wait=\(wait)", timeout: 20, useSyncSession: true)
+        try await sendJSON(path: "/api/sync?since=\(since)&wait=\(wait)", timeout: 18, useSyncSession: true)
     }
 
     // MARK: - Checkout & Coupons
@@ -185,11 +281,11 @@ final class POSAPIClient {
             let code: String
             let subtotal: Int
         }
-        return try await sendJSON(path: "/api/coupon/check", method: "POST", payload: Body(code: code, subtotal: subtotal))
+        return try await sendJSON(path: "/api/coupon/check", method: "POST", payload: Body(code: code, subtotal: subtotal), timeout: 8)
     }
 
     func checkout(_ request: CheckoutRequest) async throws -> CheckoutResponse {
-        try await sendJSON(path: "/api/checkout", method: "POST", payload: request, timeout: 20)
+        try await sendJSON(path: "/api/checkout", method: "POST", payload: request, timeout: 18)
     }
 
     // MARK: - Orders
@@ -203,7 +299,7 @@ final class POSAPIClient {
         }
         comps.queryItems = items
         let path = comps.string ?? "/api/orders?limit=\(limit)"
-        return try await sendJSON(path: path)
+        return try await sendJSON(path: path, timeout: 10)
     }
 
     func fetchOrderPreviewPNG(orderId: Int64, label: String) async throws -> Data {
@@ -213,7 +309,7 @@ final class POSAPIClient {
             URLQueryItem(name: "id", value: "\(orderId)"),
             URLQueryItem(name: "label", value: label)
         ]
-        let req = try makeRequest(path: comps.string ?? "/api/order/preview?id=\(orderId)")
+        let req = try makeRequest(path: comps.string ?? "/api/order/preview?id=\(orderId)", timeout: 10)
         let (data, http) = try await performRaw(req)
         guard (200...299).contains(http.statusCode) else {
             throw POSAPIError.httpError(status: http.statusCode, message: "無法載入收據預覽", needPin: false, needWebLogin: false, errorCode: nil)
@@ -226,7 +322,7 @@ final class POSAPIClient {
             let id: Int64
             let label: String
         }
-        return try await sendJSON(path: "/api/order/print", method: "POST", payload: Body(id: id, label: label))
+        return try await sendJSON(path: "/api/order/print", method: "POST", payload: Body(id: id, label: label), timeout: 15)
     }
 
     func voidOrder(id: Int64, reason: String, print: Bool) async throws -> VoidOrderResponse {
@@ -235,7 +331,7 @@ final class POSAPIClient {
             let reason: String
             let print: Bool
         }
-        return try await sendJSON(path: "/api/order/void", method: "POST", payload: Body(id: id, reason: reason, print: print))
+        return try await sendJSON(path: "/api/order/void", method: "POST", payload: Body(id: id, reason: reason, print: print), timeout: 15)
     }
 
     // MARK: - Reports & Shifts
@@ -251,12 +347,12 @@ final class POSAPIClient {
             q.append(URLQueryItem(name: "terminal", value: terminal))
         }
         comps.queryItems = q
-        return try await sendJSON(path: comps.string ?? "/api/report?mode=\(mode)")
+        return try await sendJSON(path: comps.string ?? "/api/report?mode=\(mode)", timeout: 10)
     }
 
     func updateCashFloat(_ cashFloat: Int) async throws -> BasicResponse {
         struct Body: Encodable { let cashFloat: Int }
-        return try await sendJSON(path: "/api/report/cash-float", method: "POST", payload: Body(cashFloat: cashFloat))
+        return try await sendJSON(path: "/api/report/cash-float", method: "POST", payload: Body(cashFloat: cashFloat), timeout: 8)
     }
 
     func printReport(mode: String, shift: String, terminal: String, cashFloat: Int?, countedCash: Int?) async throws -> PrintReportResponse {
@@ -270,16 +366,17 @@ final class POSAPIClient {
         return try await sendJSON(
             path: "/api/report/print",
             method: "POST",
-            payload: Body(mode: mode, shift: shift, terminal: terminal, cashFloat: cashFloat, countedCash: countedCash)
+            payload: Body(mode: mode, shift: shift, terminal: terminal, cashFloat: cashFloat, countedCash: countedCash),
+            timeout: 18
         )
     }
 
     func handoverShift() async throws -> ShiftActionResponse {
-        try await sendJSON(path: "/api/shift/handover", method: "POST", payload: EmptyPayload())
+        try await sendJSON(path: "/api/shift/handover", method: "POST", payload: EmptyPayload(), timeout: 10)
     }
 
     func setShift(_ shift: String) async throws -> ShiftActionResponse {
-        try await sendJSON(path: "/api/shift", method: "POST", payload: ["shift": shift])
+        try await sendJSON(path: "/api/shift", method: "POST", payload: ["shift": shift], timeout: 10)
     }
 
     // MARK: - Admin & Printer
@@ -290,11 +387,11 @@ final class POSAPIClient {
             let name: String
             let delta: Int
         }
-        return try await sendJSON(path: "/api/restock", method: "POST", payload: Body(cat: cat, name: name, delta: delta))
+        return try await sendJSON(path: "/api/restock", method: "POST", payload: Body(cat: cat, name: name, delta: delta), timeout: 10)
     }
 
     func testPrint(label: String = "收執聯") async throws -> TestPrintResponse {
-        try await sendJSON(path: "/api/printer/test", method: "POST", payload: ["label": label])
+        try await sendJSON(path: "/api/printer/test", method: "POST", payload: ["label": label], timeout: 15)
     }
 }
 

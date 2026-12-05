@@ -431,12 +431,16 @@ struct TestPrintResponse: Decodable {
 // MARK: - Formatting Helpers
 
 enum POSFormat {
+    private static let decimalFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        return f
+    }()
+
     static func currency(_ value: Int) -> String {
         let sign = value < 0 ? "-" : ""
         let absVal = abs(value)
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        let formatted = f.string(from: NSNumber(value: absVal)) ?? "\(absVal)"
+        let formatted = decimalFormatter.string(from: NSNumber(value: absVal)) ?? "\(absVal)"
         return "\(sign)$\(formatted)"
     }
 }

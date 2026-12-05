@@ -5,7 +5,8 @@
 ## 核心特色
 
 - **CoreNFC 原生感應會眾名牌**：直接以 iPhone 頂端感應 7-byte NTAG 會眾名牌（Safari 網頁版在 iOS 上無法存取 NFC），自動填入 `badgeUid` 驗證每人限領資格；iPad 或無 NFC 裝置亦提供手動輸入備援。
-- **TLS SHA-256 憑證指紋綁定（免安裝描述檔）**：首次連線自動擷取 NB55 主機憑證 SHA-256 指紋供人工核對綁定，後續連線嚴格驗證指紋防範中間人攻擊，不再出現 Safari 憑證警告。
+- **區網自動探索（Bonjour / mDNS）**：與 NB55 同 Wi-Fi 時自動偵測現場主機，點一下即可連線，免手動輸入 IP 與埠號（預設埠 `8081`）。
+- **TLS SHA-256 憑證指紋綁定（免安裝描述檔）**：首次連線自動擷取 NB55 主機憑證 SHA-256 指紋供人工核對綁定，後續連線嚴格驗證指紋防範中間人攻擊，不再出現 Safari 憑證警告；私網 IP 自動停用行動網路搶路由（避免熱點無外網時被 5G/LTE 干擾）。
 - **完整雙端同步與防超賣機制**：
   - 3 秒輕量心跳（`/api/ping`）偵測離線並即時鎖定結帳按鈕。
   - 12 秒長輪詢同步（`/api/sync`）即時更新庫存、折扣碼、印表機狀態與現行班別。
@@ -32,13 +33,13 @@
    open SITCONMerchPOS.xcodeproj
    ```
 3. 於 Xcode 左側點選 `SITCONMerchPOS` Target → **Signing & Capabilities**：
-   - 選擇你的 Apple Developer Team（免費個人 Apple ID 即可安裝實機測試；若使用免費帳號，請注意免費帳號不支援 `Near Field Communication Tag Reading` capability，可暫時移除該 capability 以體驗其餘功能，或使用付費開發者帳號啟用完整 CoreNFC）。
+   - 選擇你的 Apple Developer Team（預設設定已相容免費個人 Apple ID，直接可編譯安裝實機；若使用付費開發者帳號並需要 iPhone CoreNFC 感應名牌，點 `+ Capability` 加入 **Near Field Communication Tag Reading** 即可）。
    - 若 Bundle Identifier 衝突，將 `org.sitcon.merch.ios` 改為你的專屬 ID。
 4. 連接 iPhone / iPad 並按 **⌘R** 編譯安裝。
 
 ## 連線至 NB55 流程
 
 1. 確認 iPhone / iPad 與 NB55 連在同一個攤位 Wi-Fi（或 NB55 熱點）。
-2. 在 App 輸入 NB55 顯示的 HTTPS 網址（例如 `https://192.168.1.100:8443`）與本機收銀台名稱（例如 `iPhone-A台`）。
+2. 開啟 App 後可從「自動偵測現場 NB55 主機」直接點選主機，或手動輸入 NB55 顯示的 HTTPS 網址（例如 `https://192.168.1.100:8081`，僅輸入 IP 會自動補上 `:8081`）與本機收銀台名稱（例如 `iPhone-A台`）。
 3. 首次連線時核對 NB55 螢幕上的 TLS SHA-256 指紋並點擊「信任此主機並連線」。
-4. 若有設定存取碼則輸入存取碼，接著於 NB55 核對 6 位數驗證碼並點選「核准登入」即可開始收銀。
+4. 若有設定存取碼則輸入存取碼，接著於 NB55 核對 4 位數驗證碼並點選「核准登入」即可開始收銀。

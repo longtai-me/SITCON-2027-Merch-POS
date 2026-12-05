@@ -7,22 +7,36 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
+import android.util.Log;
 
 import java.util.List;
 
 /**
  * SITCON 2027 紀念品攤位網頁主機前景服務：
  * 預設關閉，無 BOOT_COMPLETED；僅在使用者於 NB55「設定」手動開啟時才啟動（預設埠 8081）。
+ * 運作期間持有 PARTIAL_WAKE_LOCK 與低延遲 WifiLock 避免螢幕休眠造成 iOS／網頁連線逾時，
+ * 並透過 mDNS（_sitconpos._tcp.）廣播供區網內 iOS 收銀端自動探索。
  */
 public class WebHostService extends Service {
     public static final String ACTION_START = "org.sitcon.merch.WEB_START";
     public static final String ACTION_RESTART = "org.sitcon.merch.WEB_RESTART";
     public static final String ACTION_STOP = "org.sitcon.merch.WEB_STOP";
 
+    private static final String TAG = "SitconWebHost";
     private static final String CHANNEL_ID = "sitcon_merch_web_host";
     private static final int NOTIF_ID = 2027;
+    private static final String NSD_SERVICE_TYPE = "_sitconpos._tcp.";
+
+    private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
+    private NsdManager nsdManager;
+    private NsdManager.RegistrationListener nsdListener;
 
     public static void start(Context c) {
         Intent it = new Intent(c, WebHostService.class);
@@ -53,19 +67,29 @@ public class WebHostService extends Service {
         String action = intent != null ? intent.getAction() : ACTION_START;
         AppCore core = AppCore.get(this);
         if (ACTION_STOP.equals(action)) {
+            unregisterNsd();
+            releaseLocks();
             core.stopWebServer();
             stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
         }
         startForeground(NOTIF_ID, buildNotification(core));
+        acquireLocks();
         try {
-            if (ACTION_RESTART.equals(action)) core.restartWebServer();
-            else core.startWebServer();
+            if (ACTION_RESTART.equals(action)) {
+                unregisterNsd();
+                core.restartWebServer();
+            } else {
+                core.startWebServer();
+            }
+            registerNsd(core);
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) nm.notify(NOTIF_ID, buildNotification(core));
         } catch (Exception e) {
             core.setWebError(e.getMessage());
+            unregisterNsd();
+            releaseLocks();
             stopForeground(true);
             stopSelf();
         }
@@ -73,8 +97,92 @@ public class WebHostService extends Service {
     }
 
     @Override public void onDestroy() {
+        unregisterNsd();
+        releaseLocks();
         AppCore.get(this).stopWebServer();
         super.onDestroy();
+    }
+
+    private void acquireLocks() {
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sitcon:WebHostWakeLock");
+                    wakeLock.setReferenceCounted(false);
+                }
+            }
+            if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire();
+        } catch (Exception e) {
+            Log.w(TAG, "acquire wakeLock failed: " + e.getMessage());
+        }
+        try {
+            if (wifiLock == null) {
+                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+                if (wm != null) {
+                    int mode = Build.VERSION.SDK_INT >= 29
+                            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                            : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    wifiLock = wm.createWifiLock(mode, "sitcon:WebHostWifiLock");
+                    wifiLock.setReferenceCounted(false);
+                }
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) wifiLock.acquire();
+        } catch (Exception e) {
+            Log.w(TAG, "acquire wifiLock failed: " + e.getMessage());
+        }
+    }
+
+    private void releaseLocks() {
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+        } catch (Exception ignored) {}
+        wifiLock = null;
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Exception ignored) {}
+        wakeLock = null;
+    }
+
+    private void registerNsd(AppCore core) {
+        unregisterNsd();
+        try {
+            NsdManager mgr = (NsdManager) getSystemService(NSD_SERVICE);
+            if (mgr == null) return;
+            NsdServiceInfo info = new NsdServiceInfo();
+            String term = core.nb55TerminalName();
+            String safeTerm = (term == null || term.trim().isEmpty()) ? "NB55" : term.trim();
+            info.setServiceName("SITCON-POS-" + safeTerm);
+            info.setServiceType(NSD_SERVICE_TYPE);
+            info.setPort(core.getWebPort());
+            info.setAttribute("tls", (core.isWebTlsActive() || core.webTlsEnabled()) ? "1" : "0");
+            info.setAttribute("ver", AppCore.APP_VERSION);
+            NsdManager.RegistrationListener listener = new NsdManager.RegistrationListener() {
+                @Override public void onServiceRegistered(NsdServiceInfo serviceInfo) {
+                    Log.i(TAG, "mDNS registered: " + serviceInfo.getServiceName());
+                }
+                @Override public void onRegistrationFailed(NsdServiceInfo serviceInfo, int errorCode) {
+                    Log.w(TAG, "mDNS register failed: " + errorCode);
+                }
+                @Override public void onServiceUnregistered(NsdServiceInfo serviceInfo) {}
+                @Override public void onUnregistrationFailed(NsdServiceInfo serviceInfo, int errorCode) {}
+            };
+            nsdManager = mgr;
+            nsdListener = listener;
+            mgr.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener);
+        } catch (Exception e) {
+            Log.w(TAG, "registerNsd error: " + e.getMessage());
+        }
+    }
+
+    private void unregisterNsd() {
+        if (nsdManager != null && nsdListener != null) {
+            try {
+                nsdManager.unregisterService(nsdListener);
+            } catch (Exception ignored) {}
+        }
+        nsdListener = null;
+        nsdManager = null;
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }

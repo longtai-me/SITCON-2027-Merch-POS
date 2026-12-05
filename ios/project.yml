@@ -44,22 +44,20 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NFCReaderUsageDescription: 用於感應 SITCON 會眾 NTAG 名牌，驗證每人限領紀念品資格。
-        NSLocalNetworkUsageDescription: 用於透過區域網路 HTTPS 連線至現場 NB55 紀念品攤位收銀主機。
+        NSLocalNetworkUsageDescription: 用於透過區域網路 HTTPS 連線與自動探索現場 NB55 紀念品攤位收銀主機。
+        NSBonjourServices:
+          - _sitconpos._tcp
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         ITSAppUsesNonExemptEncryption: false
-    entitlements:
-      path: SITCONMerchPOS.entitlements
-      properties:
-        com.apple.developer.nfc.readersession.formats:
-          - TAG
-          - NDEF
+    # 注意：CoreNFC entitlement 僅限付費 Apple Developer Program 帳號簽署；
+    # 免費個人帳號（Personal Team）預設不啟用 entitlements 以避免簽章失敗。
+    # 付費帳號可於 Xcode → Signing & Capabilities 手動加入 Near Field Communication Tag Reading。
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.sitcon.merch.ios
         PRODUCT_NAME: SITCONMerchPOS
         INFOPLIST_FILE: Resources/Info.plist
-        CODE_SIGN_ENTITLEMENTS: SITCONMerchPOS.entitlements
         ENABLE_PREVIEWS: YES
 
 schemes:
