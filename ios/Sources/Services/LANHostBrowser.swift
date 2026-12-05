@@ -255,22 +255,40 @@ final class LANHostBrowser: NSObject, ObservableObject {
             return immediateHits
         }
 
-        var pfds = pending.map { pollfd(fd: $0.fd, events: Int16(POLLOUT), revents: 0) }
-        let ready = pfds.withUnsafeMutableBufferPointer { buf -> Int32 in
-            Darwin.poll(buf.baseAddress, nfds_t(buf.count), timeoutMs)
-        }
-        guard ready > 0 else { return immediateHits }
-
         var hits = immediateHits
-        for i in 0..<pfds.count {
-            let rev = pfds[i].revents
-            if (rev & Int16(POLLOUT)) != 0 && (rev & Int16(POLLERR | POLLHUP | POLLNVAL)) == 0 {
-                var soErr: Int32 = 0
-                var len = socklen_t(MemoryLayout<Int32>.size)
-                if getsockopt(pfds[i].fd, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 && soErr == 0 {
-                    hits.append((pending[i].ip, pending[i].port))
-                }
+        var remaining = pending
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+
+        while !remaining.isEmpty {
+            let remMs = Int32(max(0, deadline.timeIntervalSinceNow * 1000.0))
+            if remMs <= 0 { break }
+
+            var pfds = remaining.map { pollfd(fd: $0.fd, events: Int16(POLLOUT), revents: 0) }
+            let ready = pfds.withUnsafeMutableBufferPointer { buf -> Int32 in
+                Darwin.poll(buf.baseAddress, nfds_t(buf.count), remMs)
             }
+            if ready <= 0 { break }
+
+            var nextRemaining: [PendingSock] = []
+            nextRemaining.reserveCapacity(remaining.count)
+            for i in 0..<pfds.count {
+                let rev = pfds[i].revents
+                if rev == 0 {
+                    nextRemaining.append(remaining[i])
+                    continue
+                }
+                if (rev & Int16(POLLOUT)) != 0 && (rev & Int16(POLLERR | POLLHUP | POLLNVAL)) == 0 {
+                    var soErr: Int32 = 0
+                    var len = socklen_t(MemoryLayout<Int32>.size)
+                    if getsockopt(pfds[i].fd, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 && soErr == 0 {
+                        hits.append((remaining[i].ip, remaining[i].port))
+                    }
+                }
+                // Close finished socket immediately and exclude from remaining
+                Darwin.close(remaining[i].fd)
+            }
+            remaining = nextRemaining
+            pending = nextRemaining
         }
         return hits
     }

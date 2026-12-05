@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
@@ -72,8 +73,6 @@ public class PosApiClient {
     private volatile String pinnedHost = "";
     private volatile String pinnedFp = "";
     private final Map<String, String> cookies = new LinkedHashMap<String, String>();
-    private final Object certLock = new Object();
-    private UntrustedCertException lastUntrusted;
 
     public synchronized void configure(String rawBaseUrl, String fingerprint) throws IOException {
         String norm = normalizeBaseUrl(rawBaseUrl);
@@ -81,12 +80,13 @@ public class PosApiClient {
         if (u.getHost() == null || u.getHost().trim().isEmpty()) {
             throw new IOException("伺服器網址格式無效，請輸入例如 https://192.168.1.100:8081");
         }
-        this.baseUrl = norm;
-        this.pinnedHost = u.getHost().toLowerCase(Locale.US);
-        this.pinnedFp = normalizeFingerprint(fingerprint);
-        synchronized (certLock) {
-            lastUntrusted = null;
+        String newHost = u.getHost().toLowerCase(Locale.US);
+        if (!newHost.equalsIgnoreCase(this.pinnedHost) || !norm.equals(this.baseUrl)) {
+            cookies.clear();
         }
+        this.baseUrl = norm;
+        this.pinnedHost = newHost;
+        this.pinnedFp = normalizeFingerprint(fingerprint);
     }
 
     public String getBaseUrl() {
@@ -139,7 +139,7 @@ public class PosApiClient {
         return sb.toString();
     }
 
-    private SSLSocketFactory buildPinnedSslFactory(final String targetHost) throws Exception {
+    private SSLSocketFactory buildPinnedSslFactory(final String targetHost, final AtomicReference<UntrustedCertException> untrustedOut) throws Exception {
         final String expHost = this.pinnedHost;
         final String expFp = this.pinnedFp;
         X509TrustManager tm = new X509TrustManager() {
@@ -157,14 +157,10 @@ public class PosApiClient {
                 }
                 if (expFp != null && expFp.length() > 0 && (expHost.isEmpty() || expHost.equalsIgnoreCase(targetHost))) {
                     if (actualFp.equals(expFp)) return;
-                    synchronized (certLock) {
-                        lastUntrusted = new UntrustedCertException(targetHost, actualFp, true, expFp);
-                    }
+                    untrustedOut.set(new UntrustedCertException(targetHost, actualFp, true, expFp));
                     throw new CertificateException("TLS fingerprint mismatch");
                 }
-                synchronized (certLock) {
-                    lastUntrusted = new UntrustedCertException(targetHost, actualFp, false, null);
-                }
+                untrustedOut.set(new UntrustedCertException(targetHost, actualFp, false, null));
                 throw new CertificateException("TLS certificate not yet trusted");
             }
         };
@@ -173,12 +169,14 @@ public class PosApiClient {
         return sc.getSocketFactory();
     }
 
-    private synchronized String buildCookieHeader() {
+    private synchronized String buildCookieHeader(boolean isHttps) {
         if (cookies.isEmpty()) return "";
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, String> e : cookies.entrySet()) {
+            String name = e.getKey();
+            if (!isHttps && name != null && name.startsWith("__Host-")) continue;
             if (sb.length() > 0) sb.append("; ");
-            sb.append(e.getKey()).append('=').append(e.getValue());
+            sb.append(name).append('=').append(e.getValue());
         }
         return sb.toString();
     }
@@ -209,13 +207,15 @@ public class PosApiClient {
         IOException lastErr = null;
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             HttpURLConnection conn = null;
+            final AtomicReference<UntrustedCertException> untrustedRef = new AtomicReference<UntrustedCertException>(null);
             try {
-                synchronized (certLock) { lastUntrusted = null; }
                 URL url = new URL(baseUrl + path);
+                boolean isHttps = "https".equalsIgnoreCase(url.getProtocol());
                 conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
                 if (conn instanceof HttpsURLConnection) {
                     HttpsURLConnection https = (HttpsURLConnection) conn;
-                    https.setSSLSocketFactory(buildPinnedSslFactory(url.getHost()));
+                    https.setSSLSocketFactory(buildPinnedSslFactory(url.getHost(), untrustedRef));
                     https.setHostnameVerifier(new HostnameVerifier() {
                         @Override public boolean verify(String hostname, SSLSession session) {
                             return hostname != null && hostname.equalsIgnoreCase(url.getHost());
@@ -227,7 +227,8 @@ public class PosApiClient {
                 conn.setReadTimeout(readMs);
                 conn.setUseCaches(false);
                 conn.setRequestProperty("X-Requested-With", "fetch");
-                String ck = buildCookieHeader();
+                conn.setRequestProperty("Connection", "close");
+                String ck = buildCookieHeader(isHttps);
                 if (ck.length() > 0) conn.setRequestProperty("Cookie", ck);
 
                 if (body != null) {
@@ -263,11 +264,7 @@ public class PosApiClient {
             } catch (ApiHttpException ahe) {
                 throw ahe;
             } catch (Exception e) {
-                UntrustedCertException uce;
-                synchronized (certLock) {
-                    uce = lastUntrusted;
-                    lastUntrusted = null;
-                }
+                UntrustedCertException uce = untrustedRef.get();
                 if (uce != null) throw uce;
                 lastErr = (e instanceof IOException) ? (IOException) e : new IOException(e.getMessage(), e);
                 if (attempt < maxAttempts) {
@@ -322,7 +319,7 @@ public class PosApiClient {
 
     public JSONObject pollWebLoginStatus(String reqId) throws IOException {
         try {
-            return requestJson("POST", "/api/web-login/status", new JSONObject().put("reqId", reqId), 5000, 6000, true);
+            return requestJson("POST", "/api/web-login/status", new JSONObject().put("reqId", reqId), 5000, 6000, false);
         } catch (IOException e) { throw e; } catch (Exception e) { throw new IOException(e); }
     }
 

@@ -19,8 +19,10 @@ import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -64,6 +66,8 @@ public class LanHostDiscovery {
     private ExecutorService scanPool;
     private NsdManager nsdManager;
     private NsdManager.DiscoveryListener discoveryListener;
+    private final Queue<NsdServiceInfo> resolveQueue = new LinkedList<NsdServiceInfo>();
+    private boolean resolvingNsd = false;
     private Listener listener;
 
     public LanHostDiscovery(Context context) {
@@ -87,6 +91,10 @@ public class LanHostDiscovery {
             try { nsdManager.stopServiceDiscovery(discoveryListener); } catch (Exception ignored) {}
         }
         discoveryListener = null;
+        synchronized (resolveQueue) {
+            resolveQueue.clear();
+            resolvingNsd = false;
+        }
         if (scanPool != null) {
             try { scanPool.shutdownNow(); } catch (Exception ignored) {}
             scanPool = null;
@@ -126,13 +134,44 @@ public class LanHostDiscovery {
                 @Override public void onDiscoveryStarted(String regType) {}
                 @Override public void onServiceFound(NsdServiceInfo service) {
                     if (!active.get()) return;
+                    synchronized (resolveQueue) {
+                        resolveQueue.offer(service);
+                        if (!resolvingNsd) {
+                            resolvingNsd = true;
+                            resolveNextNsdLocked(mgr);
+                        }
+                    }
+                }
+                @Override public void onServiceLost(NsdServiceInfo service) {}
+                @Override public void onDiscoveryStopped(String serviceType) {}
+                @Override public void onStartDiscoveryFailed(String serviceType, int errorCode) {}
+                @Override public void onStopDiscoveryFailed(String serviceType, int errorCode) {}
+            };
+            mgr.discoverServices("_sitconpos._tcp.", NsdManager.PROTOCOL_DNS_SD, discoveryListener);
+        } catch (Exception ignored) {}
+    }
+
+    private void resolveNextNsdLocked(final NsdManager mgr) {
+        if (!active.get()) {
+            resolveQueue.clear();
+            resolvingNsd = false;
+            return;
+        }
+        NsdServiceInfo next = resolveQueue.poll();
+        if (next == null) {
+            resolvingNsd = false;
+            return;
+        }
+        try {
+            mgr.resolveService(next, new NsdManager.ResolveListener() {
+                @Override public void onResolveFailed(NsdServiceInfo si, int errorCode) {
+                    synchronized (resolveQueue) { resolveNextNsdLocked(mgr); }
+                }
+                @Override public void onServiceResolved(NsdServiceInfo si) {
                     try {
-                        mgr.resolveService(service, new NsdManager.ResolveListener() {
-                            @Override public void onResolveFailed(NsdServiceInfo si, int errorCode) {}
-                            @Override public void onServiceResolved(NsdServiceInfo si) {
-                                if (!active.get() || si.getHost() == null) return;
-                                String ip = si.getHost().getHostAddress();
-                                if (ip == null || ip.isEmpty() || "127.0.0.1".equals(ip)) return;
+                        if (active.get() && si.getHost() instanceof Inet4Address) {
+                            String ip = si.getHost().getHostAddress();
+                            if (ip != null && !ip.isEmpty() && !"127.0.0.1".equals(ip)) {
                                 int port = si.getPort() > 0 ? si.getPort() : PosApiClient.DEFAULT_PORT;
                                 boolean tls = true;
                                 String ver = "";
@@ -145,16 +184,15 @@ public class LanHostDiscovery {
                                 }
                                 upsert(new DiscoveredHost(si.getServiceName(), ip, port, tls, ver), false);
                             }
-                        });
-                    } catch (Exception ignored) {}
+                        }
+                    } finally {
+                        synchronized (resolveQueue) { resolveNextNsdLocked(mgr); }
+                    }
                 }
-                @Override public void onServiceLost(NsdServiceInfo service) {}
-                @Override public void onDiscoveryStopped(String serviceType) {}
-                @Override public void onStartDiscoveryFailed(String serviceType, int errorCode) {}
-                @Override public void onStopDiscoveryFailed(String serviceType, int errorCode) {}
-            };
-            mgr.discoverServices("_sitconpos._tcp.", NsdManager.PROTOCOL_DNS_SD, discoveryListener);
-        } catch (Exception ignored) {}
+            });
+        } catch (Exception e) {
+            resolveNextNsdLocked(mgr);
+        }
     }
 
     private void startFastTcpScan(final String preferredUrl) {
@@ -207,6 +245,8 @@ public class LanHostDiscovery {
                     }
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
+                } finally {
+                    pool.shutdown();
                 }
             }
         });

@@ -2431,14 +2431,18 @@ public class AppCore {
     }
 
     public int printOrder(Db.Order o, String label, String customFooter, String printerTarget) throws Exception {
+        return printOrderAtomic(o, label, customFooter, printerTarget).rc;
+    }
+
+    public Printer.PrintResult printOrderAtomic(Db.Order o, String label, String customFooter, String printerTarget) throws Exception {
         String normTarget = Printer.normalizeTarget(printerTarget);
-        if (Printer.MODE_NONE.equals(normTarget)) return 0;
+        if (Printer.MODE_NONE.equals(normTarget)) return new Printer.PrintResult(0, "", "");
         boolean isStub = isStubLabel(label);
         String f = isStub ? "" : (customFooter != null ? customFooter : footer());
         String targetMode = normTarget.length() > 0
                 ? normTarget
                 : (isStub ? printer.effectiveStubMode() : printer.getMode());
-        return printer.printWithMode(
+        return printer.printWithModeAtomic(
                 ReceiptRenderer.render(o, label, ORG, f, logoBw, testWatermarkEnabled(), printer.getDensity()),
                 targetMode);
     }
@@ -2452,10 +2456,14 @@ public class AppCore {
     }
 
     public int printReport(Report r, String cashierName, int openFloat, int countedCash, String printerTarget) throws Exception {
+        return printReportAtomic(r, cashierName, openFloat, countedCash, printerTarget).rc;
+    }
+
+    public Printer.PrintResult printReportAtomic(Report r, String cashierName, int openFloat, int countedCash, String printerTarget) throws Exception {
         String normTarget = Printer.normalizeTarget(printerTarget);
-        if (Printer.MODE_NONE.equals(normTarget)) return 0;
+        if (Printer.MODE_NONE.equals(normTarget)) return new Printer.PrintResult(0, "", "");
         String targetMode = normTarget.length() > 0 ? normTarget : printer.getMode();
-        return printer.printWithMode(
+        return printer.printWithModeAtomic(
                 ReceiptRenderer.renderDoc(buildReportOps(r, cashierName, openFloat, countedCash), logoBw, testWatermarkEnabled(), printer.getDensity()),
                 targetMode);
     }

@@ -1000,13 +1000,12 @@ public class WebServer {
                 String fallback = o.voided ? "作廢單" : "收執聯・補印";
                 String label = AppCore.normalizeReceiptLabel(j.optString("label", fallback), fallback);
                 String f = AppCore.isStubLabel(label) ? "" : core.footer();
-                int rc = core.printOrder(o, label, f, printerTarget);
-                String note = core.printer.consumeLastPrintNote();
-                String via = Printer.viaLabel(core.printer.getLastPrintedVia());
+                Printer.PrintResult pr = core.printOrderAtomic(o, label, f, printerTarget);
+                String via = Printer.viaLabel(pr.via);
                 String viaSuffix = via.length() > 0 ? ("〔" + via + "〕") : "";
-                if (rc != 0) sendJson(out, 500, errJson(Printer.explain(rc)));
+                if (pr.rc != 0) sendJson(out, 500, errJson(Printer.explain(pr.rc)));
                 else sendJson(out, 200, new JSONObject().put("ok", true)
-                        .put("message", "已列印 " + o.no + "（" + label + "）" + viaSuffix + note)
+                        .put("message", "已列印 " + o.no + "（" + label + "）" + viaSuffix + pr.note)
                         .put("printer", buildPrinterJson()));
                 return;
             }
@@ -1023,9 +1022,8 @@ public class WebServer {
                 String printMsg = "";
                 if (doPrint && !Printer.MODE_NONE.equals(printerTarget)) {
                     try {
-                        int rc = core.printOrder(o, "作廢單", core.footer(), printerTarget);
-                        String fn = core.printer.consumeLastPrintNote();
-                        printMsg = rc == 0 ? ("（已印出作廢單" + fn + "）") : ("（作廢單" + Printer.explain(rc) + "）");
+                        Printer.PrintResult pr = core.printOrderAtomic(o, "作廢單", core.footer(), printerTarget);
+                        printMsg = pr.rc == 0 ? ("（已印出作廢單" + pr.note + "）") : ("（作廢單" + Printer.explain(pr.rc) + "）");
                     } catch (Exception e) {
                         printMsg = "（作廢單列印失敗）";
                     }
@@ -1114,13 +1112,12 @@ public class WebServer {
                     return;
                 }
                 AppCore.Report rep = core.buildShiftReport(shiftFilter, terminalFilter);
-                int rc = core.printReport(rep, session.name, openFloat, countedCash, printerTarget);
-                String note = core.printer.consumeLastPrintNote();
-                String via = Printer.viaLabel(core.printer.getLastPrintedVia());
+                Printer.PrintResult pr = core.printReportAtomic(rep, session.name, openFloat, countedCash, printerTarget);
+                String via = Printer.viaLabel(pr.via);
                 String viaSuffix = via.length() > 0 ? ("〔" + via + "〕") : "";
-                if (rc != 0) sendJson(out, 500, errJson(Printer.explain(rc)));
+                if (pr.rc != 0) sendJson(out, 500, errJson(Printer.explain(pr.rc)));
                 else sendJson(out, 200, new JSONObject().put("ok", true)
-                        .put("message", rep.title + "已列印" + viaSuffix + note)
+                        .put("message", rep.title + "已列印" + viaSuffix + pr.note)
                         .put("currentShift", core.currentShift())
                         .put("nextShift", core.nextShiftName(core.currentShift()))
                         .put("printer", buildPrinterJson()));
@@ -1222,10 +1219,10 @@ public class WebServer {
                 o.paid = 100;
                 o.changeAmt = 42;
                 boolean isStubCall = AppCore.isStubLabel(label);
-                int rc = core.printOrder(o, label, isStubCall ? "" : core.footer(), printerTarget);
-                String note = core.printer.consumeLastPrintNote();
-                String via1 = core.printer.getLastPrintedVia();
-                if (rc != 0) { sendJson(out, 500, errJson(Printer.explain(rc))); return; }
+                Printer.PrintResult pr1 = core.printOrderAtomic(o, label, isStubCall ? "" : core.footer(), printerTarget);
+                String note = pr1.note;
+                String via1 = pr1.via;
+                if (pr1.rc != 0) { sendJson(out, 500, errJson(Printer.explain(pr1.rc))); return; }
 
                 boolean needStubPrompt = false;
                 boolean stubAutoPrinted = false;
@@ -1236,14 +1233,12 @@ public class WebServer {
                 } else if (core.stubEnabled()) {
                     if (printerTarget.length() == 0 && core.printer.isSplitTarget(via1, core.printer.effectiveStubMode())) {
                         try {
-                            int rc2 = core.printOrder(o, "存根聯", "", printerTarget);
-                            String note2 = core.printer.consumeLastPrintNote();
-                            String via2 = core.printer.getLastPrintedVia();
-                            if (rc2 == 0) {
+                            Printer.PrintResult pr2 = core.printOrderAtomic(o, "存根聯", "", printerTarget);
+                            if (pr2.rc == 0) {
                                 stubAutoPrinted = true;
-                                msg = "已分機列印 " + o.no + "（收執聯：" + Printer.viaLabel(via1) + "／存根聯：" + Printer.viaLabel(via2) + "）" + note + note2;
+                                msg = "已分機列印 " + o.no + "（收執聯：" + Printer.viaLabel(via1) + "／存根聯：" + Printer.viaLabel(pr2.via) + "）" + note + pr2.note;
                             } else {
-                                msg = "收執聯已印出，存根聯失敗：" + Printer.explain(rc2);
+                                msg = "收執聯已印出，存根聯失敗：" + Printer.explain(pr2.rc);
                             }
                         } catch (Exception se) {
                             msg = "收執聯已印出，存根聯列印失敗";
@@ -1968,24 +1963,23 @@ public class WebServer {
             failoverNote = "（此收銀台設為不出單）";
         } else {
             try {
-                int rc = core.printOrder(order, "收執聯", core.footer(), printerTarget);
-                failoverNote = core.printer.consumeLastPrintNote();
-                receiptVia = core.printer.getLastPrintedVia();
-                if (rc != 0) {
-                    printError = Printer.explain(rc);
+                Printer.PrintResult pr1 = core.printOrderAtomic(order, "收執聯", core.footer(), printerTarget);
+                failoverNote = pr1.note;
+                receiptVia = pr1.via;
+                if (pr1.rc != 0) {
+                    printError = Printer.explain(pr1.rc);
                 } else {
                     printed = true;
                     if (core.stubEnabled()) {
                         if (printerTarget.length() == 0 && core.printer.isSplitTarget(receiptVia, core.printer.effectiveStubMode())) {
                             try {
-                                int rc2 = core.printOrder(order, "存根聯", "", printerTarget);
-                                String note2 = core.printer.consumeLastPrintNote();
-                                stubVia = core.printer.getLastPrintedVia();
-                                if (rc2 == 0) {
+                                Printer.PrintResult pr2 = core.printOrderAtomic(order, "存根聯", "", printerTarget);
+                                stubVia = pr2.via;
+                                if (pr2.rc == 0) {
                                     stubAutoPrinted = true;
-                                    if (note2.length() > 0) failoverNote += note2;
+                                    if (pr2.note.length() > 0) failoverNote += pr2.note;
                                 } else {
-                                    stubError = Printer.explain(rc2);
+                                    stubError = Printer.explain(pr2.rc);
                                 }
                             } catch (Exception se) {
                                 stubError = "存根聯列印失敗";
@@ -1996,7 +1990,8 @@ public class WebServer {
                     }
                 }
             } catch (Exception e) {
-                printError = (e.getMessage() != null && e.getMessage().length() > 0) ? e.getMessage() : "列印失敗";
+                Log.w(TAG, "Checkout print error: " + e.getMessage());
+                printError = "列印失敗，請檢查印表機狀態";
             }
         }
 
@@ -2115,7 +2110,7 @@ public class WebServer {
                 : "主機預設藍牙出單機";
         targets.put(new JSONObject().put("id", Printer.MODE_BT).put("label", b1Label));
         try {
-            for (EscPosBtPrinter.PairedDevice d : core.printer.listPairedBtDevices()) {
+            for (EscPosBtPrinter.PairedDevice d : core.printer.listAllowedBtPrintersCached()) {
                 if (d.address != null && d.address.length() > 0) {
                     targets.put(new JSONObject()
                             .put("id", Printer.BT_TARGET_PREFIX + d.address.toUpperCase(Locale.US))

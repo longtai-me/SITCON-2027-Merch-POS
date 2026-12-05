@@ -10,6 +10,7 @@
  */
 
 import crypto from 'node:crypto';
+import tls from 'node:tls';
 import fs from 'node:fs';
 import https from 'node:https';
 import { URL } from 'node:url';
@@ -56,6 +57,19 @@ export class SitconPosClient {
           rejectUnauthorized: true,
           minVersion: 'TLSv1.2',
           timeout: this.timeoutMs,
+          checkServerIdentity: (host, cert) => {
+            const baseErr = tls.checkServerIdentity(host, cert);
+            if (baseErr) return baseErr;
+            if (!this.pinnedSha256) return undefined;
+            const actual = crypto.createHash('sha256').update(cert.raw).digest('hex').toLowerCase();
+            if (
+              actual.length !== this.pinnedSha256.length ||
+              !crypto.timingSafeEqual(Buffer.from(actual), Buffer.from(this.pinnedSha256))
+            ) {
+              return new Error(`Leaf cert SHA-256 pin mismatch: got ${actual}`);
+            }
+            return undefined;
+          },
           headers,
         },
         (res) => {
@@ -72,19 +86,6 @@ export class SitconPosClient {
         }
       );
 
-      req.on('socket', (sock) => {
-        sock.on('secureConnect', () => {
-          if (!this.pinnedSha256) return;
-          const cert = sock.getPeerCertificate(false);
-          const actual = crypto.createHash('sha256').update(cert.raw).digest('hex').toLowerCase();
-          if (
-            actual.length !== this.pinnedSha256.length ||
-            !crypto.timingSafeEqual(Buffer.from(actual), Buffer.from(this.pinnedSha256))
-          ) {
-            req.destroy(new Error(`Leaf cert SHA-256 pin mismatch: got ${actual}`));
-          }
-        });
-      });
       req.on('timeout', () => req.destroy(new Error('Request timeout')));
       req.on('error', reject);
       if (bodyBuf.length > 0) req.write(bodyBuf);

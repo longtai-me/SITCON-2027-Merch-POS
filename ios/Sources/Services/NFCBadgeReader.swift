@@ -96,8 +96,8 @@ extension NFCBadgeReader: NFCTagReaderSessionDelegate {
             default:
                 uidData = nil
             }
-            guard let data = uidData, !data.isEmpty else {
-                session.invalidate(errorMessage: "無法讀取名牌 UID，請確認為 NTAG 名牌")
+            guard let data = uidData, data.count == 7 else {
+                session.invalidate(errorMessage: "非 SITCON 7-byte NTAG 名牌，請確認卡片類型")
                 return
             }
             let hex = data.map { String(format: "%02X", $0) }.joined()

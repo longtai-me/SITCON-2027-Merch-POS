@@ -89,6 +89,7 @@ final class POSStore: ObservableObject {
     private var heartbeatTask: Task<Void, Never>?
     private var syncTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
+    private var couponRevalidateTask: Task<Void, Never>?
     private let pathMonitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "org.sitcon.merch.ios.netpath")
 
@@ -126,6 +127,7 @@ final class POSStore: ObservableObject {
         heartbeatTask?.cancel()
         syncTask?.cancel()
         toastDismissTask?.cancel()
+        couponRevalidateTask?.cancel()
     }
 
     // MARK: - Network Path & ScenePhase Lifecycle
@@ -346,6 +348,12 @@ final class POSStore: ObservableObject {
         }
     }
 
+    func clearPinnedFingerprint() {
+        pinnedFingerprint = ""
+        api.updatePinnedFingerprint("")
+        showToast("已清除綁定指紋，下次連線將重新核對")
+    }
+
     func trustPendingCertificateAndRetry() async {
         guard let cert = pendingCertPrompt else { return }
         pinnedFingerprint = cert.fingerprint
@@ -552,6 +560,10 @@ final class POSStore: ObservableObject {
         }
         if let methods = newInfo.methods, !methods.isEmpty, !methods.contains(paymentMethod) {
             paymentMethod = methods[0]
+        }
+        if let avail = newInfo.printer?.availableTargets, !avail.isEmpty,
+           !avail.contains(where: { $0.id == printerTarget }) {
+            printerTarget = "default"
         }
         reconcileCartStock()
     }
@@ -864,16 +876,21 @@ final class POSStore: ObservableObject {
     }
 
     private func revalidateCouponIfNeeded() {
+        couponRevalidateTask?.cancel()
         guard let code = appliedCoupon?.code, !code.isEmpty else { return }
-        if cartSubtotal <= 0 {
+        let subtotal = cartSubtotal
+        if subtotal <= 0 {
             appliedCoupon = nil
             return
         }
-        Task {
-            if let res = try? await api.checkCoupon(code: code, subtotal: cartSubtotal), res.ok {
-                self.appliedCoupon = res
-            } else {
-                self.appliedCoupon = nil
+        couponRevalidateTask = Task { [weak self] in
+            guard let self else { return }
+            if let res = try? await self.api.checkCoupon(code: code, subtotal: subtotal), !Task.isCancelled {
+                if res.ok && self.cartSubtotal == subtotal {
+                    self.appliedCoupon = res
+                } else if !res.ok {
+                    self.appliedCoupon = nil
+                }
             }
         }
     }
@@ -954,18 +971,27 @@ final class POSStore: ObservableObject {
                 return
             }
             var msg = "已完成 \(order.no)（\(POSFormat.currency(order.total))）"
+            let hasWarn = !(res.printError ?? "").isEmpty || !(res.stubError ?? "").isEmpty
             if res.deduplicated == true {
                 msg = "已還原先前結帳單 \(order.no)"
             } else if let perr = res.printError, !perr.isEmpty {
                 msg += "，列印警告：\(perr)"
+            } else if let serr = res.stubError, !serr.isEmpty {
+                msg += "，存根聯警告：\(serr)"
             } else if res.stubAutoPrinted == true {
                 msg += "，已分機印出收執聯＋存根聯"
+            } else if let fnote = res.failoverNote, !fnote.isEmpty {
+                msg += fnote
             }
-            showToast(msg, isError: !(res.printError ?? "").isEmpty)
+            showToast(msg, isError: hasWarn)
             clearCart()
             syncDataVersion &+= 1
             if res.stub == true {
-                pendingStubOrder = order
+                // Delay presenting stub sheet until any active mobile cart sheet finishes dismissing
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 380_000_000)
+                    self?.pendingStubOrder = order
+                }
             }
             await refreshInfo()
         } catch POSAPIError.untrustedCertificate(let certInfo) {
@@ -977,6 +1003,20 @@ final class POSStore: ObservableObject {
                 showToast(msg, isError: true)
             }
         } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func handleActionError(_ error: Error) {
+        if case POSAPIError.untrustedCertificate(let certInfo) = error {
+            pendingCertPrompt = certInfo
+        } else if case POSAPIError.httpError(_, let msg, let needPin, let needWebLogin, _) = error {
+            if needPin || needWebLogin {
+                handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
+            } else {
+                showToast(msg, isError: true)
+            }
+        } else {
             showToast(error.localizedDescription, isError: true)
         }
     }
@@ -993,7 +1033,7 @@ final class POSStore: ObservableObject {
                 return false
             }
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            handleActionError(error)
             return false
         }
     }
@@ -1034,7 +1074,7 @@ final class POSStore: ObservableObject {
                 return false
             }
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            handleActionError(error)
             return false
         }
     }
@@ -1071,7 +1111,7 @@ final class POSStore: ObservableObject {
                 showToast(res.error ?? "更新失敗", isError: true)
             }
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            handleActionError(error)
         }
     }
 
@@ -1097,7 +1137,7 @@ final class POSStore: ObservableObject {
                 showToast(res.error ?? "列印報表失敗", isError: true)
             }
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            handleActionError(error)
         }
     }
 
@@ -1116,7 +1156,7 @@ final class POSStore: ObservableObject {
                 showToast(res.error ?? "交班失敗", isError: true)
             }
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            handleActionError(error)
         }
     }
 
@@ -1148,7 +1188,7 @@ final class POSStore: ObservableObject {
                 showToast(res.error ?? "補貨失敗", isError: true)
             }
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            handleActionError(error)
         }
     }
 
@@ -1162,7 +1202,7 @@ final class POSStore: ObservableObject {
                 showToast(res.error ?? "測試列印失敗", isError: true)
             }
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            handleActionError(error)
         }
     }
 }

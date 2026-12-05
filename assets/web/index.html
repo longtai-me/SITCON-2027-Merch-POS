@@ -2814,6 +2814,8 @@ dialog::backdrop {
             }
           });
         }
+      } else {
+        toast(`已完成 ${ord.no}${chMsg}${data.failoverNote || '（未列印）'}`);
       }
     } catch (err) {
       if ($('dlg-confirm').open) $('dlg-confirm').close();

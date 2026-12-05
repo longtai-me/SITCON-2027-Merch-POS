@@ -126,6 +126,8 @@ public class ClientMainActivity extends Activity {
     private String activeClientOrderId = "";
     private boolean submittingCheckout = false;
     private TextView liveBadgeTextInDialog;
+    private EditText liveBadgeEditInDialog;
+    private LinearLayout discoveredHostsContainer;
 
     // Orders & Report state
     private JSONObject ordersJson;
@@ -216,7 +218,12 @@ public class ClientMainActivity extends Activity {
                     | NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK;
             nfcAdapter.enableReaderMode(this, new NfcAdapter.ReaderCallback() {
                 @Override public void onTagDiscovered(Tag tag) {
-                    if (tag == null || tag.getId() == null || tag.getId().length == 0) return;
+                    if (tag == null || tag.getId() == null || tag.getId().length != 7) {
+                        ui.post(new Runnable() {
+                            @Override public void run() { toast("非 SITCON 7-byte NTAG 名牌，請確認卡片類型"); }
+                        });
+                        return;
+                    }
                     final String hex = toHex(tag.getId());
                     ui.post(new Runnable() {
                         @Override public void run() {
@@ -226,8 +233,11 @@ public class ClientMainActivity extends Activity {
                                 liveBadgeTextInDialog.setText("已感應名牌：" + hex);
                                 liveBadgeTextInDialog.setTextColor(C_ACCENT);
                             }
+                            if (liveBadgeEditInDialog != null) {
+                                liveBadgeEditInDialog.setText(hex);
+                            }
                             toast("已感應會眾名牌：" + hex);
-                            if (activeTab == TAB_CHECKOUT) renderMainScreen();
+                            if (activeTab == TAB_CHECKOUT && liveBadgeTextInDialog == null) renderMainScreen();
                         }
                     });
                 }
@@ -255,7 +265,11 @@ public class ClientMainActivity extends Activity {
                 discoveredHosts = hosts;
                 discoveryScanning = scanning;
                 if (!authenticated && !approvalPolling.get()) {
-                    renderConnectScreen();
+                    if (discoveredHostsContainer != null) {
+                        populateDiscoveredHosts(discoveredHostsContainer);
+                    } else {
+                        renderConnectScreen();
+                    }
                 }
             }
         });
@@ -291,36 +305,10 @@ public class ClientMainActivity extends Activity {
         });
         discHd.addView(btnRescan);
         discCard.addView(discHd);
-
-        if (discoveredHosts.isEmpty()) {
-            TextView st = tv(discoveryScanning ? "極速掃描同 Wi-Fi 主機中…" : "未偵測到主機，請確認連上攤位 Wi-Fi 或於下方手動輸入 IP", 12, C_MUTED, false);
-            st.setPadding(0, dp(8), 0, 0);
-            discCard.addView(st);
-        } else {
-            for (final LanHostDiscovery.DiscoveredHost h : discoveredHosts) {
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(12), dp(10), dp(12), dp(10));
-                row.setBackground(roundBg(C_BG, 10, C_BORDER));
-                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rlp.topMargin = dp(8);
-                LinearLayout left = new LinearLayout(this);
-                left.setOrientation(LinearLayout.VERTICAL);
-                left.addView(tv(h.name, 14, C_TEXT, true));
-                left.addView(tv(h.urlString() + (h.version.isEmpty() ? "" : " · v" + h.version), 12, C_MUTED, false));
-                row.addView(left, lpWeight(1));
-                row.addView(tv("連線 ›", 14, C_ACCENT, true));
-                row.setOnClickListener(new View.OnClickListener() {
-                    @Override public void onClick(View v) {
-                        serverUrl = h.urlString();
-                        sp.edit().putString("server_url", serverUrl).apply();
-                        connectToHost();
-                    }
-                });
-                discCard.addView(row, rlp);
-            }
-        }
+        discoveredHostsContainer = new LinearLayout(this);
+        discoveredHostsContainer.setOrientation(LinearLayout.VERTICAL);
+        populateDiscoveredHosts(discoveredHostsContainer);
+        discCard.addView(discoveredHostsContainer);
         body.addView(discCard);
 
         // Manual connect card
@@ -358,6 +346,39 @@ public class ClientMainActivity extends Activity {
         });
         connCard.addView(btnConn, blp);
         body.addView(connCard);
+    }
+
+    private void populateDiscoveredHosts(LinearLayout container) {
+        container.removeAllViews();
+        if (discoveredHosts.isEmpty()) {
+            TextView st = tv(discoveryScanning ? "極速掃描同 Wi-Fi 主機中…" : "未偵測到主機，請確認連上攤位 Wi-Fi 或於下方手動輸入 IP", 12, C_MUTED, false);
+            st.setPadding(0, dp(8), 0, 0);
+            container.addView(st);
+        } else {
+            for (final LanHostDiscovery.DiscoveredHost h : discoveredHosts) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                row.setBackground(roundBg(C_BG, 10, C_BORDER));
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.topMargin = dp(8);
+                LinearLayout left = new LinearLayout(this);
+                left.setOrientation(LinearLayout.VERTICAL);
+                left.addView(tv(h.name, 14, C_TEXT, true));
+                left.addView(tv(h.urlString() + (h.version.isEmpty() ? "" : " · v" + h.version), 12, C_MUTED, false));
+                row.addView(left, lpWeight(1));
+                row.addView(tv("連線 ›", 14, C_ACCENT, true));
+                row.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        serverUrl = h.urlString();
+                        sp.edit().putString("server_url", serverUrl).apply();
+                        connectToHost();
+                    }
+                });
+                container.addView(row, rlp);
+            }
+        }
     }
 
     private void connectToHost() {
@@ -695,7 +716,9 @@ public class ClientMainActivity extends Activity {
                                 @Override public void run() {
                                     if (updated != null) {
                                         applyInfo(updated);
-                                        renderMainScreen();
+                                        if (activeTab == TAB_CHECKOUT && liveBadgeTextInDialog == null) {
+                                            renderMainScreen();
+                                        }
                                     }
                                     if ((flags & 19) != 0) {
                                         if (activeTab == TAB_ORDERS) loadOrdersBg();
@@ -822,6 +845,18 @@ public class ClientMainActivity extends Activity {
                 if (selectedCategory.equals(cats.optJSONObject(i).optString("name", ""))) { found = true; break; }
             }
             if (!found) selectedCategory = cats.optJSONObject(0).optString("name", "");
+        }
+        JSONObject pObj = info.optJSONObject("printer");
+        JSONArray av = pObj != null ? pObj.optJSONArray("availableTargets") : null;
+        if (av != null && av.length() > 0) {
+            boolean matched = false;
+            for (int i = 0; i < av.length(); i++) {
+                if (printerTarget.equals(av.optJSONObject(i).optString("id", ""))) { matched = true; break; }
+            }
+            if (!matched) {
+                printerTarget = "default";
+                sp.edit().putString("printer_target", "default").apply();
+            }
         }
         reconcileCartStock();
     }
@@ -1262,22 +1297,41 @@ public class ClientMainActivity extends Activity {
         box.setPadding(dp(18), dp(12), dp(18), dp(12));
         sv.addView(box);
 
-        // Cart lines summary with remove buttons
-        box.addView(tv("已選商品（" + cartCount() + " 件）", 14, C_TEXT, true));
-        for (final CartLine l : cart) {
-            LinearLayout row = hRow();
-            row.setPadding(0, dp(6), 0, dp(6));
-            row.addView(tv(l.name + " ×" + l.qty + " (" + money(l.amount()) + ")", 13, C_TEXT, false), lpWeight(1));
-            Button del = smallBtn("刪除", 0xFFFEE2E2, C_RED);
-            del.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) {
-                    removeCartLine(l.key);
-                    toast("已移除：" + l.name);
+        final TextView cartTitleTv = tv("已選商品（" + cartCount() + " 件）", 14, C_TEXT, true);
+        box.addView(cartTitleTv);
+        final LinearLayout cartLinesBox = new LinearLayout(this);
+        cartLinesBox.setOrientation(LinearLayout.VERTICAL);
+        box.addView(cartLinesBox);
+
+        final TextView totalTv = tv("", 18, C_ACCENT, true);
+        totalTv.setPadding(0, dp(12), 0, 0);
+
+        final Runnable refreshDialogCart = new Runnable() {
+            @Override public void run() {
+                cartTitleTv.setText("已選商品（" + cartCount() + " 件）");
+                cartLinesBox.removeAllViews();
+                if (cart.isEmpty()) {
+                    cartLinesBox.addView(tv("購物車已清空", 13, C_MUTED, false));
+                } else {
+                    for (final CartLine l : cart) {
+                        LinearLayout row = hRow();
+                        row.setPadding(0, dp(5), 0, dp(5));
+                        row.addView(tv(l.name + " ×" + l.qty + " (" + money(l.amount()) + ")", 13, C_TEXT, false), lpWeight(1));
+                        Button del = smallBtn("刪除", 0xFFFEE2E2, C_RED);
+                        del.setOnClickListener(new View.OnClickListener() {
+                            @Override public void onClick(View v) {
+                                removeCartLine(l.key);
+                                run();
+                            }
+                        });
+                        row.addView(del);
+                        cartLinesBox.addView(row);
+                    }
                 }
-            });
-            row.addView(del);
-            box.addView(row);
-        }
+                totalTv.setText("應收總計：" + money(cartTotal()) + (cartDiscount() > 0 ? "（已折 " + money(cartDiscount()) + "）" : ""));
+            }
+        };
+        refreshDialogCart.run();
 
         // Coupon
         box.addView(fieldLabel("折扣碼（選填）"));
@@ -1288,7 +1342,13 @@ public class ClientMainActivity extends Activity {
         btnCp.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 final String code = etCoupon.getText().toString().trim().toUpperCase(Locale.US);
-                if (code.isEmpty()) { couponCode = ""; couponLabel = ""; couponDiscount = 0; toast("已清除折扣碼"); return; }
+                if (code.isEmpty()) {
+                    couponCode = ""; couponLabel = ""; couponDiscount = 0;
+                    refreshDialogCart.run();
+                    renderMainScreen();
+                    toast("已清除折扣碼");
+                    return;
+                }
                 netExec.execute(new Runnable() {
                     @Override public void run() {
                         try {
@@ -1299,9 +1359,12 @@ public class ClientMainActivity extends Activity {
                                         couponCode = r.optString("code", code);
                                         couponLabel = r.optString("label", couponCode);
                                         couponDiscount = r.optInt("discount", 0);
-                                        toast("已套用 " + couponLabel + "（折 " + money(couponDiscount) + "）");
+                                        refreshDialogCart.run();
                                         renderMainScreen();
+                                        toast("已套用 " + couponLabel + "（折 " + money(couponDiscount) + "）");
                                     } else {
+                                        couponCode = ""; couponLabel = ""; couponDiscount = 0;
+                                        refreshDialogCart.run();
                                         toast(r.optString("error", "折扣碼無效"));
                                     }
                                 }
@@ -1322,6 +1385,7 @@ public class ClientMainActivity extends Activity {
                 12, badgeUid.isEmpty() ? (cartRequiresBadge() ? C_ORANGE : C_MUTED) : C_ACCENT, true);
         box.addView(liveBadgeTextInDialog);
         final EditText etBadge = inputField("手動輸入 14 碼 UID（可留空直接逼卡）", badgeUid, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        liveBadgeEditInDialog = etBadge;
         box.addView(etBadge);
 
         // Payment Method
@@ -1339,7 +1403,7 @@ public class ClientMainActivity extends Activity {
         if (mIdx >= 0) spMethod.setSelection(mIdx);
         box.addView(spMethod);
 
-        box.addView(fieldLabel("實收現金（現金結帳留空代表剛好 " + money(cartTotal()) + "）"));
+        box.addView(fieldLabel("實收現金（現金結帳留空代表剛好）"));
         final EditText etPaid = inputField("留空代表剛好", cashPaidText, InputType.TYPE_CLASS_NUMBER);
         box.addView(etPaid);
 
@@ -1351,28 +1415,45 @@ public class ClientMainActivity extends Activity {
         final EditText etNote = inputField("輸入訂單備註", orderNote, InputType.TYPE_CLASS_TEXT);
         box.addView(etNote);
 
-        TextView totalTv = tv("應收總計：" + money(cartTotal()) + (couponDiscount > 0 ? "（已折 " + money(couponDiscount) + "）" : ""), 18, C_ACCENT, true);
-        totalTv.setPadding(0, dp(12), 0, 0);
         box.addView(totalTv);
 
-        AlertDialog dlg = new AlertDialog.Builder(this)
+        String submitLabel = "none".equals(printerTarget) ? "確認結帳（不出單）" : "結帳並送出列印";
+        final AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("確認結帳")
                 .setView(sv)
-                .setPositiveButton("結帳並送出列印", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) {
+                .setPositiveButton(submitLabel, null)
+                .setNegativeButton("返回修改", null)
+                .create();
+        dlg.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override public void onShow(DialogInterface d) {
+                dlg.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (offline) { toast("主機離線，已鎖定結帳"); return; }
+                        if (cart.isEmpty()) { toast("購物車為空"); dlg.dismiss(); return; }
                         paymentMethod = String.valueOf(spMethod.getSelectedItem());
                         cashPaidText = etPaid.getText().toString().trim();
                         paymentRef = etRef.getText().toString().trim();
                         orderNote = etNote.getText().toString().trim();
-                        String manualBadge = etBadge.getText().toString().trim().toUpperCase(Locale.US);
-                        if (!manualBadge.isEmpty()) badgeUid = manualBadge;
+                        badgeUid = etBadge.getText().toString().trim().toUpperCase(Locale.US);
+                        if (cartRequiresBadge() && badgeUid.isEmpty()) {
+                            toast("購物車含限領商品，請先感應或輸入會眾名牌 UID");
+                            return;
+                        }
+                        if ("現金".equals(paymentMethod) && !cashPaidText.isEmpty() && parseInt(cashPaidText, -1) < cartTotal()) {
+                            toast("實收現金不足（應收 " + money(cartTotal()) + "）");
+                            return;
+                        }
+                        dlg.dismiss();
                         submitCheckout();
                     }
-                })
-                .setNegativeButton("返回修改", null)
-                .create();
+                });
+            }
+        });
         dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
-            @Override public void onDismiss(DialogInterface d) { liveBadgeTextInDialog = null; }
+            @Override public void onDismiss(DialogInterface d) {
+                liveBadgeTextInDialog = null;
+                liveBadgeEditInDialog = null;
+            }
         });
         dlg.show();
     }
@@ -1423,14 +1504,39 @@ public class ClientMainActivity extends Activity {
                             }
                             JSONObject ord = res.optJSONObject("order");
                             String no = ord != null ? ord.optString("no", "") : "";
+                            int chAmt = ord != null ? ord.optInt("changeAmt", 0) : 0;
+                            String chMsg = (ord != null && "現金".equals(ord.optString("method", "")) && chAmt > 0) ? (" · 找零 " + money(chAmt)) : "";
                             String perr = res.optString("printError", "");
+                            String serr = res.optString("stubError", "");
                             String fnote = res.optString("failoverNote", "");
-                            toast("已完成 " + no + (perr.isEmpty() ? fnote : ("（列印警告：" + perr + "）")));
+                            if (res.optBoolean("deduplicated", false)) {
+                                toast("已還原先前結帳單 " + no);
+                            } else if (!perr.isEmpty()) {
+                                toast("已完成 " + no + chMsg + "（列印警告：" + perr + "）");
+                            } else if (!serr.isEmpty()) {
+                                toast("已完成 " + no + chMsg + "（存根聯警告：" + serr + "）");
+                            } else if (res.optBoolean("stubAutoPrinted", false)) {
+                                toast("已完成 " + no + chMsg + "（已分機印出收執聯＋存根聯）");
+                            } else {
+                                toast("已完成 " + no + chMsg + fnote);
+                            }
                             clearCart();
                             if (res.optBoolean("stub", false) && ord != null) {
                                 showStubCountdownDialog(ord.optLong("id", 0), no);
                             }
                             refreshInfoBg();
+                        }
+                    });
+                } catch (final PosApiClient.UntrustedCertException uce) {
+                    ui.post(new Runnable() {
+                        @Override public void run() { submittingCheckout = false; showTlsConfirmDialog(uce); }
+                    });
+                } catch (final PosApiClient.ApiHttpException ahe) {
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            submittingCheckout = false;
+                            if (ahe.needPin || ahe.needWebLogin) handleSessionExpired(ahe.needPin, ahe.getMessage());
+                            else toast("結帳失敗：" + ahe.getMessage());
                         }
                     });
                 } catch (final Exception e) {
@@ -1780,6 +1886,36 @@ public class ClientMainActivity extends Activity {
             final int cashFloat = reportJson.optInt("cashFloat", 0);
             final int cashTotal = reportJson.optInt("cashTotal", 0);
             sc.addView(fieldLabel("錢箱現金核對（開攤零用金 " + money(cashFloat) + " ＋ 現金應收 " + money(cashTotal) + " ＝ 應有 " + money(cashFloat + cashTotal) + "）"));
+            if (isAdmin()) {
+                LinearLayout flRow = hRow();
+                final EditText etFloat = inputField("開攤零用金", String.valueOf(cashFloat), InputType.TYPE_CLASS_NUMBER);
+                flRow.addView(etFloat, lpWeight(1));
+                Button btnSaveFl = smallBtn("儲存零用金", C_ACCENT_SOFT, C_ACCENT);
+                btnSaveFl.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        final int newFl = Math.max(0, parseInt(etFloat.getText().toString(), 0));
+                        netExec.execute(new Runnable() {
+                            @Override public void run() {
+                                try {
+                                    final JSONObject r = api.updateCashFloat(newFl);
+                                    ui.post(new Runnable() {
+                                        @Override public void run() {
+                                            if (r.optBoolean("ok", false)) {
+                                                toast("開攤零用金已更新為 " + money(newFl));
+                                                loadReportBg();
+                                            } else toast(r.optString("error", "更新失敗"));
+                                        }
+                                    });
+                                } catch (final Exception e) {
+                                    ui.post(new Runnable() { @Override public void run() { toast("更新失敗：" + e.getMessage()); } });
+                                }
+                            }
+                        });
+                    }
+                });
+                flRow.addView(btnSaveFl);
+                sc.addView(flRow);
+            }
             final EditText etCounted = inputField("實點現金（選填）", repCountedText, InputType.TYPE_CLASS_NUMBER);
             sc.addView(etCounted);
 
@@ -1821,6 +1957,33 @@ public class ClientMainActivity extends Activity {
             addBreakdownCard(body, "各收銀員統計", reportJson.optJSONArray("byCashier"), true);
             addBreakdownCard(body, "各收銀台統計", reportJson.optJSONArray("byTerminal"), true);
             if ("all".equals(repMode)) addBreakdownCard(body, "各班別彙總", reportJson.optJSONArray("byShift"), true);
+            JSONArray cpArr = reportJson.optJSONArray("byCoupon");
+            if (cpArr != null && cpArr.length() > 0) {
+                LinearLayout cc = card();
+                cc.addView(tv("折扣碼使用統計", 14, C_TEXT, true));
+                for (int i = 0; i < cpArr.length(); i++) {
+                    JSONObject r = cpArr.optJSONObject(i);
+                    LinearLayout row = hRow();
+                    row.setPadding(0, dp(4), 0, dp(4));
+                    row.addView(tv(r.optString("code", "") + "（" + r.optInt("count", 0) + " 次）", 12, C_TEXT, false), lpWeight(1));
+                    row.addView(tv("折 " + money(r.optInt("discount", 0)), 13, C_ACCENT, true));
+                    cc.addView(row);
+                }
+                body.addView(cc);
+            }
+            JSONArray voidArr = reportJson.optJSONArray("voided");
+            if (voidArr != null && voidArr.length() > 0) {
+                LinearLayout vc = card();
+                vc.addView(tv("作廢明細（" + voidArr.length() + "）", 14, C_RED, true));
+                for (int i = 0; i < voidArr.length(); i++) {
+                    JSONObject v = voidArr.optJSONObject(i);
+                    String by = v.optString("voidBy", "");
+                    String rs = v.optString("voidReason", "");
+                    vc.addView(tv(v.optString("no", "") + " · " + money(v.optInt("total", 0))
+                            + " · 作廢人員：" + (by.isEmpty() ? "管理員" : by) + (rs.isEmpty() ? "" : ("（" + rs + "）")), 12, C_TEXT, false));
+                }
+                body.addView(vc);
+            }
         } else {
             body.addView(tv("載入報表中…", 13, C_MUTED, false));
         }

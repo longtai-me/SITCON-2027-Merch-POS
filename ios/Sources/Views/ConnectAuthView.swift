@@ -49,6 +49,13 @@ struct ConnectAuthView: View {
                     store.lanBrowser.start(preferredURL: store.serverURL)
                 }
             }
+            .onChange(of: store.authStage) { stage in
+                if stage == .connect {
+                    store.lanBrowser.start(preferredURL: store.serverURL)
+                } else {
+                    store.lanBrowser.stop()
+                }
+            }
             .onDisappear {
                 store.lanBrowser.stop()
             }

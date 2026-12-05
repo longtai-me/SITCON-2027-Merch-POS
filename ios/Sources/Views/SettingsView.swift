@@ -147,8 +147,7 @@ struct SettingsView: View {
                                     .foregroundStyle(.secondary)
                                 Spacer()
                                 Button("清除綁定", role: .destructive) {
-                                    store.pinnedFingerprint = ""
-                                    store.showToast("已清除綁定指紋，下次連線將重新核對")
+                                    store.clearPinnedFingerprint()
                                 }
                                 .font(.caption)
                             }

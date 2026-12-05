@@ -43,6 +43,21 @@ public class Printer {
     private volatile boolean preferBtInAuto = true;
     private volatile String lastPrintNote = "";
     private volatile String lastPrintedVia = "";
+    public static class PrintResult {
+        public final int rc;
+        public final String via;
+        public final String note;
+        public PrintResult(int rc, String via, String note) {
+            this.rc = rc;
+            this.via = via == null ? "" : via;
+            this.note = note == null ? "" : note;
+        }
+    }
+
+    private volatile List<EscPosBtPrinter.PairedDevice> cachedBtDevices = new java.util.ArrayList<EscPosBtPrinter.PairedDevice>();
+    private volatile long cachedBtDevicesAt = 0L;
+    private static final long BT_CACHE_TTL_MS = 8000L;
+
     private volatile Runnable stateListener;
 
     public void setStateListener(Runnable listener) { this.stateListener = listener; }
@@ -244,7 +259,46 @@ public class Printer {
 
     public List<EscPosBtPrinter.PairedDevice> listPairedBtDevices() throws IOException {
         if (bt == null) throw new IOException("藍牙模組未初始化");
-        return bt.listPairedDevices();
+        List<EscPosBtPrinter.PairedDevice> list = bt.listPairedDevices();
+        cachedBtDevices = list;
+        cachedBtDevicesAt = System.currentTimeMillis();
+        return list;
+    }
+
+    /** 快取 8 秒的已配對藍牙出單機清單（僅回傳符合印表機特徵或已綁定主機的裝置，避免每次 /api/info 觸發 Binder IPC 與曝露非印表機裝置）。 */
+    public List<EscPosBtPrinter.PairedDevice> listAllowedBtPrintersCached() {
+        long now = System.currentTimeMillis();
+        List<EscPosBtPrinter.PairedDevice> raw = cachedBtDevices;
+        if (raw == null || now - cachedBtDevicesAt > BT_CACHE_TTL_MS) {
+            try {
+                raw = listPairedBtDevices();
+            } catch (Exception ignored) {
+                raw = cachedBtDevices != null ? cachedBtDevices : new java.util.ArrayList<EscPosBtPrinter.PairedDevice>();
+            }
+        }
+        String savedAddr = getSavedBtAddress();
+        List<EscPosBtPrinter.PairedDevice> filtered = new java.util.ArrayList<EscPosBtPrinter.PairedDevice>();
+        for (EscPosBtPrinter.PairedDevice d : raw) {
+            if (d == null || d.address == null || d.address.trim().length() == 0) continue;
+            boolean isSaved = savedAddr != null && savedAddr.length() > 0 && savedAddr.equalsIgnoreCase(d.address);
+            if (isSaved || EscPosBtPrinter.printerScore(d.name) > 0) {
+                filtered.add(d);
+            }
+        }
+        return filtered;
+    }
+
+    public boolean isAllowedBtPrinterAddress(String addr) {
+        if (addr == null || addr.trim().length() == 0) return false;
+        String want = addr.trim().toUpperCase(java.util.Locale.US).replace('-', ':');
+        String savedAddr = getSavedBtAddress();
+        if (savedAddr != null && savedAddr.length() > 0 && want.equalsIgnoreCase(savedAddr)) {
+            return isBondedBtAddress(want);
+        }
+        for (EscPosBtPrinter.PairedDevice d : listAllowedBtPrintersCached()) {
+            if (want.equalsIgnoreCase(d.address)) return true;
+        }
+        return false;
     }
 
     public boolean isBondedBtAddress(String addr) {
@@ -375,8 +429,13 @@ public class Printer {
 
     private void printViaBtAddress(Bitmap bmp, String addr, boolean persistSaved) throws Exception {
         if (bt == null) throw new Exception("藍牙模組未初始化");
-        if (addr != null && addr.trim().length() > 0 && !isBondedBtAddress(addr)) {
-            throw new Exception("指定的藍牙印表機尚未於 NB55 系統藍牙配對");
+        if (addr != null && addr.trim().length() > 0) {
+            if (!isBondedBtAddress(addr)) {
+                throw new Exception("指定的藍牙印表機尚未於 NB55 系統藍牙配對");
+            }
+            if (!persistSaved && !isAllowedBtPrinterAddress(addr)) {
+                throw new Exception("僅允許指定符合出單機特徵或已由管理員綁定的藍牙裝置");
+            }
         }
         try {
             bt.printBitmap(bmp, addr, getDensity(), null);
@@ -395,6 +454,15 @@ public class Printer {
             super(explainShort(code));
             this.code = code;
         }
+    }
+
+    /** 原子化列印：於同一鎖內回傳 (rc, via, note)，杜絕多台並發列印時互相搶走 lastPrintedVia / lastPrintNote。 */
+    public synchronized PrintResult printWithModeAtomic(Bitmap bmp, String modeOverride) throws Exception {
+        int rc = printWithMode(bmp, modeOverride);
+        String via = lastPrintedVia == null ? "" : lastPrintedVia;
+        String note = lastPrintNote == null ? "" : lastPrintNote;
+        lastPrintNote = "";
+        return new PrintResult(rc, via, note);
     }
 
     /** 依收執聯預設模式印圖並出紙到撕紙口。 */

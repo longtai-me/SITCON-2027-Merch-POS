@@ -151,7 +151,9 @@ public class WebHostService extends Service {
             if (mgr == null) return;
             NsdServiceInfo info = new NsdServiceInfo();
             String term = core.nb55TerminalName();
-            String safeTerm = (term == null || term.trim().isEmpty()) ? "NB55" : term.trim();
+            String safeTerm = (term == null || term.trim().isEmpty()) ? "NB55" : term.trim().replaceAll("[^A-Za-z0-9._-]", "");
+            if (safeTerm.isEmpty()) safeTerm = "NB55";
+            if (safeTerm.length() > 36) safeTerm = safeTerm.substring(0, 36);
             info.setServiceName("SITCON-POS-" + safeTerm);
             info.setServiceType(NSD_SERVICE_TYPE);
             info.setPort(core.getWebPort());

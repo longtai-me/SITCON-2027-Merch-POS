@@ -662,7 +662,11 @@ struct CartCheckoutPanel: View {
                     if store.isSubmittingCheckout {
                         ProgressView().tint(.white)
                     }
-                    Text(store.isOffline ? "主機離線（已鎖定結帳）" : "結帳並送出列印 \(POSFormat.currency(store.cartTotal))")
+                    Text(store.isOffline
+                         ? "主機離線（已鎖定結帳）"
+                         : (store.printerTarget == "none"
+                            ? "結帳（不出單） \(POSFormat.currency(store.cartTotal))"
+                            : "結帳並送出列印 \(POSFormat.currency(store.cartTotal))"))
                         .font(.headline)
                 }
                 .frame(maxWidth: .infinity)

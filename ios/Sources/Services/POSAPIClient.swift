@@ -29,6 +29,7 @@ enum POSAPIError: LocalizedError {
 final class POSAPIClient {
     static let defaultPort = 8081
 
+    private let stateLock = NSLock()
     private var mainDelegate = TLSClientDelegate()
     private var syncDelegate = TLSClientDelegate()
     private var session: URLSession?
@@ -44,57 +45,94 @@ final class POSAPIClient {
         guard let url = URL(string: normalized), let host = url.host, !host.isEmpty else {
             throw POSAPIError.invalidBaseURL
         }
+        stateLock.lock()
         self.baseURL = url
         self.currentHost = host
         self.currentPinnedFP = pinnedFingerprint
         self.isPrivateLanHost = Self.isPrivateLAN(host: host)
+        let needReset = resetConnectionPool || session == nil || syncSession == nil
+        let md = mainDelegate
+        let sd = syncDelegate
+        stateLock.unlock()
 
-        if resetConnectionPool || session == nil || syncSession == nil {
+        if needReset {
             resetSessions()
         } else {
-            mainDelegate.configurePin(host: host, fingerprint: pinnedFingerprint)
-            syncDelegate.configurePin(host: host, fingerprint: pinnedFingerprint)
+            md.configurePin(host: host, fingerprint: pinnedFingerprint)
+            sd.configurePin(host: host, fingerprint: pinnedFingerprint)
         }
     }
 
+    func updatePinnedFingerprint(_ fingerprint: String) {
+        stateLock.lock()
+        self.currentPinnedFP = fingerprint
+        let host = self.currentHost
+        let md = self.mainDelegate
+        let sd = self.syncDelegate
+        stateLock.unlock()
+        md.configurePin(host: host, fingerprint: fingerprint)
+        sd.configurePin(host: host, fingerprint: fingerprint)
+    }
+
+    private func makeMainSession(host: String, fp: String, isLan: Bool) -> (URLSession, TLSClientDelegate) {
+        let del = TLSClientDelegate()
+        del.configurePin(host: host, fingerprint: fp)
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 12
+        cfg.timeoutIntervalForResource = 20
+        cfg.httpCookieAcceptPolicy = .always
+        cfg.httpShouldSetCookies = true
+        cfg.httpCookieStorage = .shared
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.httpMaximumConnectionsPerHost = 3
+        cfg.allowsCellularAccess = !isLan
+        if #available(iOS 13.0, *) {
+            cfg.waitsForConnectivity = false
+        }
+        return (URLSession(configuration: cfg, delegate: del, delegateQueue: nil), del)
+    }
+
+    private func makeSyncSession(host: String, fp: String, isLan: Bool) -> (URLSession, TLSClientDelegate) {
+        let del = TLSClientDelegate()
+        del.configurePin(host: host, fingerprint: fp)
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 18
+        cfg.timeoutIntervalForResource = 24
+        cfg.httpCookieAcceptPolicy = .always
+        cfg.httpShouldSetCookies = true
+        cfg.httpCookieStorage = .shared
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.httpMaximumConnectionsPerHost = 1
+        cfg.allowsCellularAccess = !isLan
+        if #available(iOS 13.0, *) {
+            cfg.waitsForConnectivity = false
+        }
+        return (URLSession(configuration: cfg, delegate: del, delegateQueue: nil), del)
+    }
+
+    func resetMainSessionOnly() {
+        stateLock.lock()
+        let oldMain = session
+        let (newMain, newDel) = makeMainSession(host: currentHost, fp: currentPinnedFP, isLan: isPrivateLanHost)
+        session = newMain
+        mainDelegate = newDel
+        stateLock.unlock()
+        oldMain?.invalidateAndCancel()
+    }
+
     func resetSessions() {
-        session?.invalidateAndCancel()
-        syncSession?.invalidateAndCancel()
-
-        let newMainDel = TLSClientDelegate()
-        let newSyncDel = TLSClientDelegate()
-        newMainDel.configurePin(host: currentHost, fingerprint: currentPinnedFP)
-        newSyncDel.configurePin(host: currentHost, fingerprint: currentPinnedFP)
+        stateLock.lock()
+        let oldMain = session
+        let oldSync = syncSession
+        let (newMain, newMainDel) = makeMainSession(host: currentHost, fp: currentPinnedFP, isLan: isPrivateLanHost)
+        let (newSync, newSyncDel) = makeSyncSession(host: currentHost, fp: currentPinnedFP, isLan: isPrivateLanHost)
+        session = newMain
         mainDelegate = newMainDel
+        syncSession = newSync
         syncDelegate = newSyncDel
-
-        let mainCfg = URLSessionConfiguration.ephemeral
-        mainCfg.timeoutIntervalForRequest = 12
-        mainCfg.timeoutIntervalForResource = 20
-        mainCfg.httpCookieAcceptPolicy = .always
-        mainCfg.httpShouldSetCookies = true
-        mainCfg.httpCookieStorage = .shared
-        mainCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        mainCfg.httpMaximumConnectionsPerHost = 3
-        mainCfg.allowsCellularAccess = !isPrivateLanHost
-        if #available(iOS 13.0, *) {
-            mainCfg.waitsForConnectivity = false
-        }
-        session = URLSession(configuration: mainCfg, delegate: newMainDel, delegateQueue: nil)
-
-        let syncCfg = URLSessionConfiguration.ephemeral
-        syncCfg.timeoutIntervalForRequest = 18
-        syncCfg.timeoutIntervalForResource = 24
-        syncCfg.httpCookieAcceptPolicy = .always
-        syncCfg.httpShouldSetCookies = true
-        syncCfg.httpCookieStorage = .shared
-        syncCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        syncCfg.httpMaximumConnectionsPerHost = 1
-        syncCfg.allowsCellularAccess = !isPrivateLanHost
-        if #available(iOS 13.0, *) {
-            syncCfg.waitsForConnectivity = false
-        }
-        syncSession = URLSession(configuration: syncCfg, delegate: newSyncDel, delegateQueue: nil)
+        stateLock.unlock()
+        oldMain?.invalidateAndCancel()
+        oldSync?.invalidateAndCancel()
     }
 
     static func normalizeBaseURLString(_ raw: String) -> String {
@@ -153,17 +191,20 @@ final class POSAPIClient {
         useSyncSession: Bool = false,
         allowConnectionLostRetry: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
-        if session == nil || syncSession == nil {
-            resetSessions()
-        }
         let maxAttempts = allowConnectionLostRetry ? 2 : 1
         var attempt = 0
         while true {
             attempt += 1
-            guard let activeSession = useSyncSession ? syncSession : session else {
-                throw POSAPIError.invalidBaseURL
-            }
+            stateLock.lock()
+            let activeSession = useSyncSession ? syncSession : session
             let activeDelegate = useSyncSession ? syncDelegate : mainDelegate
+            let isLan = isPrivateLanHost
+            stateLock.unlock()
+
+            guard let activeSession else {
+                resetSessions()
+                continue
+            }
 
             do {
                 let (data, response) = try await activeSession.data(for: req)
@@ -181,14 +222,13 @@ final class POSAPIClient {
                     throw CancellationError()
                 }
                 if urlErr.code == .networkConnectionLost && attempt < maxAttempts {
-                    // Server uses Connection: close; reset half-closed socket and retry once cleanly
                     if !useSyncSession {
-                        resetSessions()
+                        resetMainSessionOnly()
                     }
                     try? await Task.sleep(nanoseconds: 180_000_000)
                     continue
                 }
-                throw POSAPIError.networkError(Self.friendlyNetworkError(urlErr, isLan: isPrivateLanHost))
+                throw POSAPIError.networkError(Self.friendlyNetworkError(urlErr, isLan: isLan))
             } catch {
                 if let untrusted = activeDelegate.consumeLastUntrusted() {
                     throw POSAPIError.untrustedCertificate(untrusted)
@@ -276,7 +316,8 @@ final class POSAPIClient {
     }
 
     func pollWebLoginStatus(reqId: String) async throws -> WebLoginStatusResponse {
-        try await sendJSON(path: "/api/web-login/status", method: "POST", payload: ["reqId": reqId], timeout: 6, retryOnConnectionLost: true)
+        // Do not auto-retry consumed one-time reqId on connection drop
+        try await sendJSON(path: "/api/web-login/status", method: "POST", payload: ["reqId": reqId], timeout: 6, retryOnConnectionLost: false)
     }
 
     func logout() async throws -> BasicResponse {

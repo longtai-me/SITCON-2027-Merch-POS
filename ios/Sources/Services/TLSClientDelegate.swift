@@ -9,7 +9,7 @@ struct TLSUntrustedCertInfo: Equatable {
     let expectedFingerprint: String?
 }
 
-final class TLSClientDelegate: NSObject, URLSessionDelegate {
+final class TLSClientDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate {
     private let lock = NSLock()
     private var pinnedHost: String = ""
     private var pinnedFingerprint: String = ""
@@ -110,5 +110,16 @@ final class TLSClientDelegate: NSObject, URLSessionDelegate {
         )
         lock.unlock()
         completionHandler(.cancelAuthenticationChallenge, nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        // Reject automatic HTTP redirects to prevent leaking Session/PIN cookies cross-host or to cleartext HTTP
+        completionHandler(nil)
     }
 }

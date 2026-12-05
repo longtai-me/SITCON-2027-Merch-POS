@@ -9,6 +9,7 @@ struct ReportView: View {
     @State private var cashFloatText: String = ""
     @State private var countedCashText: String = ""
     @State private var isPrinting = false
+    @FocusState private var isEditingFloat: Bool
 
     private var activeShift: String {
         selectedShift.isEmpty ? store.currentShift : selectedShift
@@ -88,10 +89,12 @@ struct ReportView: View {
                             Spacer()
                             if store.isAdmin {
                                 TextField("0", text: $cashFloatText)
+                                    .focused($isEditingFloat)
                                     .keyboardType(.numberPad)
                                     .multilineTextAlignment(.trailing)
                                     .frame(width: 100)
                                 Button("儲存") {
+                                    isEditingFloat = false
                                     Task {
                                         await store.saveCashFloat(max(0, cashFloatVal))
                                         await reloadReport()
@@ -298,7 +301,7 @@ struct ReportView: View {
 
     private func reloadReport() async {
         await store.loadReport(mode: mode, shift: activeShift, terminal: selectedTerminal)
-        if let cf = store.report?.cashFloat {
+        if let cf = store.report?.cashFloat, !isEditingFloat {
             cashFloatText = "\(cf)"
         }
     }

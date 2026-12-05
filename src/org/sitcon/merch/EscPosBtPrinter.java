@@ -98,7 +98,7 @@ public class EscPosBtPrinter {
         return list;
     }
 
-    private static int printerScore(String name) {
+    public static int printerScore(String name) {
         if (name == null) return 0;
         String u = name.toUpperCase(Locale.US);
         if (u.startsWith("B1-") || u.equals("B1")) return 100;
