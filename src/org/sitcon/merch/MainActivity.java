@@ -1515,8 +1515,10 @@ public class MainActivity extends Activity {
         LinearLayout br = new LinearLayout(this);
         Button bs = secondaryButton("搜尋");
         Button be = secondaryButton("匯出 CSV");
-        br.addView(bs, mlp(0, dp(40), 0, dp(8), dp(5), 0, 1));
-        br.addView(be, mlp(0, dp(40), dp(5), dp(8), 0, 0, 1));
+        br.addView(bs, mlp(0, dp(40), 0, dp(8), isAdminStaff() ? dp(5) : 0, 0, 1));
+        if (isAdminStaff()) {
+            br.addView(be, mlp(0, dp(40), dp(5), dp(8), 0, 0, 1));
+        }
         c.addView(br);
         bs.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             content.removeAllViews(); content.addView(buildHistory(search.getText().toString()));
@@ -1704,6 +1706,10 @@ public class MainActivity extends Activity {
         etFloat.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         int curFloat = core.cashFloat();
         if (curFloat > 0) etFloat.setText(String.valueOf(curFloat));
+        if (!isAdminStaff()) {
+            etFloat.setEnabled(false);
+            etFloat.setFocusable(false);
+        }
         final EditText etCounted = field(ctCol, "實點現金", "選填", InputType.TYPE_CLASS_NUMBER);
         etCounted.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         if (lastReportCounted.length() > 0) etCounted.setText(lastReportCounted);
@@ -1832,15 +1838,17 @@ public class MainActivity extends Activity {
         LinearLayout br = new LinearLayout(this);
         Button bp = primaryButton("列印報表");
         Button bx = secondaryButton("匯出 CSV");
-        br.addView(bp, mlp(0, dp(46), 0, 0, dp(6), 0, 1));
-        br.addView(bx, mlp(0, dp(46), dp(6), 0, 0, 0, 1));
+        br.addView(bp, mlp(0, dp(46), 0, 0, isAdminStaff() ? dp(6) : 0, 0, 1));
+        if (isAdminStaff()) {
+            br.addView(bx, mlp(0, dp(46), dp(6), 0, 0, 0, 1));
+        }
         col.addView(br, mlp(-1, -2, 0, 0, 0, dp(10)));
         Button back = secondaryButton("返回");
         col.addView(back, mlp(-1, dp(44), 0, 0, 0, 0));
 
         bp.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            int fl = Math.max(0, AppCore.toInt(etFloat.getText().toString()));
-            if (fl != core.cashFloat()) {
+            int fl = isAdminStaff() ? Math.max(0, AppCore.toInt(etFloat.getText().toString())) : core.cashFloat();
+            if (isAdminStaff() && fl != core.cashFloat()) {
                 core.setCashFloat(fl);
                 core.audit(staffName(), "NB55", "CASH_FLOAT", "開攤零用金設為 $" + fl);
             }

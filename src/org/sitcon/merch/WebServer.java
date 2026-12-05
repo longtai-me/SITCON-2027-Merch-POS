@@ -924,7 +924,7 @@ public class WebServer {
                 String name = j.optString("name", "").trim();
                 int delta = j.optInt("delta", 0);
                 String summary = core.restockItem(cat, name, delta, session.name, req.clientIp);
-                JSONObject info = buildInfoJson();
+                JSONObject info = buildInfoJson(session);
                 info.put("needWebLogin", false);
                 info.put("webStaff", webStaffJson(session));
                 sendJson(out, 200, new JSONObject().put("ok", true).put("message", "已補貨：" + summary).put("info", info));
@@ -1035,7 +1035,7 @@ public class WebServer {
                 JSONObject j = bodyJson(req, in, sock, MAX_BODY_BYTES);
                 String shift = j.optString("shift", "").trim();
                 core.setCurrentShift(shift, session.name, req.clientIp);
-                JSONObject info = buildInfoJson();
+                JSONObject info = buildInfoJson(session);
                 info.put("needWebLogin", false);
                 info.put("webStaff", webStaffJson(session));
                 sendJson(out, 200, new JSONObject()
@@ -1263,7 +1263,7 @@ public class WebServer {
                         j.optBoolean("stub", core.stubEnabled()),
                         j.optBoolean("testWatermark", core.testWatermarkEnabled()),
                         staffRaw, shiftsRaw, nb55Terminal, mustKeep, session.name, req.clientIp);
-                JSONObject info = buildInfoJson();
+                JSONObject info = buildInfoJson(session);
                 info.put("needWebLogin", false);
                 info.put("webStaff", webStaffJson(session));
                 sendJson(out, 200, new JSONObject().put("ok", true).put("message", msg).put("info", info));
@@ -1991,12 +1991,8 @@ public class WebServer {
                 .put("printer", buildPrinterJson()));
     }
 
-    private JSONObject buildInfoJson() throws Exception {
-        return buildInfoJson(null);
-    }
-
     private JSONObject buildInfoJson(AppCore.WebSession session) throws Exception {
-        boolean isAdm = (session == null || session.isAdmin());
+        boolean isAdm = (session != null && session.isAdmin());
         JSONArray methods = new JSONArray();
         for (String m : AppCore.METHODS) methods.put(m);
 

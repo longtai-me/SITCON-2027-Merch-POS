@@ -95,7 +95,7 @@
 {
   "ok": true,
   "service": "sitcon-merch-pos",
-  "appVersion": "2.5.0",
+  "appVersion": "2.5.1",
   "apiVersion": "v1",
   "org": "SITCON 2027 學生計算機年會 · 紀念品攤位",
   "tls": true,
@@ -119,7 +119,7 @@
 ```json
 {
   "ok": true,
-  "appVersion": "2.5.0",
+  "appVersion": "2.5.1",
   "latestEventId": 42,
   "todayStats": { "total": 12500, "cash": 8500, "count": 21 },
   "allStats": { "total": 28400, "cash": 19200, "count": 49 },

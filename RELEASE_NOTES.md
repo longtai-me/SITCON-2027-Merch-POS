@@ -1,9 +1,18 @@
-# SITCON 2027 紀念品攤位 POS — 商業發行說明（v2.5.0）
+# SITCON 2027 紀念品攤位 POS — 商業發行說明（v2.5.1）
 
-- **版本號**：`2.5.0`（`versionCode: 10`）
+- **版本號**：`2.5.1`（`versionCode: 11`）
 - **套件識別碼**：`org.sitcon.merch`
 - **目標平台**：Android 10+（minSdk 29 / targetSdk 33，專為 NB55 手持 POS 與現代桌面／行動瀏覽器最佳化）
 - **發行簽章**：RSA-4096 獨立正式簽章金鑰（APK Signature Scheme v3）
+
+---
+
+## v2.5.1 複驗收尾加固（全數 5 項細節清零）
+1. **消除最後 3 處 Fail-Open 角色預設**：`Db.allStaff()`、`Db.adminCardCount()` 與備份匯出統一改為 `cashier` 預設。
+2. **NB55 本機端 RBAC 與網頁端完全對齊**：收銀員於 NB55 紀錄／報表頁不可修改 `cashFloat`，亦隱藏 CSV 匯出按鈕。
+3. **舊版升級一次性自動清理**：首次啟動自動清除外部儲存區舊明文 `auto_backup_*.json` 與 `sync_event` 舊列殘留的 `"badgeUid"` 欄位。
+4. **移除無參數 Fail-Open `buildInfoJson()` 並強化重啟後 `clientOrderId` 逐列比對**（核對 `method`、`couponCode` 與各品項 SKU／品名／單價／數量）。
+5. **移除舊版非原子記憶體冪等死碼**（`checkExtIdempotency` / `saveExtIdempotency` / `extIdempCache`）。
 
 ---
 

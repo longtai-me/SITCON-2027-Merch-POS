@@ -48,7 +48,7 @@ import javax.crypto.spec.SecretKeySpec;
  * 統一管理商品目錄（含庫存）、優惠券折扣碼、SQLite 訂單、結帳報表、B1 優先雙向容錯印表機與網頁主機。
  */
 public class AppCore {
-    public static final String APP_VERSION = "2.5.0";
+    public static final String APP_VERSION = "2.5.1";
     public static final String API_VERSION = "v1";
     public static final String ORG = "SITCON 2027 學生計算機年會 · 紀念品攤位";
     public static final String[] METHODS = {"現金", "LINE Pay", "轉帳", "其他"};
@@ -211,17 +211,6 @@ public class AppCore {
         }
     }
 
-    private static class ExtIdempRecord {
-        final String reqHash;
-        final String responseJson;
-        final long createdAt;
-        ExtIdempRecord(String reqHash, String responseJson, long createdAt) {
-            this.reqHash = reqHash;
-            this.responseJson = responseJson;
-            this.createdAt = createdAt;
-        }
-    }
-
     public static class CheckoutOutcome {
         public final Db.Order order;
         public final boolean deduplicated;
@@ -310,8 +299,6 @@ public class AppCore {
     private final Map<String, PinGrant> pinGrants = new LinkedHashMap<String, PinGrant>();
     private volatile int pinVersion = 1;
     private final Map<String, IdempEntry> recentIdempKeys = new LinkedHashMap<String, IdempEntry>();
-    private final Map<String, ExtIdempRecord> extIdempCache = new LinkedHashMap<String, ExtIdempRecord>();
-    private final Object extIdempLock = new Object();
     private final Map<Long, EphemeralBadge> ephemeralBadgeUids = new LinkedHashMap<Long, EphemeralBadge>();
     private final Object ephemeralBadgeLock = new Object();
     private static final long EPHEMERAL_BADGE_TTL_MS = 10 * 60 * 1000L;
@@ -550,6 +537,25 @@ public class AppCore {
                 }
             }
         } catch (Exception ignored) {}
+        // 4. 一次性清理舊版升級殘留：移除外部儲存區舊明文自動備份與 SQLite sync_event 舊明文 badgeUid
+        if (!sp.getBoolean("v251_legacy_scrub_done", false)) {
+            try {
+                File oldExt = ctx.getExternalFilesDir("backups");
+                if (oldExt != null && oldExt.isDirectory()) {
+                    File[] oldFiles = oldExt.listFiles();
+                    if (oldFiles != null) {
+                        for (File f : oldFiles) {
+                            String fn = f.getName();
+                            if (f.isFile() && fn.startsWith("auto_backup_") && (fn.endsWith(".json") || fn.endsWith(".tmp"))) {
+                                f.delete();
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+            try { db.scrubLegacyPlainBadgeUids(); } catch (Exception ignored) {}
+            sp.edit().putBoolean("v251_legacy_scrub_done", true).apply();
+        }
     }
 
     private static final String AAD_CARD_HMAC = "card_hmac_key";
@@ -1457,10 +1463,27 @@ public class AppCore {
                     Db.Order existing = db.getOrder(prev.orderId);
                     if (existing != null) return new CheckoutOutcome(existing, true);
                 }
-                // 持久化檢查：即使 NB55 重啟或背景清除記憶體，仍能防止同筆訂單重複入帳
+                // 持久化檢查：即使 NB55 重啟或背景清除記憶體，仍能防止同筆訂單重複入帳並嚴格核對內容一致
                 Db.Order persisted = db.getOrderByClientOrderId(idemp);
                 if (persisted != null) {
-                    if (!validMethod.equals(persisted.method) || persisted.lines.size() != rawLines.size()) {
+                    boolean match = validMethod.equals(persisted.method)
+                            && couponCode.equals(persisted.couponCode == null ? "" : persisted.couponCode)
+                            && persisted.lines.size() == rawLines.size();
+                    if (match) {
+                        for (int idx = 0; idx < rawLines.size(); idx++) {
+                            Db.Line a = rawLines.get(idx);
+                            Db.Line b = persisted.lines.get(idx);
+                            if (a == null || b == null || a.qty != b.qty || a.price != b.price) { match = false; break; }
+                            String aSku = Db.sanitizeSku(a.sku);
+                            String bSku = Db.sanitizeSku(b.sku);
+                            if (aSku.length() > 0 && bSku.length() > 0) {
+                                if (!aSku.equals(bSku)) { match = false; break; }
+                            } else if (!(a.name == null ? "" : a.name.trim()).equals(b.name == null ? "" : b.name.trim())) {
+                                match = false; break;
+                            }
+                        }
+                    }
+                    if (!match) {
                         throw new ApiConflictException("同一個 clientOrderId 不可用於不同內容的訂單", "IDEMPOTENCY_CONFLICT", null);
                     }
                     recentIdempKeys.put(idemp, new IdempEntry(persisted.id, orderReqHash, now));
@@ -2606,7 +2629,7 @@ public class AppCore {
                 stArr.put(new JSONObject()
                         .put("sid", s.sid)
                         .put("name", s.name == null ? s.sid : s.name)
-                        .put("role", s.role == null ? Db.ROLE_ADMIN : s.role));
+                        .put("role", s.role == null ? Db.ROLE_CASHIER : s.role));
             }
             root.put("staff", stArr);
 
@@ -2980,42 +3003,6 @@ public class AppCore {
             return toHex(md.digest(data == null ? new byte[0] : data));
         } catch (Exception e) {
             throw new IllegalStateException("SHA-256 失敗", e);
-        }
-    }
-
-    /** 檢查外部寫入 API 的冪等鍵（idempotencyKey / deliveryId）：同鍵同 payload 回傳快取回應，同鍵不同 payload 拋出 409 IDEMPOTENCY_CONFLICT。 */
-    public String checkExtIdempotency(String rawKey, String reqHash) throws ApiConflictException {
-        if (rawKey == null) return null;
-        String key = rawKey.trim();
-        if (key.length() == 0) return null;
-        if (key.length() > 120) key = key.substring(0, 120);
-        long now = System.currentTimeMillis();
-        synchronized (extIdempLock) {
-            java.util.Iterator<Map.Entry<String, ExtIdempRecord>> it = extIdempCache.entrySet().iterator();
-            while (it.hasNext()) {
-                if (now - it.next().getValue().createdAt > 5 * 60 * 1000L) it.remove();
-            }
-            ExtIdempRecord prev = extIdempCache.get(key);
-            if (prev == null) return null;
-            if (!prev.reqHash.equals(reqHash)) {
-                throw new ApiConflictException("同一個 idempotencyKey / deliveryId 不可重複用於不同的請求內容", "IDEMPOTENCY_CONFLICT", null);
-            }
-            return prev.responseJson;
-        }
-    }
-
-    public void saveExtIdempotency(String rawKey, String reqHash, String respJson) {
-        if (rawKey == null || respJson == null) return;
-        String key = rawKey.trim();
-        if (key.length() == 0) return;
-        if (key.length() > 120) key = key.substring(0, 120);
-        long now = System.currentTimeMillis();
-        synchronized (extIdempLock) {
-            if (extIdempCache.size() >= 512) {
-                java.util.Iterator<String> first = extIdempCache.keySet().iterator();
-                if (first.hasNext()) { first.next(); first.remove(); }
-            }
-            extIdempCache.put(key, new ExtIdempRecord(reqHash, respJson, now));
         }
     }
 

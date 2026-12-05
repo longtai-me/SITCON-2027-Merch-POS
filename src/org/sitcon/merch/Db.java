@@ -316,7 +316,7 @@ public class Db extends SQLiteOpenHelper {
     }
 
     public List<Staff> allStaff() {
-        Cursor c = getReadableDatabase().rawQuery("SELECT sid,name,card,COALESCE(role,'admin') FROM staff ORDER BY sid", null);
+        Cursor c = getReadableDatabase().rawQuery("SELECT sid,name,card,COALESCE(role,'cashier') FROM staff ORDER BY sid", null);
         List<Staff> out = new ArrayList<Staff>();
         try {
             while (c.moveToNext()) {
@@ -324,7 +324,7 @@ public class Db extends SQLiteOpenHelper {
                 s.sid = c.getString(0);
                 s.name = c.getString(1);
                 s.card = c.getString(2);
-                s.role = normalizeRole(c.getString(3), ROLE_ADMIN);
+                s.role = normalizeRole(c.getString(3), ROLE_CASHIER);
                 out.add(s);
             }
         } finally { c.close(); }
@@ -343,7 +343,7 @@ public class Db extends SQLiteOpenHelper {
 
     public int adminCardCount() {
         Cursor c = getReadableDatabase().rawQuery(
-                "SELECT COUNT(*) FROM staff WHERE card IS NOT NULL AND card<>'' AND LOWER(COALESCE(role,'admin'))='admin'", null);
+                "SELECT COUNT(*) FROM staff WHERE card IS NOT NULL AND card<>'' AND LOWER(COALESCE(role,'cashier'))='admin'", null);
         try { c.moveToFirst(); return c.getInt(0); } finally { c.close(); }
     }
 
@@ -507,6 +507,34 @@ public class Db extends SQLiteOpenHelper {
             }
         } finally { c.close(); }
         return out;
+    }
+
+    /** 一次性清除舊版 sync_event 殘留的明文 badgeUid 欄位（升級清理）。 */
+    public synchronized int scrubLegacyPlainBadgeUids() {
+        int cleaned = 0;
+        SQLiteDatabase w = getWritableDatabase();
+        Cursor c = w.rawQuery("SELECT id, payload FROM sync_event WHERE payload LIKE '%\"badgeUid\"%'", null);
+        try {
+            w.beginTransaction();
+            try {
+                while (c.moveToNext()) {
+                    long id = c.getLong(0);
+                    String raw = c.getString(1);
+                    try {
+                        JSONObject j = new JSONObject(raw);
+                        if (j.has("badgeUid")) {
+                            j.remove("badgeUid");
+                            ContentValues v = new ContentValues();
+                            v.put("payload", j.toString());
+                            w.update("sync_event", v, "id=?", new String[]{String.valueOf(id)});
+                            cleaned++;
+                        }
+                    } catch (Exception ignored) {}
+                }
+                w.setTransactionSuccessful();
+            } finally { w.endTransaction(); }
+        } finally { c.close(); }
+        return cleaned;
     }
 
     private static String nz(String s) { return s == null ? "" : s; }
