@@ -70,72 +70,28 @@ struct ConnectAuthView: View {
 
         var body: some View {
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Label("自動偵測現場 NB55 主機", systemImage: "bonjour")
-                        .font(.subheadline.weight(.bold))
-                    Spacer()
-                    Button {
-                        lanBrowser.start(preferredURL: store.serverURL)
-                    } label: {
-                        Label("重新掃描", systemImage: "arrow.clockwise")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                }
-
+                headerRow
                 if lanBrowser.hosts.isEmpty {
-                    HStack(spacing: 8) {
-                        if lanBrowser.isSearching {
-                            ProgressView().controlSize(.small)
-                        }
-                        Text(lanBrowser.isSearching ? "正在掃描區網 NB55 主機…" : "尚未偵測到主機，請確認與 NB55 同 Wi-Fi 或下方手動輸入 IP")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 4)
+                    emptyStateRow
                 } else {
                     ForEach(lanBrowser.hosts) { host in
-                        Button {
-                            store.serverURL = host.baseURLString
-                            Task { await store.connect() }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(host.name)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                    Text(host.baseURLString)
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(10)
-                            .background(Color(.secondarySystemGroupedBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
+                        hostRow(host)
                     }
                 }
             }
             .padding(16)
             .background(Color(.systemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
         }
-    }
 
-    private var discoveredHostsCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        private var headerRow: some View {
             HStack {
                 Label("自動偵測現場 NB55 主機", systemImage: "bonjour")
                     .font(.subheadline.weight(.bold))
                 Spacer()
                 Button {
-                    store.lanBrowser.start(preferredURL: store.serverURL)
+                    lanBrowser.start(preferredURL: store.serverURL)
                 } label: {
                     Label("重新掃描", systemImage: "arrow.clockwise")
                         .font(.caption)
@@ -143,53 +99,51 @@ struct ConnectAuthView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
-
-            if store.lanBrowser.hosts.isEmpty {
-                HStack(spacing: 8) {
-                    if store.lanBrowser.isSearching {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                    Text("搜尋同 Wi-Fi 下的 NB55 網頁主機中…（亦可直接於下方手動輸入 IP）")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 4)
-            } else {
-                ForEach(store.lanBrowser.hosts) { host in
-                    Button {
-                        store.serverURL = host.urlString
-                        store.startConnect()
-                    } label: {
-                        HStack {
-                            Image(systemName: host.isTLS ? "lock.fill" : "network")
-                                .foregroundStyle(Color.accentColor)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(host.name)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text(host.urlString + (host.version.isEmpty ? "" : " · v\(host.version)"))
-                                    .font(.system(.caption, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text("連線")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.accentColor)
-                        }
-                        .padding(10)
-                        .background(Color(.secondarySystemBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(store.isConnecting)
-                }
-            }
         }
-        .padding(16)
-        .background(Color(.systemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
+
+        private var emptyStateRow: some View {
+            HStack(spacing: 8) {
+                if lanBrowser.isSearching {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Text(lanBrowser.isSearching
+                     ? "搜尋同 Wi-Fi 下的 NB55 網頁主機中…（亦可直接於下方手動輸入 IP）"
+                     : "尚未偵測到主機，請確認與 NB55 同 Wi-Fi 或下方手動輸入 IP")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
+        }
+
+        private func hostRow(_ host: DiscoveredPOSHost) -> some View {
+            Button {
+                store.serverURL = host.urlString
+                store.startConnect()
+            } label: {
+                HStack {
+                    Image(systemName: host.isTLS ? "lock.fill" : "network")
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(host.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(host.urlString + (host.version.isEmpty ? "" : " · v\(host.version)"))
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("連線")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .padding(10)
+                .background(Color(.secondarySystemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.plain)
+            .disabled(store.isConnecting)
+        }
     }
 
     // MARK: - Step 1: Connect to NB55

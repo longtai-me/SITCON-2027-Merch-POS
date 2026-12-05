@@ -598,7 +598,7 @@ final class POSStore: ObservableObject {
                 }
 
                 do {
-                    let pingRes = try await self.api.ping()
+                    _ = try await self.api.ping()
                     let wasOffline = self.isOffline
                     self.markRequestSucceeded()
                     if wasOffline {

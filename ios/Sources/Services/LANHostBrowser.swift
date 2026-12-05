@@ -19,7 +19,7 @@ final class LANHostBrowser: NSObject, ObservableObject {
     @Published private(set) var hosts: [DiscoveredPOSHost] = []
     @Published private(set) var isSearching = false
 
-    private let browser = NetServiceBrowser()
+    private var browser = NetServiceBrowser()
     private var resolvingServices: [NetService] = []
     private var fastScanTask: Task<Void, Never>?
 
