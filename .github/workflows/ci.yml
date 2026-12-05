@@ -53,3 +53,30 @@ jobs:
             exit 1
           fi
           echo "Secret hygiene check PASS"
+
+  build-ios:
+    name: Build iOS SwiftUI App (Xcode)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build iOS App for Generic iOS Simulator
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project SITCONMerchPOS.xcodeproj \
+            -scheme SITCONMerchPOS \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+

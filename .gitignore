@@ -16,3 +16,7 @@ __pycache__/
 .idea/
 .gradle/
 local.properties
+ios/SITCONMerchPOS.xcodeproj/
+ios/build/
+DerivedData/
+xcuserdata/

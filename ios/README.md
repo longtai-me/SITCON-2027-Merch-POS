@@ -1,0 +1,44 @@
+# SITCON 2027 紀念品攤位 POS — iOS 原生收銀端
+
+使用 **SwiftUI（iOS 16+）** 打造的原生副收銀端，透過區域網路 HTTPS 連線至現場 **NB55 紀念品攤位主機（v2.5.2+）**，支援 iPhone 與 iPad 雙介面。
+
+## 核心特色
+
+- **CoreNFC 原生感應會眾名牌**：直接以 iPhone 頂端感應 7-byte NTAG 會眾名牌（Safari 網頁版在 iOS 上無法存取 NFC），自動填入 `badgeUid` 驗證每人限領資格；iPad 或無 NFC 裝置亦提供手動輸入備援。
+- **TLS SHA-256 憑證指紋綁定（免安裝描述檔）**：首次連線自動擷取 NB55 主機憑證 SHA-256 指紋供人工核對綁定，後續連線嚴格驗證指紋防範中間人攻擊，不再出現 Safari 憑證警告。
+- **完整雙端同步與防超賣機制**：
+  - 3 秒輕量心跳（`/api/ping`）偵測離線並即時鎖定結帳按鈕。
+  - 12 秒長輪詢同步（`/api/sync`）即時更新庫存、折扣碼、印表機狀態與現行班別。
+  - UUID 冪等鍵（`clientOrderId`）防止網路抖動重複扣庫存。
+- **iPhone / iPad 自適應介面**：
+  - iPad 橫向／寬螢幕：左商品目錄、右購物車與結帳面板雙欄佈局。
+  - iPhone 行動版：底部懸浮購物車結帳列＋表單頁。
+- **完整收銀與帳務功能**：
+  - 結帳（現金找零快捷鍵、轉帳帳號、LINE Pay 交易編號、折扣碼、備註、10 秒存根聯自動列印倒數＋略過）。
+  - 訂單紀錄（現行班別營業額 KPI、搜尋、遠端熱感收據 PNG 預覽、補印、管理員作廢歸還庫存）。
+  - 班別與全場報表（收銀員／收銀台／付款方式／分類／折扣碼／作廢人員明細、錢箱現金核對、遠端列印與交班確認）。
+  - 管理員快捷補貨、遠端測試列印、RBAC 權限同步。
+
+## 使用 Xcode 開啟與安裝到 iPhone / iPad
+
+1. 安裝 [Xcode 16+](https://developer.apple.com/xcode/) 與 [XcodeGen](https://github.com/yonaskolb/XcodeGen)：
+   ```bash
+   brew install xcodegen
+   ```
+2. 產生 Xcode 專案並開啟：
+   ```bash
+   cd ios
+   xcodegen generate
+   open SITCONMerchPOS.xcodeproj
+   ```
+3. 於 Xcode 左側點選 `SITCONMerchPOS` Target → **Signing & Capabilities**：
+   - 選擇你的 Apple Developer Team（免費個人 Apple ID 即可安裝實機測試；若使用免費帳號，請注意免費帳號不支援 `Near Field Communication Tag Reading` capability，可暫時移除該 capability 以體驗其餘功能，或使用付費開發者帳號啟用完整 CoreNFC）。
+   - 若 Bundle Identifier 衝突，將 `org.sitcon.merch.ios` 改為你的專屬 ID。
+4. 連接 iPhone / iPad 並按 **⌘R** 編譯安裝。
+
+## 連線至 NB55 流程
+
+1. 確認 iPhone / iPad 與 NB55 連在同一個攤位 Wi-Fi（或 NB55 熱點）。
+2. 在 App 輸入 NB55 顯示的 HTTPS 網址（例如 `https://192.168.1.100:8443`）與本機收銀台名稱（例如 `iPhone-A台`）。
+3. 首次連線時核對 NB55 螢幕上的 TLS SHA-256 指紋並點擊「信任此主機並連線」。
+4. 若有設定存取碼則輸入存取碼，接著於 NB55 核對 6 位數驗證碼並點選「核准登入」即可開始收銀。
