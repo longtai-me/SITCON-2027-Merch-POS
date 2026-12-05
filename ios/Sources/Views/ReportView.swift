@@ -158,13 +158,18 @@ struct ReportView: View {
                                 if isPrinting {
                                     ProgressView()
                                 } else {
-                                    Label("透過 NB55 列印\(mode == "all" ? "全場總報表" : "班別報表")", systemImage: "printer.fill")
-                                        .font(.headline)
+                                    Label(
+                                        store.printerTarget == "none"
+                                            ? "此收銀台設為不出單（請於設定選擇出單機）"
+                                            : "列印\(mode == "all" ? "全場總報表" : "班別報表")",
+                                        systemImage: "printer.fill"
+                                    )
+                                    .font(.headline)
                                 }
                                 Spacer()
                             }
                         }
-                        .disabled(isPrinting || store.isOffline)
+                        .disabled(isPrinting || store.isOffline || store.printerTarget == "none")
                     }
 
                     // Breakdowns

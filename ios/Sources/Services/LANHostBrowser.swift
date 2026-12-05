@@ -267,6 +267,7 @@ final class LANHostBrowser: NSObject, ObservableObject {
             let ready = pfds.withUnsafeMutableBufferPointer { buf -> Int32 in
                 Darwin.poll(buf.baseAddress, nfds_t(buf.count), remMs)
             }
+            if ready < 0 && errno == EINTR { continue }
             if ready <= 0 { break }
 
             var nextRemaining: [PendingSock] = []

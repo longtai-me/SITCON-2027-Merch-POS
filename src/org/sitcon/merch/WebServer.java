@@ -1000,7 +1000,14 @@ public class WebServer {
                 String fallback = o.voided ? "作廢單" : "收執聯・補印";
                 String label = AppCore.normalizeReceiptLabel(j.optString("label", fallback), fallback);
                 String f = AppCore.isStubLabel(label) ? "" : core.footer();
-                Printer.PrintResult pr = core.printOrderAtomic(o, label, f, printerTarget);
+                Printer.PrintResult pr;
+                try {
+                    pr = core.printOrderAtomic(o, label, f, printerTarget);
+                } catch (Exception pe) {
+                    Log.w(TAG, "Order print failed: " + pe.getMessage());
+                    sendJson(out, 500, errJson("列印失敗，請檢查印表機狀態或藍牙連線"));
+                    return;
+                }
                 String via = Printer.viaLabel(pr.via);
                 String viaSuffix = via.length() > 0 ? ("〔" + via + "〕") : "";
                 if (pr.rc != 0) sendJson(out, 500, errJson(Printer.explain(pr.rc)));
@@ -1112,7 +1119,14 @@ public class WebServer {
                     return;
                 }
                 AppCore.Report rep = core.buildShiftReport(shiftFilter, terminalFilter);
-                Printer.PrintResult pr = core.printReportAtomic(rep, session.name, openFloat, countedCash, printerTarget);
+                Printer.PrintResult pr;
+                try {
+                    pr = core.printReportAtomic(rep, session.name, openFloat, countedCash, printerTarget);
+                } catch (Exception pe) {
+                    Log.w(TAG, "Report print failed: " + pe.getMessage());
+                    sendJson(out, 500, errJson("報表列印失敗，請檢查印表機狀態或藍牙連線"));
+                    return;
+                }
                 String via = Printer.viaLabel(pr.via);
                 String viaSuffix = via.length() > 0 ? ("〔" + via + "〕") : "";
                 if (pr.rc != 0) sendJson(out, 500, errJson(Printer.explain(pr.rc)));
@@ -1219,7 +1233,14 @@ public class WebServer {
                 o.paid = 100;
                 o.changeAmt = 42;
                 boolean isStubCall = AppCore.isStubLabel(label);
-                Printer.PrintResult pr1 = core.printOrderAtomic(o, label, isStubCall ? "" : core.footer(), printerTarget);
+                Printer.PrintResult pr1;
+                try {
+                    pr1 = core.printOrderAtomic(o, label, isStubCall ? "" : core.footer(), printerTarget);
+                } catch (Exception pe) {
+                    Log.w(TAG, "Test print failed: " + pe.getMessage());
+                    sendJson(out, 500, errJson("測試列印失敗，請檢查印表機狀態或藍牙連線"));
+                    return;
+                }
                 String note = pr1.note;
                 String via1 = pr1.via;
                 if (pr1.rc != 0) { sendJson(out, 500, errJson(Printer.explain(pr1.rc))); return; }

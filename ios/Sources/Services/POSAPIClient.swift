@@ -164,7 +164,10 @@ final class POSAPIClient {
     }
 
     func clearCookies() {
-        guard let url = baseURL, let cookies = HTTPCookieStorage.shared.cookies(for: url) else { return }
+        stateLock.lock()
+        let url = baseURL
+        stateLock.unlock()
+        guard let url, let cookies = HTTPCookieStorage.shared.cookies(for: url) else { return }
         for c in cookies {
             HTTPCookieStorage.shared.deleteCookie(c)
         }
@@ -173,7 +176,10 @@ final class POSAPIClient {
     // MARK: - Core Request Runner
 
     private func makeRequest(path: String, method: String = "GET", body: Data? = nil, timeout: TimeInterval = 12) throws -> URLRequest {
-        guard let base = baseURL, let url = URL(string: path, relativeTo: base) else {
+        stateLock.lock()
+        let base = baseURL
+        stateLock.unlock()
+        guard let base, let url = URL(string: path, relativeTo: base) else {
             throw POSAPIError.invalidBaseURL
         }
         var req = URLRequest(url: url, timeoutInterval: timeout)
@@ -194,7 +200,6 @@ final class POSAPIClient {
         let maxAttempts = allowConnectionLostRetry ? 2 : 1
         var attempt = 0
         while true {
-            attempt += 1
             stateLock.lock()
             let activeSession = useSyncSession ? syncSession : session
             let activeDelegate = useSyncSession ? syncDelegate : mainDelegate
@@ -205,6 +210,7 @@ final class POSAPIClient {
                 resetSessions()
                 continue
             }
+            attempt += 1
 
             do {
                 let (data, response) = try await activeSession.data(for: req)

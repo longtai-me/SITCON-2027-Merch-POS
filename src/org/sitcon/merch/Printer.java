@@ -273,6 +273,7 @@ public class Printer {
             try {
                 raw = listPairedBtDevices();
             } catch (Exception ignored) {
+                cachedBtDevicesAt = now;
                 raw = cachedBtDevices != null ? cachedBtDevices : new java.util.ArrayList<EscPosBtPrinter.PairedDevice>();
             }
         }

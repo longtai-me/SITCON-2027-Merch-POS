@@ -181,7 +181,7 @@ public class PosApiClient {
         return sb.toString();
     }
 
-    private synchronized void storeResponseCookies(HttpURLConnection conn) {
+    private synchronized void storeResponseCookies(HttpURLConnection conn, boolean isHttps) {
         Map<String, List<String>> hdrs = conn.getHeaderFields();
         if (hdrs == null) return;
         for (Map.Entry<String, List<String>> e : hdrs.entrySet()) {
@@ -195,6 +195,7 @@ public class PosApiClient {
                 if (eq <= 0) continue;
                 String name = parts[0].substring(0, eq).trim();
                 String val = parts[0].substring(eq + 1).trim();
+                if (!isHttps && name.startsWith("__Host-")) continue;
                 boolean cleared = val.isEmpty() || sc.toLowerCase(Locale.US).contains("max-age=0");
                 if (cleared) cookies.remove(name);
                 else cookies.put(name, val);
@@ -242,7 +243,7 @@ public class PosApiClient {
                 }
 
                 int code = conn.getResponseCode();
-                storeResponseCookies(conn);
+                storeResponseCookies(conn, isHttps);
                 InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
                 byte[] respBytes = readAllBytes(is);
 

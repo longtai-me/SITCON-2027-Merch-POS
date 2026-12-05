@@ -351,6 +351,7 @@ final class POSStore: ObservableObject {
     func clearPinnedFingerprint() {
         pinnedFingerprint = ""
         api.updatePinnedFingerprint("")
+        api.resetSessions()
         showToast("已清除綁定指紋，下次連線將重新核對")
     }
 
@@ -387,7 +388,10 @@ final class POSStore: ObservableObject {
             markRequestSucceeded()
             let fetched = try await api.fetchInfo(timeout: 6)
             applyInfo(fetched)
-            if fetched.needWebLogin == true {
+            if fetched.needPin == true {
+                authStage = .pinRequired
+                showToast("存取碼驗證尚未生效，請重新輸入", isError: true)
+            } else if fetched.needWebLogin == true {
                 await beginWebLoginRequest()
             } else {
                 enterAuthenticatedState()

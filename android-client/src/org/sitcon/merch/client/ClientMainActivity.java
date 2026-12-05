@@ -128,6 +128,9 @@ public class ClientMainActivity extends Activity {
     private TextView liveBadgeTextInDialog;
     private EditText liveBadgeEditInDialog;
     private LinearLayout discoveredHostsContainer;
+    private int checkoutScrollY = 0;
+    private ScrollView checkoutScrollView;
+    private long couponCheckSeq = 0L;
 
     // Orders & Report state
     private JSONObject ordersJson;
@@ -177,7 +180,7 @@ public class ClientMainActivity extends Activity {
         enableNfcReader();
         if (authenticated) {
             reconnectNow(true);
-        } else {
+        } else if (!approvalPolling.get()) {
             startDiscovery();
         }
     }
@@ -506,6 +509,7 @@ public class ClientMainActivity extends Activity {
     }
 
     private void renderApprovalScreen(String code, String clientIp) {
+        discoveredHostsContainer = null;
         rootLayout.removeAllViews();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -721,8 +725,11 @@ public class ClientMainActivity extends Activity {
                                         }
                                     }
                                     if ((flags & 19) != 0) {
-                                        if (activeTab == TAB_ORDERS) loadOrdersBg();
-                                        else if (activeTab == TAB_REPORT) loadReportBg();
+                                        boolean typing = (getCurrentFocus() instanceof EditText);
+                                        if (!typing) {
+                                            if (activeTab == TAB_ORDERS) loadOrdersBg();
+                                            else if (activeTab == TAB_REPORT) loadReportBg();
+                                        }
                                     }
                                 }
                             });
@@ -901,6 +908,56 @@ public class ClientMainActivity extends Activity {
         return false;
     }
 
+    private void handleActionError(final Exception e, final String prefix) {
+        ui.post(new Runnable() {
+            @Override public void run() {
+                if (e instanceof PosApiClient.UntrustedCertException) {
+                    showTlsConfirmDialog((PosApiClient.UntrustedCertException) e);
+                } else if (e instanceof PosApiClient.ApiHttpException) {
+                    PosApiClient.ApiHttpException ahe = (PosApiClient.ApiHttpException) e;
+                    if (ahe.needPin || ahe.needWebLogin) {
+                        handleSessionExpired(ahe.needPin, ahe.getMessage());
+                    } else {
+                        toast((prefix != null && !prefix.isEmpty() ? (prefix + "：") : "") + ahe.getMessage());
+                    }
+                } else {
+                    toast((prefix != null && !prefix.isEmpty() ? (prefix + "：") : "") + (e.getMessage() != null ? e.getMessage() : "未知錯誤"));
+                }
+            }
+        });
+    }
+
+    private void revalidateCouponIfNeeded(final Runnable afterUpdate) {
+        if (couponCode == null || couponCode.isEmpty()) return;
+        final int sub = cartSubtotal();
+        if (sub <= 0) {
+            couponCode = ""; couponLabel = ""; couponDiscount = 0;
+            if (afterUpdate != null) afterUpdate.run();
+            return;
+        }
+        final String code = couponCode;
+        final long seq = ++couponCheckSeq;
+        netExec.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    final JSONObject r = api.checkCoupon(code, sub);
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            if (seq != couponCheckSeq) return;
+                            if (r.optBoolean("ok", false)) {
+                                couponDiscount = r.optInt("discount", 0);
+                            } else {
+                                couponCode = ""; couponLabel = ""; couponDiscount = 0;
+                            }
+                            if (afterUpdate != null) afterUpdate.run();
+                            if (liveBadgeTextInDialog == null && activeTab == TAB_CHECKOUT) renderMainScreen();
+                        }
+                    });
+                } catch (Exception ignored) {}
+            }
+        });
+    }
+
     private void addToCart(JSONObject it) {
         String cat = it.optString("cat", "");
         String name = it.optString("name", "");
@@ -921,12 +978,14 @@ public class ClientMainActivity extends Activity {
                 if (perBadge > 0 && next > perBadge) { toast("「" + name + "」每人限領 " + perBadge + " 件"); return; }
                 l.qty = next;
                 activeClientOrderId = "";
+                revalidateCouponIfNeeded(null);
                 renderMainScreen();
                 return;
             }
         }
         cart.add(new CartLine(key, cat, name, sku, price, 1, stockLimit, perBadge, rem));
         activeClientOrderId = "";
+        revalidateCouponIfNeeded(null);
         renderMainScreen();
     }
 
@@ -944,17 +1003,23 @@ public class ClientMainActivity extends Activity {
             }
             activeClientOrderId = "";
             if (cart.isEmpty()) { couponCode = ""; couponLabel = ""; couponDiscount = 0; }
+            else revalidateCouponIfNeeded(null);
             renderMainScreen();
             return;
         }
     }
 
     private void removeCartLine(String key) {
+        removeCartLine(key, null);
+    }
+
+    private void removeCartLine(String key, Runnable afterCoupon) {
         for (int i = 0; i < cart.size(); i++) {
             if (cart.get(i).key.equals(key)) {
                 cart.remove(i);
                 activeClientOrderId = "";
                 if (cart.isEmpty()) { couponCode = ""; couponLabel = ""; couponDiscount = 0; }
+                else revalidateCouponIfNeeded(afterCoupon);
                 renderMainScreen();
                 return;
             }
@@ -1011,6 +1076,11 @@ public class ClientMainActivity extends Activity {
     // ---------- Main Shell (Topbar + Active Tab + Bottom Nav) ----------
 
     private void renderMainScreen() {
+        discoveredHostsContainer = null;
+        if (activeTab == TAB_CHECKOUT && checkoutScrollView != null) {
+            checkoutScrollY = checkoutScrollView.getScrollY();
+        }
+        checkoutScrollView = null;
         rootLayout.removeAllViews();
 
         // Top Bar
@@ -1114,7 +1184,8 @@ public class ClientMainActivity extends Activity {
         parent.addView(hsv);
 
         // Product 2-column grid
-        ScrollView sv = new ScrollView(this);
+        final ScrollView sv = new ScrollView(this);
+        checkoutScrollView = sv;
         LinearLayout grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
         grid.setPadding(dp(12), dp(4), dp(12), dp(12));
@@ -1147,6 +1218,12 @@ public class ClientMainActivity extends Activity {
             }
         }
         sv.addView(grid);
+        if (checkoutScrollY > 0) {
+            final int targetY = checkoutScrollY;
+            sv.post(new Runnable() {
+                @Override public void run() { sv.scrollTo(0, targetY); }
+            });
+        }
         parent.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // Bottom Checkout Bar
@@ -1306,6 +1383,7 @@ public class ClientMainActivity extends Activity {
         final TextView totalTv = tv("", 18, C_ACCENT, true);
         totalTv.setPadding(0, dp(12), 0, 0);
 
+        final Runnable[] refreshHolder = new Runnable[1];
         final Runnable refreshDialogCart = new Runnable() {
             @Override public void run() {
                 cartTitleTv.setText("已選商品（" + cartCount() + " 件）");
@@ -1320,8 +1398,12 @@ public class ClientMainActivity extends Activity {
                         Button del = smallBtn("刪除", 0xFFFEE2E2, C_RED);
                         del.setOnClickListener(new View.OnClickListener() {
                             @Override public void onClick(View v) {
-                                removeCartLine(l.key);
-                                run();
+                                removeCartLine(l.key, new Runnable() {
+                                    @Override public void run() {
+                                        if (liveBadgeTextInDialog != null && refreshHolder[0] != null) refreshHolder[0].run();
+                                    }
+                                });
+                                if (refreshHolder[0] != null) refreshHolder[0].run();
                             }
                         });
                         row.addView(del);
@@ -1331,6 +1413,7 @@ public class ClientMainActivity extends Activity {
                 totalTv.setText("應收總計：" + money(cartTotal()) + (cartDiscount() > 0 ? "（已折 " + money(cartDiscount()) + "）" : ""));
             }
         };
+        refreshHolder[0] = refreshDialogCart;
         refreshDialogCart.run();
 
         // Coupon
@@ -1434,7 +1517,11 @@ public class ClientMainActivity extends Activity {
                         cashPaidText = etPaid.getText().toString().trim();
                         paymentRef = etRef.getText().toString().trim();
                         orderNote = etNote.getText().toString().trim();
-                        badgeUid = etBadge.getText().toString().trim().toUpperCase(Locale.US);
+                        badgeUid = etBadge.getText().toString().trim().toUpperCase(Locale.US).replace(":", "").replace(" ", "").replace("-", "");
+                        if (!badgeUid.isEmpty() && !badgeUid.matches("[0-9A-F]{14}")) {
+                            toast("名牌 UID 格式無效（須為 14 碼十六進位 HEX）");
+                            return;
+                        }
                         if (cartRequiresBadge() && badgeUid.isEmpty()) {
                             toast("購物車含限領商品，請先感應或輸入會眾名牌 UID");
                             return;
@@ -1605,7 +1692,7 @@ public class ClientMainActivity extends Activity {
                         }
                     });
                 } catch (final Exception e) {
-                    ui.post(new Runnable() { @Override public void run() { toast("列印失敗：" + e.getMessage()); } });
+                    handleActionError(e, "列印失敗");
                 }
             }
         });
@@ -1626,7 +1713,7 @@ public class ClientMainActivity extends Activity {
                         }
                     });
                 } catch (final Exception e) {
-                    ui.post(new Runnable() { @Override public void run() { toast("載入紀錄失敗：" + e.getMessage()); } });
+                    handleActionError(e, "載入紀錄失敗");
                 }
             }
         });
@@ -1782,7 +1869,7 @@ public class ClientMainActivity extends Activity {
                                         }
                                     });
                                 } catch (final Exception e) {
-                                    ui.post(new Runnable() { @Override public void run() { toast("作廢失敗：" + e.getMessage()); } });
+                                    handleActionError(e, "作廢失敗");
                                 }
                             }
                         });
@@ -1808,7 +1895,7 @@ public class ClientMainActivity extends Activity {
                         }
                     });
                 } catch (final Exception e) {
-                    ui.post(new Runnable() { @Override public void run() { toast("載入報表失敗：" + e.getMessage()); } });
+                    handleActionError(e, "載入報表失敗");
                 }
             }
         });
@@ -1907,7 +1994,7 @@ public class ClientMainActivity extends Activity {
                                         }
                                     });
                                 } catch (final Exception e) {
-                                    ui.post(new Runnable() { @Override public void run() { toast("更新失敗：" + e.getMessage()); } });
+                                    handleActionError(e, "更新失敗");
                                 }
                             }
                         });
@@ -1919,10 +2006,27 @@ public class ClientMainActivity extends Activity {
             final EditText etCounted = inputField("實點現金（選填）", repCountedText, InputType.TYPE_CLASS_NUMBER);
             sc.addView(etCounted);
 
-            Button btnPrint = primaryBtn("透過 NB55 列印" + ("all".equals(repMode) ? "全場總報表" : "班別報表"));
+            final int expectedDrawer = cashFloat + cashTotal;
+            final TextView diffTv = tv("", 12, C_MUTED, true);
+            diffTv.setPadding(0, dp(4), 0, 0);
+            if (!repCountedText.isEmpty()) {
+                int cVal = parseInt(repCountedText, -1);
+                if (cVal >= 0) {
+                    int diff = cVal - expectedDrawer;
+                    diffTv.setText(diff == 0 ? "現金溢短差：相符 ($0)" : (diff > 0 ? ("現金溢短差：溢收 +" + money(diff)) : ("現金溢短差：短少 " + money(diff))));
+                    diffTv.setTextColor(diff == 0 ? C_ACCENT : (diff > 0 ? 0xFF2563EB : C_RED));
+                }
+            }
+            sc.addView(diffTv);
+
+            boolean isNonePrinter = "none".equals(printerTarget);
+            Button btnPrint = primaryBtn(isNonePrinter
+                    ? "此收銀台設為不出單（請於設定選擇出單機）"
+                    : ("列印" + ("all".equals(repMode) ? "全場總報表" : "班別報表")));
             LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             plp.topMargin = dp(10);
-            btnPrint.setEnabled(!offline);
+            btnPrint.setEnabled(!offline && !isNonePrinter);
+            if (isNonePrinter) btnPrint.setAlpha(0.55f);
             btnPrint.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     repCountedText = etCounted.getText().toString().trim();
@@ -1944,7 +2048,7 @@ public class ClientMainActivity extends Activity {
                                     }
                                 });
                             } catch (final Exception e) {
-                                ui.post(new Runnable() { @Override public void run() { toast("列印失敗：" + e.getMessage()); } });
+                                handleActionError(e, "列印失敗");
                             }
                         }
                     });
@@ -1970,6 +2074,31 @@ public class ClientMainActivity extends Activity {
                     cc.addView(row);
                 }
                 body.addView(cc);
+            }
+            JSONArray catArr = reportJson.optJSONArray("byCategory");
+            if (catArr != null && catArr.length() > 0) {
+                LinearLayout catCard = card();
+                catCard.addView(tv("商品銷售明細", 14, C_TEXT, true));
+                for (int i = 0; i < catArr.length(); i++) {
+                    JSONObject c = catArr.optJSONObject(i);
+                    LinearLayout ch = hRow();
+                    ch.setPadding(0, dp(6), 0, dp(2));
+                    ch.addView(tv(c.optString("name", ""), 13, C_TEXT, true), lpWeight(1));
+                    ch.addView(tv(money(c.optInt("total", 0)), 13, C_ACCENT, true));
+                    catCard.addView(ch);
+                    JSONArray items = c.optJSONArray("items");
+                    if (items != null) {
+                        for (int k = 0; k < items.length(); k++) {
+                            JSONObject it = items.optJSONObject(k);
+                            LinearLayout ir = hRow();
+                            ir.setPadding(dp(8), dp(2), 0, dp(2));
+                            ir.addView(tv(it.optString("name", ""), 11, C_MUTED, false), lpWeight(1));
+                            ir.addView(tv("×" + it.optInt("qty", 0) + " · " + money(it.optInt("total", 0)), 11, C_MUTED, false));
+                            catCard.addView(ir);
+                        }
+                    }
+                }
+                body.addView(catCard);
             }
             JSONArray voidArr = reportJson.optJSONArray("voided");
             if (voidArr != null && voidArr.length() > 0) {
@@ -2028,7 +2157,7 @@ public class ClientMainActivity extends Activity {
                                         }
                                     });
                                 } catch (final Exception e) {
-                                    ui.post(new Runnable() { @Override public void run() { toast("交班失敗：" + e.getMessage()); } });
+                                    handleActionError(e, "交班失敗");
                                 }
                             }
                         });
@@ -2143,7 +2272,7 @@ public class ClientMainActivity extends Activity {
                                 }
                             });
                         } catch (final Exception e) {
-                            ui.post(new Runnable() { @Override public void run() { toast("測試列印失敗：" + e.getMessage()); } });
+                            handleActionError(e, "測試列印失敗");
                         }
                     }
                 });
@@ -2168,7 +2297,21 @@ public class ClientMainActivity extends Activity {
         secCard.addView(swAwake);
         secCard.addView(tv("本機 NFC 狀態：" + (nfcAdapter == null ? "裝置不支援 NFC" : (nfcAdapter.isEnabled() ? "已開啟（直接靠背面感應名牌）" : "未開啟（請至系統設定開啟 NFC）")), 12, C_MUTED, false));
         if (!pinnedFp.isEmpty()) {
-            secCard.addView(tv("已綁定 TLS 指紋：" + pinnedFp, 10, C_MUTED, false));
+            LinearLayout fpRow = hRow();
+            fpRow.setPadding(0, dp(4), 0, 0);
+            fpRow.addView(tv("TLS 指紋：" + pinnedFp, 10, C_MUTED, false), lpWeight(1));
+            Button btnClrFp = smallBtn("清除綁定", 0xFFFEE2E2, C_RED);
+            btnClrFp.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    pinnedFp = "";
+                    sp.edit().putString("pinned_fp", "").apply();
+                    try { api.configure(serverUrl, ""); } catch (Exception ignored) {}
+                    toast("已清除綁定指紋，下次連線將重新核對");
+                    renderMainScreen();
+                }
+            });
+            fpRow.addView(btnClrFp);
+            secCard.addView(fpRow);
         }
         LinearLayout actRow = hRow();
         actRow.setPadding(0, dp(8), 0, 0);
@@ -2235,7 +2378,7 @@ public class ClientMainActivity extends Activity {
                                                         }
                                                     });
                                                 } catch (final Exception e) {
-                                                    ui.post(new Runnable() { @Override public void run() { toast("補貨失敗：" + e.getMessage()); } });
+                                                    handleActionError(e, "補貨失敗");
                                                 }
                                             }
                                         });
