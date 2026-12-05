@@ -442,4 +442,49 @@ public class PosApiClient {
             return requestJson("POST", "/api/printer/test", j, 6000, 15000, false);
         } catch (IOException e) { throw e; } catch (Exception e) { throw new IOException(e); }
     }
+
+    public JSONObject fetchBtDevices() throws IOException {
+        return requestJson("GET", "/api/printer/bt-devices", null, 6000, 10000, true);
+    }
+
+    public JSONObject updatePrinterConfig(JSONObject body) throws IOException {
+        return requestJson("POST", "/api/printer/config", body, 6000, 15000, false);
+    }
+
+    public JSONObject saveSettings(JSONObject body) throws IOException {
+        return requestJson("POST", "/api/settings", body, 6000, 15000, false);
+    }
+
+    public JSONObject setShift(String shift) throws IOException {
+        try {
+            return requestJson("POST", "/api/shift", new JSONObject().put("shift", shift), 6000, 10000, false);
+        } catch (IOException e) { throw e; } catch (Exception e) { throw new IOException(e); }
+    }
+
+    public JSONObject fetchAudits(int limit) throws IOException {
+        return requestJson("GET", "/api/audits?limit=" + limit, null, 6000, 10000, true);
+    }
+
+    public byte[] exportBackupJson() throws IOException {
+        return requestRaw("GET", "/api/backup/export", null, 6000, 15000, true);
+    }
+
+    public byte[] exportOrdersCsv() throws IOException {
+        return requestRaw("GET", "/api/export/orders.csv", null, 6000, 15000, true);
+    }
+
+    public byte[] exportReportCsv(String mode, String shift, String terminal) throws IOException {
+        StringBuilder sb = new StringBuilder("/api/export/report.csv?mode=").append(URLEncoder.encode(mode, "UTF-8"));
+        if (!"all".equals(mode) && shift != null && shift.length() > 0) {
+            sb.append("&shift=").append(URLEncoder.encode(shift, "UTF-8"));
+        }
+        if (terminal != null && terminal.length() > 0) {
+            sb.append("&terminal=").append(URLEncoder.encode(terminal, "UTF-8"));
+        }
+        return requestRaw("GET", sb.toString(), null, 6000, 15000, true);
+    }
+
+    public byte[] exportStaffCsv() throws IOException {
+        return requestRaw("GET", "/api/export/staff.csv", null, 6000, 15000, true);
+    }
 }
