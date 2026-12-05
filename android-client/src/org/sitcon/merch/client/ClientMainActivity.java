@@ -1501,6 +1501,8 @@ public class ClientMainActivity extends Activity {
         totalTv.setPadding(0, dp(12), 0, 0);
 
         final Runnable[] refreshHolder = new Runnable[1];
+        final Runnable[] updateChangeHolder = new Runnable[1];
+        final Runnable[] updateBadgeHintHolder = new Runnable[1];
         final Runnable refreshDialogCart = new Runnable() {
             @Override public void run() {
                 cartTitleTv.setText("已選商品（" + cartCount() + " 件）");
@@ -1558,6 +1560,8 @@ public class ClientMainActivity extends Activity {
                     }
                 }
                 totalTv.setText("應收總計：" + money(cartTotal()) + (cartDiscount() > 0 ? "（已折 " + money(cartDiscount()) + "）" : ""));
+                if (updateChangeHolder[0] != null) updateChangeHolder[0].run();
+                if (updateBadgeHintHolder[0] != null) updateBadgeHintHolder[0].run();
             }
         };
         refreshHolder[0] = refreshDialogCart;
@@ -1615,12 +1619,28 @@ public class ClientMainActivity extends Activity {
 
         // NFC Attendee Badge
         box.addView(fieldLabel("會眾名牌（直接靠手機背面 NFC 感應，或手動輸入）"));
-        liveBadgeTextInDialog = tv(badgeUid.isEmpty() ? (cartRequiresBadge() ? "⚠️ 含限領商品，請靠手機背面感應名牌" : "尚未感應（選填）") : ("已感應名牌：" + badgeUid),
-                12, badgeUid.isEmpty() ? (cartRequiresBadge() ? C_ORANGE : C_MUTED) : C_ACCENT, true);
+        liveBadgeTextInDialog = tv("", 12, C_MUTED, true);
         box.addView(liveBadgeTextInDialog);
         final EditText etBadge = inputField("手動輸入 14 碼 UID（可留空直接逼卡）", badgeUid, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
         liveBadgeEditInDialog = etBadge;
         box.addView(etBadge);
+        updateBadgeHintHolder[0] = new Runnable() {
+            @Override public void run() {
+                if (liveBadgeTextInDialog == null) return;
+                String curBadge = etBadge.getText().toString().trim();
+                if (!curBadge.isEmpty()) {
+                    liveBadgeTextInDialog.setText("已感應／輸入名牌：" + curBadge);
+                    liveBadgeTextInDialog.setTextColor(C_ACCENT);
+                } else if (cartRequiresBadge()) {
+                    liveBadgeTextInDialog.setText("⚠️ 含限領商品，請靠手機背面感應名牌");
+                    liveBadgeTextInDialog.setTextColor(C_ORANGE);
+                } else {
+                    liveBadgeTextInDialog.setText("尚未感應（選填）");
+                    liveBadgeTextInDialog.setTextColor(C_MUTED);
+                }
+            }
+        };
+        updateBadgeHintHolder[0].run();
 
         // Payment Method
         box.addView(fieldLabel("付款方式"));
@@ -1665,6 +1685,7 @@ public class ClientMainActivity extends Activity {
                 }
             }
         };
+        updateChangeHolder[0] = updateChange;
         etPaid.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -1732,7 +1753,7 @@ public class ClientMainActivity extends Activity {
 
         box.addView(totalTv);
 
-        String submitLabel = "none".equals(printerTarget) ? "確認結帳（不出單）" : "結帳並送出列印";
+        final String submitLabel = "none".equals(printerTarget) ? "確認結帳（不出單）" : "結帳並送出列印";
         final AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("確認結帳")
                 .setView(sv)
@@ -1741,8 +1762,11 @@ public class ClientMainActivity extends Activity {
                 .create();
         dlg.setOnShowListener(new DialogInterface.OnShowListener() {
             @Override public void onShow(DialogInterface d) {
-                dlg.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+                final Button btnPos = dlg.getButton(DialogInterface.BUTTON_POSITIVE);
+                final Button btnNeg = dlg.getButton(DialogInterface.BUTTON_NEGATIVE);
+                btnPos.setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View v) {
+                        if (submittingCheckout) return;
                         if (offline) { toast("主機離線，已鎖定結帳"); return; }
                         if (cart.isEmpty()) { toast("購物車為空"); dlg.dismiss(); return; }
                         paymentMethod = String.valueOf(spMethod.getSelectedItem());
@@ -1762,8 +1786,10 @@ public class ClientMainActivity extends Activity {
                             toast("實收現金不足（應收 " + money(cartTotal()) + "）");
                             return;
                         }
-                        dlg.dismiss();
-                        submitCheckout();
+                        btnPos.setEnabled(false);
+                        btnPos.setText("送出中…");
+                        if (btnNeg != null) btnNeg.setEnabled(false);
+                        submitCheckout(dlg, btnPos, btnNeg, submitLabel);
                     }
                 });
             }
@@ -1777,12 +1803,22 @@ public class ClientMainActivity extends Activity {
         dlg.show();
     }
 
-    private void submitCheckout() {
+    private void submitCheckout(final AlertDialog dlg, final Button btnPos, final Button btnNeg, final String submitLabel) {
+        final Runnable restoreBtn = new Runnable() {
+            @Override public void run() {
+                submittingCheckout = false;
+                if (dlg != null && dlg.isShowing()) {
+                    if (btnPos != null) { btnPos.setEnabled(true); btnPos.setText(submitLabel); }
+                    if (btnNeg != null) btnNeg.setEnabled(true);
+                }
+            }
+        };
         if (submittingCheckout) return;
-        if (offline) { toast("主機離線，已鎖定結帳"); return; }
-        if (cart.isEmpty()) { toast("購物車為空"); return; }
+        if (offline) { toast("主機離線，已鎖定結帳"); restoreBtn.run(); return; }
+        if (cart.isEmpty()) { toast("購物車為空"); restoreBtn.run(); return; }
         if (cartRequiresBadge() && badgeUid.trim().isEmpty()) {
             toast("購物車含限領商品，請先感應或輸入會眾名牌 UID");
+            restoreBtn.run();
             return;
         }
         final int total = cartTotal();
@@ -1791,6 +1827,7 @@ public class ClientMainActivity extends Activity {
                 : total;
         if ("現金".equals(paymentMethod) && paid < total) {
             toast("實收現金不足（應收 " + money(total) + "）");
+            restoreBtn.run();
             return;
         }
         if (activeClientOrderId.isEmpty()) {
@@ -1816,11 +1853,13 @@ public class ClientMainActivity extends Activity {
                     lastOkTs = System.currentTimeMillis();
                     ui.post(new Runnable() {
                         @Override public void run() {
-                            submittingCheckout = false;
                             if (!res.optBoolean("ok", false)) {
+                                restoreBtn.run();
                                 toast("結帳失敗：" + res.optString("error", ""));
                                 return;
                             }
+                            submittingCheckout = false;
+                            if (dlg != null && dlg.isShowing()) dlg.dismiss();
                             JSONObject ord = res.optJSONObject("order");
                             String no = ord != null ? ord.optString("no", "") : "";
                             int chAmt = ord != null ? ord.optInt("changeAmt", 0) : 0;
@@ -1848,20 +1887,22 @@ public class ClientMainActivity extends Activity {
                     });
                 } catch (final PosApiClient.UntrustedCertException uce) {
                     ui.post(new Runnable() {
-                        @Override public void run() { submittingCheckout = false; showTlsConfirmDialog(uce); }
+                        @Override public void run() { restoreBtn.run(); showTlsConfirmDialog(uce); }
                     });
                 } catch (final PosApiClient.ApiHttpException ahe) {
                     ui.post(new Runnable() {
                         @Override public void run() {
-                            submittingCheckout = false;
-                            if (ahe.needPin || ahe.needWebLogin) handleSessionExpired(ahe.needPin, ahe.getMessage());
-                            else toast("結帳失敗：" + ahe.getMessage());
+                            restoreBtn.run();
+                            if (ahe.needPin || ahe.needWebLogin) {
+                                if (dlg != null && dlg.isShowing()) dlg.dismiss();
+                                handleSessionExpired(ahe.needPin, ahe.getMessage());
+                            } else toast("結帳失敗：" + ahe.getMessage());
                         }
                     });
                 } catch (final Exception e) {
                     ui.post(new Runnable() {
                         @Override public void run() {
-                            submittingCheckout = false;
+                            restoreBtn.run();
                             toast("結帳失敗：" + e.getMessage());
                         }
                     });
@@ -2122,7 +2163,7 @@ public class ClientMainActivity extends Activity {
         final EditText etReason = inputField("作廢原因（選填）", "", InputType.TYPE_CLASS_TEXT);
         final CheckBox cbPrint = new CheckBox(this);
         cbPrint.setText("同時列印作廢單");
-        cbPrint.setChecked(true);
+        cbPrint.setChecked(!"none".equals(printerTarget));
         box.addView(etReason);
         box.addView(cbPrint);
         new AlertDialog.Builder(this)
@@ -2983,16 +3024,22 @@ public class ClientMainActivity extends Activity {
         c.addView(fieldLabel("收據頁尾"));
         final EditText etFooter = inputField("收據頁尾文字", infoJson.optString("footer", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         etFooter.setMinLines(2);
+        etFooter.setMaxLines(Integer.MAX_VALUE);
+        etFooter.setVerticalScrollBarEnabled(false);
         c.addView(etFooter);
 
         c.addView(fieldLabel("班別清單（每行一個）"));
         final EditText etShifts = inputField("班A\n班B\n班C", infoJson.optString("shiftsRaw", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         etShifts.setMinLines(2);
+        etShifts.setMaxLines(Integer.MAX_VALUE);
+        etShifts.setVerticalScrollBarEnabled(false);
         c.addView(etShifts);
 
         c.addView(fieldLabel("折扣碼規則（折扣碼,折抵值[,說明[,上限]]）"));
         final EditText etCoupons = inputField("SITCON42,42,大會折抵", infoJson.optString("couponsRaw", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         etCoupons.setMinLines(3);
+        etCoupons.setMaxLines(Integer.MAX_VALUE);
+        etCoupons.setVerticalScrollBarEnabled(false);
         c.addView(etCoupons);
 
         LinearLayout catHd = hRow();
@@ -3000,6 +3047,8 @@ public class ClientMainActivity extends Activity {
         catHd.addView(tv("商品目錄與庫存（[分類] + 品名,單價,庫存,限領,SKU）", 12, C_MUTED, true), lpWeight(1));
         final EditText etCatalog = inputField("[服飾]\n品名,單價[,庫存[,限領[,SKU]]]", infoJson.optString("catalogRaw", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         etCatalog.setMinLines(5);
+        etCatalog.setMaxLines(Integer.MAX_VALUE);
+        etCatalog.setVerticalScrollBarEnabled(false);
         etCatalog.setTextSize(12);
         Button btnCatVisual = smallBtn("表格化新增／編輯", C_ACCENT_SOFT, C_ACCENT);
         LinearLayout.LayoutParams catBtnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -3014,6 +3063,8 @@ public class ClientMainActivity extends Activity {
         c.addView(fieldLabel("授權工作人員工號清單（每行一個工號，留空不限制）"));
         final EditText etStaff = inputField("例如：\nS01\nS02", infoJson.optString("staffRaw", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         etStaff.setMinLines(3);
+        etStaff.setMaxLines(Integer.MAX_VALUE);
+        etStaff.setVerticalScrollBarEnabled(false);
         etStaff.setTextSize(12);
         c.addView(etStaff);
 

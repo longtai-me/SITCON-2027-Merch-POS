@@ -337,6 +337,19 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() { io.shutdown(); super.onDestroy(); }
 
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (curTab == 4) {
+            show(1);
+            return;
+        }
+        if (curTab == 3 || curTab == 6) {
+            show(2);
+            return;
+        }
+        super.onBackPressed();
+    }
+
     void reloadCatalogAndStock() {
         categories = core.loadCatalog();
         remStock = core.remainingStockMap();

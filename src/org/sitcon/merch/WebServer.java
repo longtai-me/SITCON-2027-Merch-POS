@@ -258,6 +258,8 @@ public class WebServer {
     }
 
     private void handleClient(Socket sock, String clientIp) {
+        BufferedInputStream in = null;
+        HttpReq req = null;
         try {
             sock.setSoTimeout(5000);
             if (sock instanceof SSLSocket) {
@@ -274,9 +276,8 @@ public class WebServer {
                     if (wd != null) wd.cancel(false);
                 }
             }
-            BufferedInputStream in = new BufferedInputStream(sock.getInputStream(), 8192);
+            in = new BufferedInputStream(sock.getInputStream(), 8192);
             OutputStream out = sock.getOutputStream();
-            HttpReq req;
             try {
                 // 先只讀請求列與標頭（含總時間上限防 Slowloris），驗證通過後才依端點讀取 Body
                 req = readHeaders(in, sock);
@@ -308,7 +309,25 @@ public class WebServer {
         } catch (Exception e) {
             Log.w(TAG, "Client error: " + e.getMessage());
         } finally {
+            drainUnreadBodyQuiet(sock, in, req);
             closeQuiet(sock);
+        }
+    }
+
+    /** 早期回傳 401/403 等錯誤且未讀 Body 時，排空小量殘留請求本體，避免核心送出 TCP RST 截斷回應 JSON。 */
+    private static void drainUnreadBodyQuiet(Socket sock, BufferedInputStream in, HttpReq req) {
+        if (sock == null || in == null || req == null || req.bodyLoaded) return;
+        int rem = req.contentLength;
+        if (rem <= 0 || rem > 65536) return;
+        try {
+            sock.setSoTimeout(300);
+            byte[] buf = new byte[Math.min(rem, 4096)];
+            while (rem > 0) {
+                int n = in.read(buf, 0, Math.min(buf.length, rem));
+                if (n <= 0) break;
+                rem -= n;
+            }
+        } catch (Exception ignored) {
         }
     }
 
