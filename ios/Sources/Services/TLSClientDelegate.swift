@@ -13,7 +13,7 @@ final class TLSClientDelegate: NSObject, URLSessionDelegate, URLSessionTaskDeleg
     private let lock = NSLock()
     private var pinnedHost: String = ""
     private var pinnedFingerprint: String = ""
-    private var _lastUntrustedByHost: [String: TLSUntrustedCertInfo] = [:]
+    private var _lastUntrustedByHost: [String: (info: TLSUntrustedCertInfo, recordedAt: Date)] = [:]
 
     func configurePin(host: String, fingerprint: String) {
         lock.lock()
@@ -27,10 +27,12 @@ final class TLSClientDelegate: NSObject, URLSessionDelegate, URLSessionTaskDeleg
         lock.lock()
         defer { lock.unlock() }
         let key = host.lowercased()
-        if let info = _lastUntrustedByHost[key] {
-            return info
+        guard let entry = _lastUntrustedByHost[key] else { return nil }
+        if Date().timeIntervalSince(entry.recordedAt) > 5.0 {
+            _lastUntrustedByHost.removeValue(forKey: key)
+            return nil
         }
-        return _lastUntrustedByHost.values.first
+        return entry.info
     }
 
     static func normalizeFingerprint(_ raw: String) -> String {
@@ -86,11 +88,14 @@ final class TLSClientDelegate: NSObject, URLSessionDelegate, URLSessionTaskDeleg
                 completionHandler(.useCredential, URLCredential(trust: trust))
             } else {
                 lock.lock()
-                _lastUntrustedByHost[host] = TLSUntrustedCertInfo(
-                    host: host,
-                    fingerprint: actualFP,
-                    isMismatch: true,
-                    expectedFingerprint: expectedFP
+                _lastUntrustedByHost[host] = (
+                    TLSUntrustedCertInfo(
+                        host: host,
+                        fingerprint: actualFP,
+                        isMismatch: true,
+                        expectedFingerprint: expectedFP
+                    ),
+                    Date()
                 )
                 lock.unlock()
                 completionHandler(.cancelAuthenticationChallenge, nil)
@@ -101,11 +106,14 @@ final class TLSClientDelegate: NSObject, URLSessionDelegate, URLSessionTaskDeleg
         // Strict TOFU: never silently fall back to system CA when no pinned fingerprint is configured.
         // Record untrusted leaf cert fingerprint for explicit user confirmation UI.
         lock.lock()
-        _lastUntrustedByHost[host] = TLSUntrustedCertInfo(
-            host: host,
-            fingerprint: actualFP,
-            isMismatch: false,
-            expectedFingerprint: nil
+        _lastUntrustedByHost[host] = (
+            TLSUntrustedCertInfo(
+                host: host,
+                fingerprint: actualFP,
+                isMismatch: false,
+                expectedFingerprint: nil
+            ),
+            Date()
         )
         lock.unlock()
         completionHandler(.cancelAuthenticationChallenge, nil)

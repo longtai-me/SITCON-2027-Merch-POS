@@ -9,6 +9,7 @@ struct ReportView: View {
     @State private var cashFloatText: String = ""
     @State private var countedCashText: String = ""
     @State private var isPrinting = false
+    @State private var exportURL: URL?
     @FocusState private var isEditingFloat: Bool
 
     private var activeShift: String {
@@ -25,9 +26,8 @@ struct ReportView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                // Filter Section
+        List {
+                // Filter Section (Pixel 10 / NB55 pill chips)
                 Section {
                     Picker("報表類型", selection: $mode) {
                         Text("班別結帳報表").tag("shift")
@@ -37,18 +37,63 @@ struct ReportView: View {
 
                     if mode == "shift" {
                         let shifts = store.report?.availableShifts ?? store.info?.availableShifts ?? [store.currentShift]
-                        Picker("班別", selection: $selectedShift) {
-                            ForEach(shifts.isEmpty ? [store.currentShift] : shifts, id: \.self) { sh in
-                                Text(sh).tag(sh)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(shifts.isEmpty ? [store.currentShift] : shifts, id: \.self) { sh in
+                                    let sel = (activeShift == sh)
+                                    Button {
+                                        selectedShift = sh
+                                    } label: {
+                                        Text(sh)
+                                            .font(.caption.weight(sel ? .bold : .medium))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(sel ? Color.accentColor : Color(.secondarySystemBackground))
+                                            .foregroundStyle(sel ? .white : .primary)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
+                            .padding(.vertical, 2)
                         }
                     }
 
                     let terminals = store.report?.availableTerminals ?? store.info?.availableTerminals ?? []
-                    Picker("收銀台", selection: $selectedTerminal) {
-                        Text("全部收銀台").tag("")
-                        ForEach(terminals, id: \.self) { t in
-                            Text(t).tag(t)
+                    if !terminals.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                let allSel = selectedTerminal.isEmpty
+                                Button {
+                                    selectedTerminal = ""
+                                } label: {
+                                    Text("全部收銀台")
+                                        .font(.caption.weight(allSel ? .bold : .medium))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(allSel ? Color.accentColor : Color(.secondarySystemBackground))
+                                        .foregroundStyle(allSel ? .white : .primary)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+
+                                ForEach(terminals, id: \.self) { t in
+                                    let sel = (selectedTerminal == t)
+                                    Button {
+                                        selectedTerminal = t
+                                    } label: {
+                                        Text(t)
+                                            .font(.caption.weight(sel ? .bold : .medium))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(sel ? Color.accentColor : Color(.secondarySystemBackground))
+                                            .foregroundStyle(sel ? .white : .primary)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
                         }
                     }
                 }
@@ -170,6 +215,27 @@ struct ReportView: View {
                             }
                         }
                         .disabled(isPrinting || store.isOffline || store.printerTarget == "none")
+
+                        if store.isAdmin {
+                            Button {
+                                Task {
+                                    var path = "/api/export/report.csv?mode=\(mode)"
+                                    if mode != "all" && !activeShift.isEmpty,
+                                       let enc = activeShift.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                                        path += "&shift=\(enc)"
+                                    }
+                                    if !selectedTerminal.isEmpty,
+                                       let enc = selectedTerminal.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                                        path += "&terminal=\(enc)"
+                                    }
+                                    exportURL = await store.exportTempFile(path: path, filename: "SITCON2027_report.csv")
+                                }
+                            } label: {
+                                Label("匯出報表 CSV", systemImage: "square.and.arrow.up")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .disabled(store.isOffline)
+                        }
                     }
 
                     // Breakdowns
@@ -275,8 +341,6 @@ struct ReportView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("結帳報表")
-            .navigationBarTitleDisplayMode(.inline)
             .refreshable {
                 await reloadReport()
             }
@@ -301,7 +365,14 @@ struct ReportView: View {
             .onChange(of: store.syncDataVersion) { _ in
                 Task { await reloadReport() }
             }
-        }
+            .sheet(isPresented: Binding(
+                get: { exportURL != nil },
+                set: { if !$0 { exportURL = nil } }
+            )) {
+                if let url = exportURL {
+                    ShareSheet(items: [url])
+                }
+            }
     }
 
     private func reloadReport() async {

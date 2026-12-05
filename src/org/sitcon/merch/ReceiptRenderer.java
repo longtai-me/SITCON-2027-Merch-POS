@@ -180,6 +180,8 @@ public class ReceiptRenderer {
         int[] px = new int[w * (STRIP + 2)];
         boolean[] blk = new boolean[w * (STRIP + 2)];
         int[] outPx = new int[w * STRIP];
+        int[] savedTopRow = new int[w];
+        boolean hasSavedTop = false;
 
         for (int y0 = 0; y0 < h; y0 += STRIP) {
             int stripH = Math.min(STRIP, h - y0);
@@ -189,6 +191,13 @@ public class ReceiptRenderer {
             int offY = y0 - srcTop;
 
             bmp.getPixels(px, 0, w, 0, srcTop, w, srcH);
+            if (hasSavedTop && offY == 1) {
+                System.arraycopy(savedTopRow, 0, px, 0, w);
+            }
+            if (y0 + stripH < h) {
+                System.arraycopy(px, (offY + stripH - 1) * w, savedTopRow, 0, w);
+                hasSavedTop = true;
+            }
             int nPix = w * srcH;
             for (int i = 0; i < nPix; i++) {
                 int c = px[i];
@@ -252,6 +261,8 @@ public class ReceiptRenderer {
         int[] px = new int[w * maxSrcH];
         boolean[] fg = new boolean[w * maxSrcH];
         int[] outPx = new int[w * STRIP];
+        int[] savedTopRows = new int[w * PAD];
+        int savedTopCount = 0;
 
         try {
             for (int y0 = 0; y0 < h; y0 += STRIP) {
@@ -277,6 +288,17 @@ public class ReceiptRenderer {
                 byte[] mBytes = mBuf.array();
 
                 bmp.getPixels(px, 0, w, 0, srcTop, w, srcH);
+                if (savedTopCount > 0 && offY > 0) {
+                    int restoreRows = Math.min(savedTopCount, offY);
+                    int srcOffset = (savedTopCount - restoreRows) * w;
+                    int dstOffset = (offY - restoreRows) * w;
+                    System.arraycopy(savedTopRows, srcOffset, px, dstOffset, restoreRows * w);
+                }
+                if (y0 + stripH < h) {
+                    int keepRows = Math.min(PAD, stripH);
+                    System.arraycopy(px, (offY + stripH - keepRows) * w, savedTopRows, 0, keepRows * w);
+                    savedTopCount = keepRows;
+                }
                 int nPix = w * srcH;
                 for (int i = 0; i < nPix; i++) {
                     int c = px[i];

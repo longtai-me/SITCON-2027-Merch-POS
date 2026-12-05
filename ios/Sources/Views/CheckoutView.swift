@@ -3,7 +3,6 @@ import SwiftUI
 struct CheckoutView: View {
     @EnvironmentObject private var store: POSStore
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var showCartSheet = false
     @State private var showCustomItemAlert = false
     @State private var customItemName = ""
     @State private var customItemPrice = ""
@@ -16,122 +15,52 @@ struct CheckoutView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                if store.isOffline {
-                    offlineBanner
-                }
-
-                if sizeClass == .regular {
-                    HStack(spacing: 0) {
-                        catalogArea
-                            .frame(maxWidth: .infinity)
-                        Divider()
-                        CartCheckoutPanel(onFinished: {})
-                            .frame(width: 390)
-                            .background(Color(.systemGroupedBackground))
-                    }
-                } else {
-                    ZStack(alignment: .bottom) {
-                        catalogArea
-                        mobileBottomBar
-                    }
-                }
-            }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle("收銀結帳")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(store.isOffline ? Color.red : Color.green)
-                            .frame(width: 8, height: 8)
-                        Text("\(store.currentShift) · \(store.terminalName)")
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color(.secondarySystemBackground))
-                    .clipShape(Capsule())
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "printer.fill")
-                            .font(.caption)
-                            .foregroundStyle((store.info?.printer?.connected ?? false) ? Color.green : Color.orange)
-                        Text(store.currentStaff.name.isEmpty ? "收銀員" : store.currentStaff.name)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .sheet(isPresented: $showCartSheet) {
-                NavigationStack {
-                    CartCheckoutPanel(onFinished: { showCartSheet = false })
-                        .navigationTitle("購物車與結帳")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button("關閉") { showCartSheet = false }
-                            }
-                        }
-                }
-                .toastOverlay(store: store)
-            }
-            .alert("新增自訂商品（其他）", isPresented: $showCustomItemAlert) {
-                TextField("品名（例如：加購紙袋）", text: $customItemName)
-                TextField("單價（整數）", text: $customItemPrice)
-                    .keyboardType(.numberPad)
-                Button("加入購物車") {
-                    if let p = Int(customItemPrice.trimmingCharacters(in: .whitespacesAndNewlines)), p >= 0 {
-                        store.addCustomItem(name: customItemName, price: p)
-                    } else {
-                        store.showToast("請輸入有效單價金額", isError: true)
-                    }
-                    customItemName = ""
-                    customItemPrice = ""
-                }
-                Button("取消", role: .cancel) {
-                    customItemName = ""
-                    customItemPrice = ""
-                }
-            } message: {
-                Text("臨時商品將歸類於「其他」並納入結帳與報表統計。")
-            }
-        }
-    }
-
-    private var offlineBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "wifi.slash")
-            Text("與 NB55 主機離線，已鎖定結帳")
-                .font(.caption.weight(.semibold))
-            Spacer()
-            Button("立即重連") {
-                Task { await store.reconnectNow(silent: false) }
-            }
-            .font(.caption.weight(.bold))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Color.white.opacity(0.22))
-            .clipShape(Capsule())
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color.red)
-    }
-
-    private var catalogArea: some View {
         VStack(spacing: 0) {
-            // Category Chips
+            if sizeClass == .regular {
+                HStack(spacing: 0) {
+                    catalogArea(inlineCheckout: false)
+                        .frame(maxWidth: .infinity)
+                    Divider()
+                    CartCheckoutPanel(onFinished: {})
+                        .frame(width: 390)
+                        .background(Color(.systemGroupedBackground))
+                }
+            } else {
+                catalogArea(inlineCheckout: true)
+            }
+        }
+        .background(Color(.systemGroupedBackground))
+        .alert("新增自訂商品（其他）", isPresented: $showCustomItemAlert) {
+            TextField("品名（例如：加購紙袋）", text: $customItemName)
+            TextField("單價（整數）", text: $customItemPrice)
+                .keyboardType(.numberPad)
+            Button("加入購物車") {
+                if let p = Int(customItemPrice.trimmingCharacters(in: .whitespacesAndNewlines)), p >= 0 {
+                    store.addCustomItem(name: customItemName, price: p)
+                } else {
+                    store.showToast("請輸入有效單價金額", isError: true)
+                }
+                customItemName = ""
+                customItemPrice = ""
+            }
+            Button("取消", role: .cancel) {
+                customItemName = ""
+                customItemPrice = ""
+            }
+        } message: {
+            Text("臨時商品將歸類於「其他」並納入結帳與報表統計。")
+        }
+    }
+
+    private func catalogArea(inlineCheckout: Bool) -> some View {
+        VStack(spacing: 0) {
+            // Category Chips (Pixel 10 style)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(store.categories) { cat in
                         let selected = cat.name == store.selectedCategory
                         Button {
+                            guard !store.isSubmittingCheckout else { return }
                             store.selectedCategory = cat.name
                         } label: {
                             Text(cat.name)
@@ -146,9 +75,11 @@ struct CheckoutView: View {
                                         .stroke(selected ? Color.clear : Color(.separator), lineWidth: 0.5)
                                 )
                         }
+                        .disabled(store.isSubmittingCheckout)
                     }
 
                     Button {
+                        guard !store.isSubmittingCheckout else { return }
                         showCustomItemAlert = true
                     } label: {
                         Label("其他", systemImage: "plus")
@@ -163,78 +94,49 @@ struct CheckoutView: View {
                                     .stroke(Color.accentColor.opacity(0.6), lineWidth: 0.8)
                             )
                     }
+                    .disabled(store.isSubmittingCheckout)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
             }
             .background(Color(.systemGroupedBackground))
 
-            // Product Grid
+            // 2-Column Product Grid + Inline Checkout Cards (Pixel 10 layout)
             ScrollView {
-                let columns = [GridItem(.adaptive(minimum: 155, maximum: 220), spacing: 12)]
-                LazyVGrid(columns: columns, spacing: 12) {
-                    ForEach(activeItems) { item in
-                        let inCartQty = store.cart.first(where: { $0.key == item.id })?.qty ?? 0
-                        ProductCardView(
-                            item: item,
-                            inCartQty: inCartQty,
-                            onAdd: { store.addToCart(item) },
-                            onDecrement: { store.updateCartQty(key: item.id, delta: -1) }
-                        )
+                VStack(spacing: 14) {
+                    let columns = inlineCheckout
+                        ? [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+                        : [GridItem(.adaptive(minimum: 155, maximum: 220), spacing: 12)]
+                    LazyVGrid(columns: columns, spacing: 10) {
+                        ForEach(activeItems) { item in
+                            let inCartQty = store.cart.first(where: { $0.key == item.id })?.qty ?? 0
+                            ProductCardView(
+                                item: item,
+                                inCartQty: inCartQty,
+                                onAdd: {
+                                    guard !store.isSubmittingCheckout else { return }
+                                    store.addToCart(item)
+                                },
+                                onDecrement: {
+                                    guard !store.isSubmittingCheckout else { return }
+                                    store.updateCartQty(key: item.id, delta: -1)
+                                }
+                            )
+                        }
+                    }
+
+                    if inlineCheckout {
+                        CartCheckoutCardsContent(onFinished: {})
                     }
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 12)
                 .padding(.top, 4)
-                .padding(.bottom, sizeClass == .regular ? 24 : 96)
+                .padding(.bottom, 24)
             }
             .refreshable {
                 await store.refreshInfo()
             }
         }
-    }
-
-    private var mobileBottomBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text("\(store.cartItemCount) 件商品")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    if store.cartRequiresBadge {
-                        Label(store.badgeUid.isEmpty ? "需感應名牌" : "已掃名牌", systemImage: "wave.3.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(store.badgeUid.isEmpty ? .orange : .green)
-                    }
-                }
-                Text(POSFormat.currency(store.cartTotal))
-                    .font(.title3.weight(.bold))
-            }
-
-            Spacer()
-
-            if !store.cart.isEmpty {
-                Button("清空", role: .destructive) {
-                    store.clearCart()
-                }
-                .font(.subheadline.weight(.medium))
-                .buttonStyle(.bordered)
-            }
-
-            Button {
-                showCartSheet = true
-            } label: {
-                Text(store.cart.isEmpty ? "購物車" : "前往結帳")
-                    .font(.headline)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(store.cart.isEmpty)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .top) { Divider() }
     }
 }
 
@@ -346,22 +248,30 @@ struct ProductCardView: View {
 // MARK: - Cart & Checkout Panel
 
 struct CartCheckoutPanel: View {
+    let onFinished: () -> Void
+
+    var body: some View {
+        ScrollView {
+            CartCheckoutCardsContent(onFinished: onFinished)
+                .padding(14)
+        }
+        .background(Color(.systemGroupedBackground))
+    }
+}
+
+struct CartCheckoutCardsContent: View {
     @EnvironmentObject private var store: POSStore
     let onFinished: () -> Void
     @State private var showConfirmCheckout = false
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 14) {
-                cartItemsSection
-                couponSection
-                badgeNFCSection
-                paymentSection
-                checkoutSubmitSection
-            }
-            .padding(14)
+        VStack(spacing: 12) {
+            cartItemsSection
+            couponSection
+            badgeNFCSection
+            paymentSection
+            checkoutSubmitSection
         }
-        .background(Color(.systemGroupedBackground))
     }
 
     private var cartItemsSection: some View {

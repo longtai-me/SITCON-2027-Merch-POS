@@ -224,8 +224,12 @@ final class POSAPIClient {
             } catch let err as POSAPIError {
                 throw err
             } catch let urlErr as URLError {
-                if let untrusted = activeDelegate.lastUntrusted(forHost: req.url?.host ?? "") {
-                    throw POSAPIError.untrustedCertificate(untrusted)
+                if urlErr.code == .cancelled
+                    || urlErr.code == .serverCertificateUntrusted
+                    || urlErr.code == .secureConnectionFailed {
+                    if let untrusted = activeDelegate.lastUntrusted(forHost: req.url?.host ?? "") {
+                        throw POSAPIError.untrustedCertificate(untrusted)
+                    }
                 }
                 if urlErr.code == .cancelled {
                     throw CancellationError()
@@ -239,9 +243,6 @@ final class POSAPIClient {
                 }
                 throw POSAPIError.networkError(Self.friendlyNetworkError(urlErr, isLan: isLan))
             } catch {
-                if let untrusted = activeDelegate.lastUntrusted(forHost: req.url?.host ?? "") {
-                    throw POSAPIError.untrustedCertificate(untrusted)
-                }
                 throw POSAPIError.networkError("連線失敗：\(error.localizedDescription)")
             }
         }
@@ -466,6 +467,28 @@ final class POSAPIClient {
             let printerTarget: String
         }
         return try await sendJSON(path: "/api/printer/test", method: "POST", payload: Body(label: label, printerTarget: printerTarget), timeout: 15)
+    }
+
+    func updatePrinterDensity(_ density: Int) async throws -> BasicResponse {
+        struct Body: Encodable { let density: Int }
+        return try await sendJSON(path: "/api/printer/config", method: "POST", payload: Body(density: density), timeout: 12)
+    }
+
+    func saveSettings(_ payload: AdminSettingsPayload) async throws -> AdminSettingsResponse {
+        try await sendJSON(path: "/api/settings", method: "POST", payload: payload, timeout: 15)
+    }
+
+    func fetchAudits(limit: Int = 120) async throws -> AuditsResponse {
+        try await sendJSON(path: "/api/audits?limit=\(limit)", timeout: 10)
+    }
+
+    func downloadRaw(path: String, timeout: TimeInterval = 15) async throws -> Data {
+        let req = try makeRequest(path: path, timeout: timeout)
+        let (data, http) = try await performRaw(req)
+        guard (200...299).contains(http.statusCode) else {
+            throw POSAPIError.httpError(status: http.statusCode, message: "匯出失敗 (HTTP \(http.statusCode))", needPin: false, needWebLogin: false, errorCode: nil)
+        }
+        return data
     }
 }
 

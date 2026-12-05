@@ -5,76 +5,150 @@ struct OrdersView: View {
     @EnvironmentObject private var store: POSStore
     @State private var searchText = ""
     @State private var selectedOrder: POSOrder?
+    @State private var exportURL: URL?
 
     private var orders: [POSOrder] {
         store.ordersResponse?.orders ?? []
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                // KPI Header Section
+        ScrollView {
+            VStack(spacing: 12) {
+                // KPI Header Row (Pixel 10 / NB55 style)
                 if let resp = store.ordersResponse {
-                    Section {
-                        HStack(spacing: 12) {
-                            kpiCard(
-                                title: "\(resp.currentShift ?? store.currentShift) 營業",
-                                amount: POSFormat.currency(resp.shiftStats?.total ?? 0),
-                                subtitle: "\(resp.shiftStats?.count ?? 0) 筆 · 現金 \(POSFormat.currency(resp.shiftStats?.cash ?? 0))"
-                            )
-                            kpiCard(
-                                title: "累計總營業",
-                                amount: POSFormat.currency(resp.allStats?.total ?? 0),
-                                subtitle: "\(resp.allStats?.count ?? 0) 筆"
-                            )
-                        }
-                        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                        .listRowBackground(Color.clear)
+                    HStack(spacing: 10) {
+                        kpiCard(
+                            title: "\(resp.currentShift ?? store.currentShift) 營業",
+                            amount: POSFormat.currency(resp.shiftStats?.total ?? 0),
+                            subtitle: "\(resp.shiftStats?.count ?? 0) 筆 · 現金 \(POSFormat.currency(resp.shiftStats?.cash ?? 0))"
+                        )
+                        kpiCard(
+                            title: "累計總營業",
+                            amount: POSFormat.currency(resp.allStats?.total ?? 0),
+                            subtitle: "\(resp.allStats?.count ?? 0) 筆"
+                        )
                     }
                 }
 
-                // Orders List
-                Section("交易紀錄（\(orders.count)）") {
-                    if orders.isEmpty && !store.isLoadingOrders {
-                        Text(searchText.isEmpty ? "尚無訂單紀錄" : "找不到符合「\(searchText)」的訂單")
+                // Inline Search Bar + Admin CSV Export
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(orders) { order in
+                            .font(.subheadline)
+                        TextField("搜尋單號、商品、備註、帳號或人員", text: $searchText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.search)
+                            .onSubmit {
+                                Task { await store.loadOrders(query: searchText) }
+                            }
+                        if !searchText.isEmpty {
                             Button {
-                                selectedOrder = order
+                                searchText = ""
+                                Task { await store.loadOrders(query: "") }
                             } label: {
-                                OrderRowView(order: order)
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
                         }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 9)
+                    .background(Color(.systemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color(.separator).opacity(0.5), lineWidth: 0.5)
+                    )
+
+                    if store.isAdmin {
+                        Button {
+                            Task {
+                                exportURL = await store.exportTempFile(
+                                    path: "/api/export/orders.csv",
+                                    filename: "SITCON2027_orders.csv"
+                                )
+                            }
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(Color(.systemBackground))
+                                .foregroundStyle(Color.accentColor)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(Color.accentColor.opacity(0.5), lineWidth: 0.8)
+                                )
+                        }
+                    }
+                }
+
+                // Orders Card List
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("交易紀錄（\(orders.count)）")
+                            .font(.subheadline.weight(.bold))
+                        Spacer()
+                        if store.isLoadingOrders {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+
+                    if orders.isEmpty && !store.isLoadingOrders {
+                        Text(searchText.isEmpty ? "尚無訂單紀錄" : "找不到符合「\(searchText)」的訂單")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 24)
+                    } else {
+                        LazyVStack(spacing: 10) {
+                            ForEach(orders) { order in
+                                Button {
+                                    selectedOrder = order
+                                } label: {
+                                    OrderRowView(order: order)
+                                        .padding(12)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(Color(.systemBackground))
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .stroke(Color(.separator).opacity(0.4), lineWidth: 0.5)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                 }
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("訂單紀錄")
-            .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, prompt: "搜尋單號、商品、備註、帳號或人員")
-            .onSubmit(of: .search) {
-                Task { await store.loadOrders(query: searchText) }
-            }
-            .onChange(of: searchText) { newValue in
-                if newValue.isEmpty {
-                    Task { await store.loadOrders(query: "") }
-                }
-            }
-            .refreshable {
-                await store.loadOrders(query: searchText)
-            }
-            .task {
-                await store.loadOrders(query: searchText)
-            }
-            .onChange(of: store.syncDataVersion) { _ in
-                Task { await store.loadOrders(query: searchText) }
-            }
-            .sheet(item: $selectedOrder) { order in
-                OrderDetailSheet(order: order)
-                    .environmentObject(store)
-                    .toastOverlay(store: store)
+            .padding(12)
+        }
+        .background(Color(.systemGroupedBackground))
+        .refreshable {
+            await store.loadOrders(query: searchText)
+        }
+        .task {
+            await store.loadOrders(query: searchText)
+        }
+        .onChange(of: store.syncDataVersion) { _ in
+            Task { await store.loadOrders(query: searchText) }
+        }
+        .sheet(item: $selectedOrder) { order in
+            OrderDetailSheet(order: order)
+                .environmentObject(store)
+                .toastOverlay(store: store)
+        }
+        .sheet(isPresented: Binding(
+            get: { exportURL != nil },
+            set: { if !$0 { exportURL = nil } }
+        )) {
+            if let url = exportURL {
+                ShareSheet(items: [url])
             }
         }
     }
@@ -95,6 +169,10 @@ struct OrdersView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.systemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color(.separator).opacity(0.4), lineWidth: 0.5)
+        )
     }
 }
 

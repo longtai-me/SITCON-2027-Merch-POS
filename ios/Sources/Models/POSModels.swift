@@ -87,6 +87,10 @@ struct POSInfo: Decodable {
     let currentShift: String?
     let nextShift: String?
     let shifts: [String]?
+    let shiftsRaw: String?
+    let couponsRaw: String?
+    let catalogRaw: String?
+    let staffRaw: String?
     let nb55Terminal: String?
     let availableShifts: [String]?
     let availableTerminals: [String]?
@@ -432,6 +436,53 @@ struct TestPrintResponse: Decodable {
     let stubAutoPrinted: Bool?
     let message: String?
     let printer: PrinterStatus?
+    let error: String?
+}
+
+struct AdminSettingsPayload: Encodable {
+    let prefix: String
+    let nb55Terminal: String
+    let footer: String
+    let shiftsRaw: String
+    let coupons: String
+    let catalog: String
+    let staffRaw: String
+    let stub: Bool
+    let testWatermark: Bool
+}
+
+struct AdminSettingsResponse: Decodable {
+    let ok: Bool
+    let message: String?
+    let info: POSInfo?
+    let error: String?
+}
+
+struct AuditLogEntry: Decodable, Identifiable {
+    let id = UUID()
+    let timeStr: String
+    let action: String
+    let actor: String
+    let source: String
+    let detail: String
+
+    enum CodingKeys: String, CodingKey {
+        case timeStr, action, actor, source, detail
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        timeStr = try c.decodeIfPresent(String.self, forKey: .timeStr) ?? ""
+        action = try c.decodeIfPresent(String.self, forKey: .action) ?? ""
+        actor = try c.decodeIfPresent(String.self, forKey: .actor) ?? ""
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+        detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+    }
+}
+
+struct AuditsResponse: Decodable {
+    let ok: Bool
+    let audits: [AuditLogEntry]?
     let error: String?
 }
 

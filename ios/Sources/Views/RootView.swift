@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ToastOverlayModifier: ViewModifier {
     @ObservedObject var store: POSStore
@@ -85,30 +86,124 @@ struct RootView: View {
 
 struct MainTabView: View {
     @EnvironmentObject private var store: POSStore
+    @State private var activeTab: Int = 0
 
     var body: some View {
-        TabView {
-            CheckoutView()
-                .tabItem {
-                    Label("結帳", systemImage: "cart.fill")
-                }
+        VStack(spacing: 0) {
+            POSHeaderBar()
+            if store.isOffline {
+                POSOfflineBanner()
+            }
+            TabView(selection: $activeTab) {
+                CheckoutView()
+                    .tag(0)
+                    .tabItem {
+                        Label("結帳", systemImage: "cart.fill")
+                    }
 
-            OrdersView()
-                .tabItem {
-                    Label("紀錄", systemImage: "list.bullet.rectangle.portrait")
-                }
+                OrdersView()
+                    .tag(1)
+                    .tabItem {
+                        Label("紀錄", systemImage: "list.bullet.rectangle.portrait")
+                    }
 
-            ReportView()
-                .tabItem {
-                    Label("報表", systemImage: "chart.bar.doc.horizontal")
-                }
+                ReportView()
+                    .tag(2)
+                    .tabItem {
+                        Label("報表", systemImage: "chart.bar.doc.horizontal")
+                    }
 
-            SettingsView()
-                .tabItem {
-                    Label("設定", systemImage: "gearshape.fill")
-                }
+                SettingsView()
+                    .tag(3)
+                    .tabItem {
+                        Label("設定", systemImage: "gearshape.fill")
+                    }
+            }
+            .disabled(store.isSubmittingCheckout)
         }
     }
+}
+
+/// Unified Pixel 10-style header bar across all 4 tabs:
+/// SITCON brand + 「收銀端」 badge on left, shift · terminal · staff & printer status on right.
+struct POSHeaderBar: View {
+    @EnvironmentObject private var store: POSStore
+
+    var body: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Text("SITCON")
+                    .font(.headline.weight(.heavy))
+                    .foregroundStyle(Color.accentColor)
+                Text("收銀端")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor)
+                    .clipShape(Capsule())
+            }
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(store.isOffline ? Color.red : Color.accentColor)
+                    .frame(width: 7, height: 7)
+                Text("\(store.currentShift) · \(store.currentStaff.name.isEmpty ? "收銀員" : store.currentStaff.name)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Image(systemName: "printer.fill")
+                    .font(.caption2)
+                    .foregroundStyle((store.info?.printer?.connected ?? false) ? Color.accentColor : Color.orange)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color(.secondarySystemBackground))
+            .clipShape(Capsule())
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color(.systemBackground))
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+struct POSOfflineBanner: View {
+    @EnvironmentObject private var store: POSStore
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "wifi.slash")
+                .font(.caption.weight(.bold))
+            Text("與 NB55 主機離線，已鎖定結帳")
+                .font(.caption.weight(.semibold))
+            Spacer()
+            Button("立即重連") {
+                Task { await store.reconnectNow(silent: false) }
+            }
+            .font(.caption.weight(.bold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Color.white.opacity(0.22))
+            .clipShape(Capsule())
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.red)
+    }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 struct ToastView: View {

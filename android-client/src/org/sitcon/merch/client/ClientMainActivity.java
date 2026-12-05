@@ -277,8 +277,8 @@ public class ClientMainActivity extends Activity {
     @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
+        if (submittingCheckout) return;
         if (authenticated && activeTab != TAB_CHECKOUT) {
-            if (submittingCheckout) return;
             activeTab = TAB_CHECKOUT;
             renderMainScreen();
             return;

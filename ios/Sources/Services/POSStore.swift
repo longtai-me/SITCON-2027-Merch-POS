@@ -1259,4 +1259,61 @@ final class POSStore: ObservableObject {
             handleActionError(error)
         }
     }
+
+    func updatePrinterDensity(_ density: Int) async {
+        do {
+            let res = try await api.updatePrinterDensity(density)
+            markRequestSucceeded()
+            if res.ok {
+                showToast(res.message ?? "已更新列印濃度")
+                await refreshInfo()
+            } else {
+                showToast(res.error ?? "更新列印濃度失敗", isError: true)
+            }
+        } catch {
+            handleActionError(error)
+        }
+    }
+
+    func saveAdminSettings(_ payload: AdminSettingsPayload) async -> Bool {
+        do {
+            let res = try await api.saveSettings(payload)
+            markRequestSucceeded()
+            if res.ok {
+                if let updated = res.info { applyInfo(updated) }
+                showToast(res.message ?? "已儲存全部設定")
+                return true
+            } else {
+                showToast(res.error ?? "儲存設定失敗", isError: true)
+                return false
+            }
+        } catch {
+            handleActionError(error)
+            return false
+        }
+    }
+
+    func fetchAudits(limit: Int = 120) async -> [AuditLogEntry] {
+        do {
+            let res = try await api.fetchAudits(limit: limit)
+            markRequestSucceeded()
+            return res.audits ?? []
+        } catch {
+            handleActionError(error)
+            return []
+        }
+    }
+
+    func exportTempFile(path: String, filename: String) async -> URL? {
+        do {
+            let data = try await api.downloadRaw(path: path)
+            markRequestSucceeded()
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            handleActionError(error)
+            return nil
+        }
+    }
 }
