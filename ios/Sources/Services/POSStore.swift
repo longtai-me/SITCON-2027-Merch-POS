@@ -740,6 +740,12 @@ final class POSStore: ObservableObject {
         revalidateCouponIfNeeded()
     }
 
+    func removeFromCart(key: String) {
+        cart.removeAll { $0.key == key }
+        invalidateActiveOrderId()
+        revalidateCouponIfNeeded()
+    }
+
     func clearCart() {
         cart.removeAll()
         appliedCoupon = nil

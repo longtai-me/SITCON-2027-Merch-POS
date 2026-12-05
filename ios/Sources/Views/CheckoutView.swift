@@ -175,9 +175,12 @@ struct CheckoutView: View {
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(activeItems) { item in
                         let inCartQty = store.cart.first(where: { $0.key == item.id })?.qty ?? 0
-                        ProductCardView(item: item, inCartQty: inCartQty) {
-                            store.addToCart(item)
-                        }
+                        ProductCardView(
+                            item: item,
+                            inCartQty: inCartQty,
+                            onAdd: { store.addToCart(item) },
+                            onDecrement: { store.updateCartQty(key: item.id, delta: -1) }
+                        )
                     }
                 }
                 .padding(.horizontal, 14)
@@ -209,12 +212,20 @@ struct CheckoutView: View {
 
             Spacer()
 
+            if !store.cart.isEmpty {
+                Button("清空", role: .destructive) {
+                    store.clearCart()
+                }
+                .font(.subheadline.weight(.medium))
+                .buttonStyle(.bordered)
+            }
+
             Button {
                 showCartSheet = true
             } label: {
                 Text(store.cart.isEmpty ? "購物車" : "前往結帳")
                     .font(.headline)
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 18)
                     .padding(.vertical, 12)
             }
             .buttonStyle(.borderedProminent)
@@ -230,65 +241,99 @@ struct CheckoutView: View {
 struct ProductCardView: View {
     let item: CatalogItem
     let inCartQty: Int
-    let onTap: () -> Void
+    let onAdd: () -> Void
+    let onDecrement: () -> Void
 
     var body: some View {
-        Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top) {
-                    Text(item.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(item.isSoldOut ? .secondary : .primary)
-                        .multilineTextAlignment(.leading)
-                        .lineLimit(2)
-                    Spacer(minLength: 4)
-                    if inCartQty > 0 {
-                        Text("\(inCartQty)")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Color.accentColor)
-                            .clipShape(Capsule())
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: onAdd) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top) {
+                        Text(item.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(item.isSoldOut ? .secondary : .primary)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                        if inCartQty > 0 {
+                            Text("\(inCartQty)")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor)
+                                .clipShape(Capsule())
+                        }
+                    }
+
+                    Spacer(minLength: 2)
+
+                    HStack(alignment: .bottom) {
+                        Text(POSFormat.currency(item.price))
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(item.isSoldOut ? .secondary : Color.accentColor)
+                        Spacer()
+                        if item.stockLimit >= 0 {
+                            Text(item.isSoldOut ? "已售完" : "剩 \(item.remaining)")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(stockColor.opacity(0.14))
+                                .foregroundStyle(stockColor)
+                                .clipShape(Capsule())
+                        }
+                    }
+
+                    if item.perBadgeLimit > 0 {
+                        Label("限領 \(item.perBadgeLimit)", systemImage: "person.text.rectangle")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.orange)
                     }
                 }
-
-                Spacer(minLength: 4)
-
-                HStack(alignment: .bottom) {
-                    Text(POSFormat.currency(item.price))
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(item.isSoldOut ? .secondary : Color.accentColor)
-                    Spacer()
-                    if item.stockLimit >= 0 {
-                        Text(item.isSoldOut ? "已售完" : "剩 \(item.remaining)")
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(stockColor.opacity(0.14))
-                            .foregroundStyle(stockColor)
-                            .clipShape(Capsule())
-                    }
-                }
-
-                if item.perBadgeLimit > 0 {
-                    Label("限領 \(item.perBadgeLimit)", systemImage: "person.text.rectangle")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.orange)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 102, alignment: .leading)
-            .background(Color(.systemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(inCartQty > 0 ? Color.accentColor : Color(.separator).opacity(0.4), lineWidth: inCartQty > 0 ? 1.5 : 0.5)
-            )
-            .opacity(item.isSoldOut ? 0.55 : 1)
+            .buttonStyle(.plain)
+            .disabled(item.isSoldOut)
+
+            if inCartQty > 0 {
+                HStack(spacing: 0) {
+                    Button(action: onDecrement) {
+                        Image(systemName: inCartQty == 1 ? "trash" : "minus")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(inCartQty == 1 ? .red : .primary)
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Text("\(inCartQty)")
+                        .font(.caption.weight(.bold))
+                        .frame(minWidth: 26)
+
+                    Button(action: onAdd) {
+                        Image(systemName: "plus")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(item.isSoldOut)
+                }
+                .background(Color(.secondarySystemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(item.isSoldOut)
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 108, alignment: .leading)
+        .background(Color(.systemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(inCartQty > 0 ? Color.accentColor : Color(.separator).opacity(0.4), lineWidth: inCartQty > 0 ? 1.5 : 0.5)
+        )
+        .opacity(item.isSoldOut ? 0.55 : 1)
     }
 
     private var stockColor: Color {
@@ -351,24 +396,40 @@ struct CartCheckoutPanel: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        HStack(spacing: 8) {
+                        HStack(spacing: 6) {
                             Button {
                                 store.updateCartQty(key: line.key, delta: -1)
                             } label: {
                                 Image(systemName: "minus.circle.fill")
                                     .font(.title3)
                                     .foregroundStyle(.secondary)
+                                    .frame(width: 30, height: 30)
                             }
+                            .buttonStyle(.borderless)
+
                             Text("\(line.qty)")
                                 .font(.subheadline.weight(.bold))
                                 .frame(minWidth: 22)
+
                             Button {
                                 store.updateCartQty(key: line.key, delta: 1)
                             } label: {
                                 Image(systemName: "plus.circle.fill")
                                     .font(.title3)
                                     .foregroundStyle(Color.accentColor)
+                                    .frame(width: 30, height: 30)
                             }
+                            .buttonStyle(.borderless)
+
+                            Button(role: .destructive) {
+                                store.removeFromCart(key: line.key)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.red)
+                                    .frame(width: 30, height: 30)
+                            }
+                            .buttonStyle(.borderless)
                         }
                     }
                     if line.id != store.cart.last?.id {
