@@ -118,7 +118,7 @@ public class MainActivity extends Activity {
     LinearLayout chipRow, itemList, cashBox, transferBox;
     EditText etCoupon, etPaid, etTransferAcct, etNote;
     TextView tvSelected, tvCouponStatus, tvChange, tvTotal, tvSubHint, tvAttendeeBadge, tvTransferLabel;
-    Button btnCheckout, btnClearBadge;
+    Button btnCheckout, btnClearBadge, btnClearCart;
 
     // 工作人員登入與網頁驗證
     Db.Staff currentStaff;
@@ -1052,11 +1052,33 @@ public class MainActivity extends Activity {
         tcol.addView(tvTotal);
         bar.addView(tcol, new LinearLayout.LayoutParams(0, -2, 1));
 
+        btnClearCart = secondaryButton("清空");
+        btnClearCart.setTextColor(DANGER);
+        btnClearCart.setBackground(round(DANGER_BG, 10, BORDER));
+        btnClearCart.setTextSize(13.5f);
+        btnClearCart.setPadding(dp(12), 0, dp(12), 0);
+        btnClearCart.setVisibility(View.GONE);
+        btnClearCart.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            qty.clear(); extras.clear();
+            appliedCouponCode = ""; appliedCouponLabel = ""; appliedDiscount = 0;
+            pendingAttendeeBadgeUid = "";
+            if (etCoupon != null) etCoupon.setText("");
+            if (tvCouponStatus != null) tvCouponStatus.setVisibility(View.GONE);
+            if (etPaid != null) etPaid.setText("");
+            if (etTransferAcct != null) etTransferAcct.setText("");
+            if (etNote != null) etNote.setText("");
+            updateAttendeeBadgeUi();
+            rebuildChips();
+            rebuildItems();
+            toast("已清空購物車");
+        }});
+        bar.addView(btnClearCart, mlp(-2, dp(48), 0, 0, dp(8), 0));
+
         btnCheckout = primaryButton("結帳並列印");
         btnCheckout.setTextSize(15.5f);
         btnCheckout.setBackground(round(INK, 12, 0));
         btnCheckout.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { confirmCheckout(); } });
-        bar.addView(btnCheckout, new LinearLayout.LayoutParams(dp(152), dp(48)));
+        bar.addView(btnCheckout, new LinearLayout.LayoutParams(dp(140), dp(48)));
         outer.addView(bar);
 
         styleMethods(mb);
@@ -1358,6 +1380,9 @@ public class MainActivity extends Activity {
             btnCheckout.setBackground(round(empty ? BORDER_STRONG : INK, 12, 0));
             btnCheckout.setTextColor(empty ? INK3 : Color.WHITE);
         }
+        if (btnClearCart != null) {
+            btnClearCart.setVisibility(ls.isEmpty() ? View.GONE : View.VISIBLE);
+        }
         updateChangeDisplay();
     }
 
@@ -1623,32 +1648,45 @@ public class MainActivity extends Activity {
         Db.OrderStats shiftStats = db.orderStatsForShift(curShift);
         Db.OrderStats allStats = db.orderStatsSince(0L);
 
-        LinearLayout stats = new LinearLayout(this);
-        stats.addView(statCard(curShift + " 營業", shiftStats.total, shiftStats.count + " 筆 · 現金 $" + ReceiptRenderer.fmt(shiftStats.cash), true), mlp(0, -2, 0, 0, dp(5), 0, 1));
-        stats.addView(statCard("全場累計", allStats.total, allStats.count + " 筆", false), mlp(0, -2, dp(5), 0, 0, 0, 1));
-        col.addView(stats, mlp(-1, -2, 0, 0, 0, dp(12)));
-
-        LinearLayout c = card(col, null);
-        final EditText search = field(c, null, "搜尋單號、品名、折扣碼、收銀員、帳戶、備註", InputType.TYPE_CLASS_TEXT);
+        // 搜尋列（對齊 Pixel 10：置頂單行輸入框＋右側搜尋按鈕）
+        LinearLayout sRow = new LinearLayout(this);
+        sRow.setGravity(Gravity.CENTER_VERTICAL);
+        final EditText search = field(sRow, null, "搜尋單號、品名、折扣碼、收銀員、帳戶、備註", InputType.TYPE_CLASS_TEXT);
+        search.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1));
         search.setText(query);
-        LinearLayout br = new LinearLayout(this);
-        Button bs = secondaryButton("搜尋");
-        Button be = secondaryButton("匯出 CSV");
-        br.addView(bs, mlp(0, dp(40), 0, dp(8), isAdminStaff() ? dp(5) : 0, 0, 1));
-        if (isAdminStaff()) {
-            br.addView(be, mlp(0, dp(40), dp(5), dp(8), 0, 0, 1));
-        }
-        c.addView(br);
+        Button bs = primaryButton("搜尋");
+        bs.setTextSize(13.5f);
+        bs.setPadding(dp(16), 0, dp(16), 0);
         bs.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             content.removeAllViews(); content.addView(buildHistory(search.getText().toString()));
         }});
-        be.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            String fn = "SITCON2027_紀念品訂單_" + new SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(new Date()) + ".csv";
-            if (writeDownload(fn, core.buildAllOrdersCsv())) alert("已匯出", "檔案：Download/" + fn);
-        }});
+        sRow.addView(bs, mlp(-2, dp(44), dp(8), 0, 0, 0));
+        col.addView(sRow, mlp(-1, -2, 0, 0, 0, dp(10)));
+
+        // KPI 摘要卡片（對齊 Pixel 10）
+        LinearLayout kpi = card(col, null);
+        kpi.addView(text(curShift + " 營業：$" + ReceiptRenderer.fmt(shiftStats.total)
+                + "（" + shiftStats.count + " 筆 · 現金 $" + ReceiptRenderer.fmt(shiftStats.cash) + "）", 14.5f, INK, true));
+        kpi.addView(text("累計總營業：$" + ReceiptRenderer.fmt(allStats.total)
+                + "（" + allStats.count + " 筆）", 12.5f, INK3, false), mlp(-1, -2, 0, dp(4), 0, 0));
+        if (isAdminStaff()) {
+            Button be = secondaryButton("匯出全部訂單 CSV");
+            be.setTextSize(12.5f);
+            be.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                String fn = "SITCON2027_紀念品訂單_" + new SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(new Date()) + ".csv";
+                if (writeDownload(fn, core.buildAllOrdersCsv())) alert("已匯出", "檔案：Download/" + fn);
+            }});
+            kpi.addView(be, mlp(-2, dp(36), 0, dp(10), 0, 0));
+        }
 
         List<Db.Order> list = db.query(query, 0, 300);
-        if (list.isEmpty()) col.addView(text(query.length() > 0 ? "找不到符合的訂單" : "尚無銷售紀錄", 14, INK3, false), mlp(-2, -2, dp(4), dp(8), 0, 0));
+        if (list.isEmpty()) {
+            LinearLayout emptyC = card(col, null);
+            TextView emptyTv = text(query.length() > 0 ? ("查無符合「" + query + "」的訂單") : "尚無訂單紀錄", 13.5f, INK3, false);
+            emptyTv.setGravity(Gravity.CENTER);
+            emptyTv.setPadding(0, dp(16), 0, dp(16));
+            emptyC.addView(emptyTv);
+        }
         final SimpleDateFormat f = new SimpleDateFormat("MM/dd HH:mm", Locale.TAIWAN);
         for (final Db.Order o : list) {
             LinearLayout row = new LinearLayout(this);
@@ -1751,6 +1789,8 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.addView(col);
 
+        // 報表篩選卡片（對齊 Pixel 10：將報表模式、班別與收銀台篩選整合於單一卡片）
+        LinearLayout filterCard = card(col, null);
         LinearLayout mode = new LinearLayout(this);
         mode.setBackground(round(SOFT, 10, BORDER));
         mode.setPadding(dp(3), dp(3), dp(3), dp(3));
@@ -1765,7 +1805,7 @@ public class MainActivity extends Activity {
         }
         bD.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (repAllTime) { repAllTime = false; lastReportCounted = ""; if (repShift.length() == 0) repShift = core.currentShift(); showReport(); } } });
         bA.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (!repAllTime) { repAllTime = true; lastReportCounted = ""; showReport(); } } });
-        col.addView(mode, mlp(-1, -2, 0, 0, 0, dp(10)));
+        filterCard.addView(mode, mlp(-1, -2, 0, 0, 0, dp(10)));
 
         // 班別快速切換列（依班別模式）
         if (!repAllTime) {
@@ -1784,7 +1824,7 @@ public class MainActivity extends Activity {
                 shRow.addView(sb, mlp(-2, dp(34), 0, 0, dp(6), 0));
             }
             shScroll.addView(shRow);
-            col.addView(shScroll, mlp(-1, -2, 0, 0, 0, dp(8)));
+            filterCard.addView(shScroll, mlp(-1, -2, 0, 0, 0, dp(8)));
         }
 
         // 收銀台分帳篩選列（全部收銀台 / 個別收銀台）
@@ -1798,7 +1838,7 @@ public class MainActivity extends Activity {
             String lbl = tm.length() == 0 ? "全部收銀台" : tm;
             Button tb = flatButton(lbl);
             boolean on = tm.equals(repTerminal == null ? "" : repTerminal);
-            tb.setBackground(round(on ? ACCENT : SOFT, 999, on ? 0 : BORDER));
+            tb.setBackground(round(on ? INK : SOFT, 999, on ? 0 : BORDER));
             tb.setTextColor(on ? Color.WHITE : INK2);
             tb.setTypeface(Typeface.DEFAULT, on ? Typeface.BOLD : Typeface.NORMAL);
             tb.setTextSize(12.5f);
@@ -1807,7 +1847,7 @@ public class MainActivity extends Activity {
             tmRow.addView(tb, mlp(-2, dp(32), 0, 0, dp(6), 0));
         }
         tmScroll.addView(tmRow);
-        col.addView(tmScroll, mlp(-1, -2, 0, 0, 0, dp(8)));
+        filterCard.addView(tmScroll, mlp(-1, -2, 0, 0, 0, 0));
 
         String rangeHint = r.firstNo.length() > 0 ? ("單號：" + r.firstNo + " ～ " + r.lastNo) : "尚無訂單";
         if (r.totalDiscount > 0 || !r.voided.isEmpty()) {
