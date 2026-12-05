@@ -377,7 +377,7 @@ public class ClientMainActivity extends Activity {
         TextView title = tv("SITCON 2027 紀念品 POS", 22, C_TEXT, true);
         title.setGravity(Gravity.CENTER);
         body.addView(title);
-        TextView sub = tv("Android 副收銀端 · 支援原生 NFC 名牌感應與 TLS 指紋綁定", 12, C_MUTED, false);
+        TextView sub = tv("Android 收銀端 · 支援原生 NFC 名牌感應與 TLS 指紋綁定", 12, C_MUTED, false);
         sub.setGravity(Gravity.CENTER);
         sub.setPadding(0, dp(4), 0, dp(18));
         body.addView(sub);
@@ -1193,19 +1193,58 @@ public class ClientMainActivity extends Activity {
         liveBadgeEditInDialog = null;
         rootLayout.removeAllViews();
 
-        // Top Bar
+        // Top Bar (matching NB55 header: SITCON logo + 收銀端 pill + shift pill + clickable staff pill)
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setBackgroundColor(C_CARD);
-        top.setPadding(dp(14), dp(10), dp(14), dp(10));
-        TextView dot = tv("●", 12, offline ? C_RED : C_ACCENT, true);
-        top.addView(dot);
-        TextView badge = tv(" " + currentShift() + " · " + terminalName, 14, C_TEXT, true);
-        badge.setSingleLine(true);
-        badge.setEllipsize(TextUtils.TruncateAt.END);
-        top.addView(badge, lpWeight(1));
-        top.addView(tv(staffName() + (isAdmin() ? " (管)" : ""), 12, C_MUTED, false));
+        top.setPadding(dp(16), dp(12), dp(14), dp(12));
+
+        ImageView logo = new ImageView(this);
+        try {
+            java.io.InputStream is = getAssets().open("logo.png");
+            logo.setImageBitmap(BitmapFactory.decodeStream(is));
+            is.close();
+        } catch (Exception ignored) {}
+        logo.setAdjustViewBounds(true);
+        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        top.addView(logo, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(24)));
+
+        TextView rolePill = tv("收銀端", 11.5f, C_MUTED, true);
+        rolePill.setBackground(roundBg(C_BG, 999, 0));
+        rolePill.setPadding(dp(9), dp(4), dp(9), dp(4));
+        LinearLayout.LayoutParams roleLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        roleLp.leftMargin = dp(8);
+        top.addView(rolePill, roleLp);
+
+        TextView shiftPill = tv(currentShift(), 11.5f, C_ACCENT, true);
+        shiftPill.setBackground(roundBg(C_ACCENT_SOFT, 999, C_ACCENT));
+        shiftPill.setPadding(dp(9), dp(4), dp(9), dp(4));
+        LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        shLp.leftMargin = dp(6);
+        top.addView(shiftPill, shLp);
+
+        View spacer = new View(this);
+        top.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView staffPill = tv("● " + staffName() + (isAdmin() ? "" : " · 收銀員"), 12.5f, offline ? C_RED : C_TEXT, true);
+        staffPill.setBackground(roundBg(C_BG, 999, C_BORDER));
+        staffPill.setPadding(dp(11), dp(6), dp(11), dp(6));
+        staffPill.setSingleLine(true);
+        staffPill.setEllipsize(TextUtils.TruncateAt.END);
+        staffPill.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                new AlertDialog.Builder(ClientMainActivity.this)
+                        .setTitle("登出 / 切換人員？")
+                        .setMessage("目前登入：" + staffName() + " · " + terminalName + "（登出不影響主機班別）")
+                        .setPositiveButton("登出", new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) { performLogout(); }
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
+            }
+        });
+        top.addView(staffPill);
         rootLayout.addView(top);
         rootLayout.addView(divider());
 

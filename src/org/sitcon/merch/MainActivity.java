@@ -98,7 +98,8 @@ public class MainActivity extends Activity {
 
     FrameLayout content;
     LinearLayout tabBar;
-    Button[] tabs = new Button[3];
+    static final int[] TAB_IDS = {0, 1, 4, 2}; // 結帳, 紀錄, 報表, 設定
+    Button[] tabs = new Button[4];
     TextView tvStaff, tvShiftPill;
     int curTab = 5; // 0=結帳, 1=紀錄, 2=設定, 3=綁卡, 4=報表, 5=登入, 6=網頁核准
 
@@ -221,7 +222,7 @@ public class MainActivity extends Activity {
         logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         head.addView(logo, new LinearLayout.LayoutParams(-2, dp(24)));
 
-        TextView tag = pill("紀念品", SOFT, INK2, 0);
+        TextView tag = pill("主機端", SOFT, INK2, 0);
         head.addView(tag, mlp(-2, -2, dp(8), 0, 0, 0));
 
         tvShiftPill = pill("", ACCENT_BG, ACCENT, ACCENT_BORDER);
@@ -254,13 +255,13 @@ public class MainActivity extends Activity {
         tabBar = new LinearLayout(this);
         tabBar.setBackgroundColor(SURFACE);
         tabBar.setPadding(dp(10), dp(7), dp(10), dp(7));
-        String[] names = {"結帳", "紀錄", "設定"};
-        for (int i = 0; i < 3; i++) {
-            final int idx = i;
+        String[] names = {"結帳", "紀錄", "報表", "設定"};
+        for (int i = 0; i < 4; i++) {
+            final int targetTab = TAB_IDS[i];
             Button bt = flatButton(names[i]);
-            bt.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { show(idx); } });
+            bt.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { show(targetTab); } });
             tabs[i] = bt;
-            tabBar.addView(bt, mlp(0, dp(42), dp(4), 0, dp(4), 0, 1));
+            tabBar.addView(bt, mlp(0, dp(42), dp(3), 0, dp(3), 0, 1));
         }
         root.addView(divider(), new LinearLayout.LayoutParams(-1, 1));
         root.addView(tabBar);
@@ -451,17 +452,25 @@ public class MainActivity extends Activity {
         }
     }
 
+    void highlightBottomTab(int activeTabId) {
+        for (int i = 0; i < tabs.length; i++) {
+            boolean on = (TAB_IDS[i] == activeTabId);
+            tabs[i].setBackground(round(on ? SOFT : Color.TRANSPARENT, 10, on ? BORDER : 0));
+            tabs[i].setTextColor(on ? INK : INK3);
+            tabs[i].setTypeface(Typeface.DEFAULT, on ? Typeface.BOLD : Typeface.NORMAL);
+        }
+    }
+
     void show(int idx) {
         curTab = idx;
         refreshHeaderShift();
         webHostCardRefresher = null;
         settingsSyncRefresher = null;
         uiHandler.removeCallbacks(webHostPollTick);
-        for (int i = 0; i < 3; i++) {
-            boolean on = i == idx;
-            tabs[i].setBackground(round(on ? SOFT : Color.TRANSPARENT, 10, on ? BORDER : 0));
-            tabs[i].setTextColor(on ? INK : INK3);
-            tabs[i].setTypeface(Typeface.DEFAULT, on ? Typeface.BOLD : Typeface.NORMAL);
+        highlightBottomTab(idx);
+        if (idx == 4) {
+            showReport();
+            return;
         }
         content.removeAllViews();
         if (idx == 0) {
@@ -551,7 +560,7 @@ public class MainActivity extends Activity {
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         col.setPadding(dp(22), dp(40), dp(22), dp(24));
 
-        TextView badge = pill("SITCON 2027 · 紀念品", SOFT, INK2, BORDER);
+        TextView badge = pill("SITCON 2027 · 主機端", SOFT, INK2, BORDER);
         col.addView(badge, mlp(-2, -2, 0, 0, 0, dp(16)));
 
         TextView t = text(hasAdmin ? "工作人員登入" : "設定第一位管理員", 24, INK, true);
@@ -1617,16 +1626,7 @@ public class MainActivity extends Activity {
         LinearLayout stats = new LinearLayout(this);
         stats.addView(statCard(curShift + " 營業", shiftStats.total, shiftStats.count + " 筆 · 現金 $" + ReceiptRenderer.fmt(shiftStats.cash), true), mlp(0, -2, 0, 0, dp(5), 0, 1));
         stats.addView(statCard("全場累計", allStats.total, allStats.count + " 筆", false), mlp(0, -2, dp(5), 0, 0, 0, 1));
-        col.addView(stats, mlp(-1, -2, 0, 0, 0, dp(10)));
-
-        LinearLayout rr = new LinearLayout(this);
-        Button bd = primaryButton("班別報表");
-        Button ba = secondaryButton("全場總表");
-        rr.addView(bd, mlp(0, dp(44), 0, 0, dp(5), 0, 1));
-        rr.addView(ba, mlp(0, dp(44), dp(5), 0, 0, 0, 1));
-        col.addView(rr, mlp(-1, -2, 0, 0, 0, dp(12)));
-        bd.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { repAllTime = false; repShift = core.currentShift(); repTerminal = ""; showReport(); } });
-        ba.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { repAllTime = true; repTerminal = ""; showReport(); } });
+        col.addView(stats, mlp(-1, -2, 0, 0, 0, dp(12)));
 
         LinearLayout c = card(col, null);
         final EditText search = field(c, null, "搜尋單號、品名、折扣碼、收銀員、帳戶、備註", InputType.TYPE_CLASS_TEXT);
@@ -1741,6 +1741,7 @@ public class MainActivity extends Activity {
 
     void showReport() {
         curTab = 4;
+        highlightBottomTab(4);
         if (!repAllTime && (repShift == null || repShift.trim().length() == 0)) {
             repShift = core.currentShift();
         }
@@ -1976,9 +1977,7 @@ public class MainActivity extends Activity {
         if (isAdminStaff()) {
             br.addView(bx, mlp(0, dp(46), dp(6), 0, 0, 0, 1));
         }
-        col.addView(br, mlp(-1, -2, 0, 0, 0, dp(10)));
-        Button back = secondaryButton("返回");
-        col.addView(back, mlp(-1, dp(44), 0, 0, 0, 0));
+        col.addView(br, mlp(-1, -2, 0, 0, 0, dp(6)));
 
         bp.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             int fl = isAdminStaff() ? Math.max(0, AppCore.toInt(etFloat.getText().toString())) : core.cashFloat();
@@ -1995,7 +1994,6 @@ public class MainActivity extends Activity {
             String fn = "SITCON2027_紀念品明細_" + tag + ".csv";
             if (writeDownload(fn, core.buildDetailCsv(r.all))) alert("已匯出", "檔案：Download/" + fn);
         }});
-        back.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { show(1); } });
 
         content.removeAllViews();
         content.addView(sv);
