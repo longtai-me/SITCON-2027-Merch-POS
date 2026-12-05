@@ -112,7 +112,7 @@ public class MainActivity extends Activity {
 
     LinearLayout chipRow, itemList, cashBox, transferBox;
     EditText etCoupon, etPaid, etTransferAcct, etNote;
-    TextView tvSelected, tvCouponStatus, tvChange, tvTotal, tvSubHint, tvAttendeeBadge;
+    TextView tvSelected, tvCouponStatus, tvChange, tvTotal, tvSubHint, tvAttendeeBadge, tvTransferLabel;
     Button btnCheckout, btnClearBadge;
 
     // 工作人員登入與網頁驗證
@@ -958,10 +958,12 @@ public class MainActivity extends Activity {
         cashBox.addView(tvChange);
         c3.addView(cashBox, mlp(-1, -2, 0, dp(10), 0, 0));
 
-        // 轉帳帳戶欄：選擇「轉帳」時顯示
+        // 轉帳帳戶／LINE Pay 交易編號欄：選擇「轉帳」或「LINE Pay」時顯示
         transferBox = new LinearLayout(this);
         transferBox.setOrientation(LinearLayout.VERTICAL);
-        etTransferAcct = field(transferBox, "轉帳帳戶／後五碼", "例：王小明 12345（選填）", InputType.TYPE_CLASS_TEXT);
+        tvTransferLabel = text("轉帳帳戶／後五碼", 12.5f, INK2, true);
+        transferBox.addView(tvTransferLabel, mlp(-1, -2, 0, dp(2), 0, dp(4)));
+        etTransferAcct = field(transferBox, null, "例：王小明 12345（選填）", InputType.TYPE_CLASS_TEXT);
         c3.addView(transferBox, mlp(-1, -2, 0, dp(10), 0, 0));
 
         etNote = field(c3, "備註", "選填", InputType.TYPE_CLASS_TEXT);
@@ -1006,7 +1008,11 @@ public class MainActivity extends Activity {
 
     void updateCashBox() {
         if (cashBox != null) cashBox.setVisibility("現金".equals(method) ? View.VISIBLE : View.GONE);
-        if (transferBox != null) transferBox.setVisibility("轉帳".equals(method) ? View.VISIBLE : View.GONE);
+        boolean isTransfer = "轉帳".equals(method);
+        boolean isLinePay = "LINE Pay".equals(method);
+        if (transferBox != null) transferBox.setVisibility((isTransfer || isLinePay) ? View.VISIBLE : View.GONE);
+        if (tvTransferLabel != null) tvTransferLabel.setText(isLinePay ? "LINE Pay 交易編號" : "轉帳帳戶／後五碼");
+        if (etTransferAcct != null) etTransferAcct.setHint(isLinePay ? "例：2027031300123456（選填）" : "例：王小明 12345（選填）");
         updateChangeDisplay();
     }
 
@@ -1293,10 +1299,10 @@ public class MainActivity extends Activity {
         if ("現金".equals(method)) {
             sb.append("\n實收 $").append(ReceiptRenderer.fmt(finalPaid)).append("　找零 $").append(ReceiptRenderer.fmt(finalChange));
         }
-        final String transferAcct = ("轉帳".equals(method) && etTransferAcct != null)
+        final String transferAcct = (("轉帳".equals(method) || "LINE Pay".equals(method)) && etTransferAcct != null)
                 ? etTransferAcct.getText().toString().trim() : "";
         if (transferAcct.length() > 0) {
-            sb.append("\n轉帳帳戶：").append(transferAcct);
+            sb.append("LINE Pay".equals(method) ? "\n交易編號：" : "\n轉帳帳戶：").append(transferAcct);
         }
         if (pendingAttendeeBadgeUid != null && pendingAttendeeBadgeUid.length() == 14) {
             sb.append("\n會眾名牌：NTAG ****").append(pendingAttendeeBadgeUid.substring(10));
@@ -1755,6 +1761,12 @@ public class MainActivity extends Activity {
                         ct.addView(row3(e.getKey(), e.getValue()[0] + " 筆 · 現金 $" + ReceiptRenderer.fmt(e.getValue()[2]), "$" + ReceiptRenderer.fmt(e.getValue()[1]), false));
                 }
 
+                if (!r.byCashier.isEmpty()) {
+                    LinearLayout ccsh = card(col, "各收銀員彙總");
+                    for (Map.Entry<String, int[]> e : r.byCashier.entrySet())
+                        ccsh.addView(row3(e.getKey(), e.getValue()[0] + " 筆 · 現金 $" + ReceiptRenderer.fmt(e.getValue()[2]), "$" + ReceiptRenderer.fmt(e.getValue()[1]), false));
+                }
+
                 if (r.byShift.size() > 1) {
                     LinearLayout csh = card(col, "各班別彙總");
                     for (Map.Entry<String, int[]> e : r.byShift.entrySet())
@@ -1793,8 +1805,8 @@ public class MainActivity extends Activity {
                                 lastCashier = cName;
                             }
                             String extra = "";
-                            if ("轉帳".equals(o.method) && o.transferAccount != null && o.transferAccount.length() > 0) {
-                                extra += "帳戶:" + o.transferAccount;
+                            if (("轉帳".equals(o.method) || "LINE Pay".equals(o.method)) && o.transferAccount != null && o.transferAccount.length() > 0) {
+                                extra += ("LINE Pay".equals(o.method) ? "交易編號:" : "帳戶:") + o.transferAccount;
                             }
                             if (o.note != null && o.note.length() > 0) {
                                 if (extra.length() > 0) extra += " / ";

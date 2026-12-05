@@ -89,6 +89,8 @@ public class ReceiptRenderer {
                 x.kvAt(M, "找零", "$" + fmt(o.changeAmt), 23, true);
             } else if ("轉帳".equals(o.method) && o.transferAccount != null && o.transferAccount.length() > 0) {
                 x.kvAt(M, "轉帳帳戶", o.transferAccount, 20, false);
+            } else if ("LINE Pay".equals(o.method) && o.transferAccount != null && o.transferAccount.length() > 0) {
+                x.kvAt(M, "交易編號", o.transferAccount, 20, false);
             }
             if (o.cashier.length() > 0) x.kvAt(M, "攤位人員", o.cashier, 20, false);
             if (o.note.length() > 0) x.wrap("備註：" + o.note, 20);

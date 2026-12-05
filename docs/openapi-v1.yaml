@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SITCON 2027 Merch POS External Integration API
-  version: 2.3.2
+  version: 2.4.0
   summary: 紀念品攤位 POS 外部系統整合介面（庫存管理、折扣碼管理、增量事件同步與預留商業擴充接口）
   description: |
     本 API 運行於 NB55 手持 POS 內嵌 HTTPS (TLS 1.2/1.3) 主機（預設埠 8081），專供外部庫存管理系統、

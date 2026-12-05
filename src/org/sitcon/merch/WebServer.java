@@ -812,7 +812,7 @@ public class WebServer {
             }
 
             // 優先檢查已核准的 NB55 Session：已登入收銀員不重跑 PBKDF2，也不會被他人的 PIN 失敗鎖定誤殺
-            boolean touchSession = !"/api/stock".equals(req.path) && !"/api/sync".equals(req.path);
+            boolean touchSession = !"/api/stock".equals(req.path) && !"/api/sync".equals(req.path) && !"/api/ping".equals(req.path);
             String sidToken = extractWebToken(req);
             AppCore.WebSession session = core.verifyWebSession(sidToken, req.clientIp, touchSession);
 
@@ -882,6 +882,14 @@ public class WebServer {
                                 .put("errorCode", "WEB_LOGIN_REQUIRED")
                                 .put("error", "請先在 NB55 核准網頁登入"),
                         clearSid);
+                return;
+            }
+
+            if ("GET".equals(req.method) && "/api/ping".equals(req.path)) {
+                sendJson(out, 200, new JSONObject()
+                        .put("ok", true)
+                        .put("rev", core.getStateRev())
+                        .put("ts", System.currentTimeMillis()));
                 return;
             }
 
@@ -1242,7 +1250,7 @@ public class WebServer {
             try {
                 JSONObject err = errJson(ace.getMessage(), ace.errorCode);
                 if (ace.currentItem != null) {
-                    err.put("currentItem", extInventoryItemJson(ace.currentItem, core.db.soldCountsByKey()));
+                    err.put("currentItem", extInventoryItemJson(ace.currentItem, core.soldCountsCached()));
                 }
                 sendJson(out, 409, err);
             } catch (Exception ignored) {}
@@ -1426,7 +1434,7 @@ public class WebServer {
 
         if ("GET".equals(req.method) && "/api/v1/inventory".equals(req.path)) {
             if (!requireExtScope(out, "inventory:read")) return;
-            Map<String, Integer> soldMap = core.db.soldCountsByKey();
+            Map<String, Integer> soldMap = core.soldCountsCached();
             JSONArray arr = new JSONArray();
             for (AppCore.Category cat : core.loadCatalog()) {
                 for (Db.Line it : cat.items) arr.put(extInventoryItemJson(it, soldMap));
@@ -1447,7 +1455,7 @@ public class WebServer {
                 sendJson(out, 400, errJson("請提供查詢參數 name 或 sku", "BAD_REQUEST"));
                 return;
             }
-            Map<String, Integer> soldMap = core.db.soldCountsByKey();
+            Map<String, Integer> soldMap = core.soldCountsCached();
             for (AppCore.Category cat : core.loadCatalog()) {
                 if (wantSku.length() == 0 && wantCat.length() > 0 && !cat.name.equals(wantCat)) continue;
                 for (Db.Line it : cat.items) {
@@ -1504,7 +1512,7 @@ public class WebServer {
                         j.getInt("delta"), expRem, expLim));
             }
             List<Db.Line> updated = core.extAdjustInventoryBatch(adjs, reason, req.clientIp);
-            Map<String, Integer> soldMap = core.db.soldCountsByKey();
+            Map<String, Integer> soldMap = core.soldCountsCached();
             JSONArray outArr = new JSONArray();
             for (Db.Line it : updated) outArr.put(extInventoryItemJson(it, soldMap));
             JSONObject resp = new JSONObject()
@@ -1543,7 +1551,7 @@ public class WebServer {
                     j.has("sku") ? j.optString("sku", "") : null,
                     priceOpt, stockLimitOpt, remainingOpt, unlimited, createIfMissing,
                     perBadgeOpt, expRemOpt, expLimOpt, req.clientIp);
-            Map<String, Integer> soldMap = core.db.soldCountsByKey();
+            Map<String, Integer> soldMap = core.soldCountsCached();
             JSONObject resp = new JSONObject()
                     .put("ok", true)
                     .put("deduplicated", false)
@@ -1598,7 +1606,7 @@ public class WebServer {
 
         if ("GET".equals(req.method) && "/api/v1/coupons".equals(req.path)) {
             if (!requireExtScope(out, "coupons:read")) return;
-            Map<String, Integer> usage = core.db.couponUsageCounts();
+            Map<String, Integer> usage = core.couponUsageCached();
             JSONArray arr = new JSONArray();
             for (AppCore.Coupon c : core.loadCoupons()) arr.put(extCouponJson(c, usage));
             sendJson(out, 200, new JSONObject()
@@ -1629,7 +1637,7 @@ public class WebServer {
                 incoming.add(parseExtCouponJson(j));
             }
             List<AppCore.Coupon> saved = core.extUpsertCoupons(incoming, req.clientIp);
-            Map<String, Integer> usage = core.db.couponUsageCounts();
+            Map<String, Integer> usage = core.couponUsageCached();
             JSONArray outArr = new JSONArray();
             for (AppCore.Coupon c : saved) outArr.put(extCouponJson(c, usage));
             JSONObject resp = new JSONObject()
@@ -1859,7 +1867,8 @@ public class WebServer {
                     : req.clientIp;
             terminal = "網頁-" + (ipTail == null || ipTail.length() == 0 ? "收銀台" : ipTail);
         }
-        String transferAccount = j.optString("transferAccount", "").trim();
+        String transferAccount = j.optString("paymentRef", "").trim();
+        if (transferAccount.length() == 0) transferAccount = j.optString("transferAccount", "").trim();
         int paid = j.optInt("paid", 0);
 
         JSONArray arr = j.optJSONArray("lines");
@@ -1972,7 +1981,7 @@ public class WebServer {
             catArr.put(new JSONObject().put("name", cat.name).put("items", items));
         }
 
-        Map<String, Integer> cpUsage = core.db.couponUsageCounts();
+        Map<String, Integer> cpUsage = core.couponUsageCached();
         JSONArray cpArr = new JSONArray();
         for (AppCore.Coupon c : core.loadCoupons()) {
             Integer used = cpUsage.get(c.code);
@@ -2092,6 +2101,10 @@ public class WebServer {
         for (Map.Entry<String, int[]> e : r.byTerminal.entrySet()) {
             byTerminal.put(new JSONObject().put("name", e.getKey()).put("count", e.getValue()[0]).put("total", e.getValue()[1]).put("cash", e.getValue()[2]));
         }
+        JSONArray byCashier = new JSONArray();
+        for (Map.Entry<String, int[]> e : r.byCashier.entrySet()) {
+            byCashier.put(new JSONObject().put("name", e.getKey()).put("count", e.getValue()[0]).put("total", e.getValue()[1]).put("cash", e.getValue()[2]));
+        }
         JSONArray byShift = new JSONArray();
         for (Map.Entry<String, int[]> e : r.byShift.entrySet()) {
             byShift.put(new JSONObject().put("name", e.getKey()).put("count", e.getValue()[0]).put("total", e.getValue()[1]).put("cash", e.getValue()[2]));
@@ -2112,6 +2125,7 @@ public class WebServer {
                         .put("total", o.total)
                         .put("terminal", o.terminal == null ? "" : o.terminal)
                         .put("transferAccount", o.transferAccount == null ? "" : o.transferAccount)
+                .put("paymentRef", o.transferAccount == null ? "" : o.transferAccount)
                         .put("note", o.note == null ? "" : o.note));
             }
             shiftDetails.put(new JSONObject()
@@ -2162,6 +2176,7 @@ public class WebServer {
                 .put("lastNo", r.lastNo)
                 .put("byMethod", byMethod)
                 .put("byTerminal", byTerminal)
+                .put("byCashier", byCashier)
                 .put("byShift", byShift)
                 .put("shiftDetails", shiftDetails)
                 .put("byCategory", byCat)
@@ -2186,6 +2201,7 @@ public class WebServer {
                 .put("shift", o.shift == null ? "" : o.shift)
                 .put("terminal", o.terminal == null ? "" : o.terminal)
                 .put("transferAccount", o.transferAccount == null ? "" : o.transferAccount)
+                .put("paymentRef", o.transferAccount == null ? "" : o.transferAccount)
                 .put("couponCode", o.couponCode).put("subtotal", o.subtotal).put("discount", o.discount)
                 .put("total", o.total).put("paid", o.paid).put("changeAmt", o.changeAmt)
                 .put("voided", o.voided).put("voidReason", o.voidReason)

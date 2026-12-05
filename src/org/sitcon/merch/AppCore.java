@@ -48,7 +48,7 @@ import javax.crypto.spec.SecretKeySpec;
  * 統一管理商品目錄（含庫存）、優惠券折扣碼、SQLite 訂單、結帳報表、B1 優先雙向容錯印表機與網頁主機。
  */
 public class AppCore {
-    public static final String APP_VERSION = "2.3.2";
+    public static final String APP_VERSION = "2.4.0";
     public static final String API_VERSION = "v1";
     public static final String ORG = "SITCON 2027 學生計算機年會 · 紀念品攤位";
     public static final String[] METHODS = {"現金", "LINE Pay", "轉帳", "其他"};
@@ -251,6 +251,7 @@ public class AppCore {
         public int total, cashTotal, totalDiscount, totalQty, voidTotal;
         public Map<String, int[]> byMethod = new LinkedHashMap<String, int[]>(); // {筆數, 金額}
         public Map<String, int[]> byTerminal = new LinkedHashMap<String, int[]>(); // {筆數, 金額, 現金}
+        public Map<String, int[]> byCashier = new LinkedHashMap<String, int[]>();  // {筆數, 金額, 現金}
         public Map<String, int[]> byShift = new LinkedHashMap<String, int[]>();    // {筆數, 金額, 現金}
         public Map<String, List<Db.Order>> shiftDetails = new LinkedHashMap<String, List<Db.Order>>(); // 班別 -> 依人員+時間排序之有效訂單
         public Map<String, Map<String, int[]>> byCategory = new LinkedHashMap<String, Map<String, int[]>>(); // {售出數, 金額, 剩餘庫存(-1不限)}
@@ -295,6 +296,8 @@ public class AppCore {
     private final Map<String, IdempEntry> recentIdempKeys = new LinkedHashMap<String, IdempEntry>();
     private final Map<String, ExtIdempRecord> extIdempCache = new LinkedHashMap<String, ExtIdempRecord>();
     private final Object extIdempLock = new Object();
+    private volatile Map<String, Integer> cachedSoldCounts;
+    private volatile Map<String, Integer> cachedCouponUsage;
     private final java.util.concurrent.ExecutorService autoBackupExec = java.util.concurrent.Executors.newSingleThreadExecutor();
     private int ordersSinceAutoBackup = 0;
     private static final int AUTO_BACKUP_ORDER_INTERVAL = 10;
@@ -443,6 +446,9 @@ public class AppCore {
     }
 
     public void notifyDataChanged(int flags) {
+        if ((flags & (REV_ORDERS | REV_CATALOG | REV_COUPONS)) != 0) {
+            invalidateInventoryCache();
+        }
         if (flags == 0) return;
         long nextRev;
         synchronized (stateChangeLock) {
@@ -1367,7 +1373,8 @@ public class AppCore {
         if (shift.length() > 24) shift = shift.substring(0, 24);
         String terminal = (terminalRaw == null || terminalRaw.trim().length() == 0) ? nb55TerminalName() : terminalRaw.trim();
         if (terminal.length() > 32) terminal = terminal.substring(0, 32);
-        String transferAccount = "轉帳".equals(validMethod) && transferAccountRaw != null ? transferAccountRaw.trim() : "";
+        String transferAccount = ("轉帳".equals(validMethod) || "LINE Pay".equals(validMethod)) && transferAccountRaw != null
+                ? transferAccountRaw.trim() : "";
         if (transferAccount.length() > 64) transferAccount = transferAccount.substring(0, 64);
 
         String rawBadge = attendeeBadgeUid == null ? "" : attendeeBadgeUid.trim();
@@ -1542,6 +1549,7 @@ public class AppCore {
             } finally {
                 w.endTransaction();
             }
+            invalidateInventoryCache();
             if (idemp.length() > 0) {
                 if (recentIdempKeys.size() >= 128) {
                     java.util.Iterator<String> first = recentIdempKeys.keySet().iterator();
@@ -1580,6 +1588,7 @@ public class AppCore {
             o.voidReason = reason;
             o.voidBy = who;
             o.voidAt = System.currentTimeMillis();
+            invalidateInventoryCache();
             audit(who, source, "ORDER_VOID", o.no + " $" + o.total + (reason.length() > 0 ? "（" + reason + "）" : ""));
             emitOrderVoidedEvent(o);
             maybeTriggerAutoBackup(false);
@@ -1670,7 +1679,7 @@ public class AppCore {
         String wantName = targetName.trim();
 
         synchronized (checkoutLock) {
-            Map<String, Integer> soldMap = db.soldCountsByKey();
+            Map<String, Integer> soldMap = soldCountsCached();
             String[] lines = catalogRaw().split("\n", -1);
             String curCat = "紀念品";
             boolean found = false;
@@ -1944,7 +1953,7 @@ public class AppCore {
             res.error = "無效的折扣碼：" + code;
             return res;
         }
-        Map<String, Integer> usage = db.couponUsageCounts();
+        Map<String, Integer> usage = couponUsageCached();
         Integer u = usage.get(code);
         int used = u == null ? 0 : u.intValue();
         res.used = used;
@@ -1980,9 +1989,43 @@ public class AppCore {
         return total;
     }
 
+    /** 清除已售出數量與折扣碼次數快取，於訂單異動、作廢、補貨或還原備份時自動呼叫。 */
+    public void invalidateInventoryCache() {
+        cachedSoldCounts = null;
+        cachedCouponUsage = null;
+    }
+
+    /** 取得各商品已售出數量快取（未命中時僅掃描 SQLite 一次並快取，高併發同步零重複解析）。 */
+    public Map<String, Integer> soldCountsCached() {
+        Map<String, Integer> snap = cachedSoldCounts;
+        if (snap != null) return snap;
+        synchronized (checkoutLock) {
+            snap = cachedSoldCounts;
+            if (snap == null) {
+                snap = Collections.unmodifiableMap(db.soldCountsByKey());
+                cachedSoldCounts = snap;
+            }
+            return snap;
+        }
+    }
+
+    /** 取得折扣碼使用次數快取。 */
+    public Map<String, Integer> couponUsageCached() {
+        Map<String, Integer> snap = cachedCouponUsage;
+        if (snap != null) return snap;
+        synchronized (checkoutLock) {
+            snap = cachedCouponUsage;
+            if (snap == null) {
+                snap = Collections.unmodifiableMap(db.couponUsageCounts());
+                cachedCouponUsage = snap;
+            }
+            return snap;
+        }
+    }
+
     /** 計算商品目錄各項目的剩餘庫存（key -> remaining，-1 代表不限庫存）。 */
     public Map<String, Integer> remainingStockMap() {
-        Map<String, Integer> sold = db.soldCountsByKey();
+        Map<String, Integer> sold = soldCountsCached();
         Map<String, Integer> rem = new LinkedHashMap<String, Integer>();
         for (Category cat : loadCatalog()) {
             for (Db.Line it : cat.items) {
@@ -2072,6 +2115,11 @@ public class AppCore {
             int[] tm = r.byTerminal.get(termKey);
             if (tm == null) { tm = new int[3]; r.byTerminal.put(termKey, tm); }
             tm[0]++; tm[1] += x.total; if (isCash) tm[2] += x.total;
+
+            String cashierKey = (x.cashier == null || x.cashier.trim().length() == 0) ? "未指定" : x.cashier.trim();
+            int[] cmCashier = r.byCashier.get(cashierKey);
+            if (cmCashier == null) { cmCashier = new int[3]; r.byCashier.put(cashierKey, cmCashier); }
+            cmCashier[0]++; cmCashier[1] += x.total; if (isCash) cmCashier[2] += x.total;
 
             String shiftKey = (x.shift == null || x.shift.trim().length() == 0) ? "未分班" : x.shift.trim();
             int[] sm = r.byShift.get(shiftKey);
@@ -2177,6 +2225,14 @@ public class AppCore {
                 ops.add(new Object[]{"kv", "    現金應收", "$" + ReceiptRenderer.fmt(e.getValue()[2]), 18, false});
             }
         }
+        if (!r.byCashier.isEmpty()) {
+            ops.add(new Object[]{"dash"});
+            ops.add(new Object[]{"left", "【各收銀員彙總】", 21});
+            for (Map.Entry<String, int[]> e : r.byCashier.entrySet()) {
+                ops.add(new Object[]{"kv", "  " + e.getKey() + "（" + e.getValue()[0] + " 筆）", "$" + ReceiptRenderer.fmt(e.getValue()[1]), 20, false});
+                ops.add(new Object[]{"kv", "    現金應收", "$" + ReceiptRenderer.fmt(e.getValue()[2]), 18, false});
+            }
+        }
         if (r.byShift.size() > 1) {
             ops.add(new Object[]{"dash"});
             ops.add(new Object[]{"left", "【各班別彙總】", 21});
@@ -2231,12 +2287,12 @@ public class AppCore {
                     String tm = dtf.format(new Date(o.ts));
                     String termTag = (showTermTag && o.terminal != null && o.terminal.length() > 0) ? ("@" + o.terminal) : "";
                     ops.add(new Object[]{"kv", "  " + tm + " " + o.method + termTag, "$" + ReceiptRenderer.fmt(o.total), 18, false});
-                    boolean hasAcct = "轉帳".equals(o.method) && o.transferAccount != null && o.transferAccount.length() > 0;
+                    boolean hasRef = ("轉帳".equals(o.method) || "LINE Pay".equals(o.method)) && o.transferAccount != null && o.transferAccount.length() > 0;
                     boolean hasNote = o.note != null && o.note.length() > 0;
-                    if (hasAcct || hasNote) {
+                    if (hasRef || hasNote) {
                         StringBuilder ex = new StringBuilder("    ");
-                        if (hasAcct) ex.append("帳戶:").append(o.transferAccount);
-                        if (hasAcct && hasNote) ex.append(" / ");
+                        if (hasRef) ex.append("LINE Pay".equals(o.method) ? "交易編號:" : "帳戶:").append(o.transferAccount);
+                        if (hasRef && hasNote) ex.append(" / ");
                         if (hasNote) ex.append("備註:").append(o.note);
                         ops.add(new Object[]{"wrap", ex.toString(), 17});
                     }
@@ -2396,7 +2452,7 @@ public class AppCore {
 
     public String buildAllOrdersCsv() {
         List<Db.Order> all = db.query(null, 0, 0);
-        StringBuilder sb = new StringBuilder("\uFEFF單號,日期時間,班別,收銀台,付款方式,轉帳帳戶,商品明細,小計,折扣碼,折抵金額,合計,現金實收,找零,攤位人員,備註,狀態,作廢人員,作廢原因\n");
+        StringBuilder sb = new StringBuilder("\uFEFF單號,日期時間,班別,收銀台,付款方式,轉帳帳戶/交易編號,商品明細,小計,折扣碼,折抵金額,合計,現金實收,找零,攤位人員,備註,狀態,作廢人員,作廢原因\n");
         SimpleDateFormat f = new SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.TAIWAN);
         for (int i = all.size() - 1; i >= 0; i--) {
             Db.Order o = all.get(i);
@@ -2418,7 +2474,7 @@ public class AppCore {
     }
 
     public String buildDetailCsv(List<Db.Order> list) {
-        StringBuilder sb = new StringBuilder("\uFEFF單號,日期,時間,班別,收銀台,分類,品名,單價,數量,品項小計,折扣碼,整單折抵,整單實付,付款方式,轉帳帳戶,攤位人員,備註,狀態,作廢人員,作廢原因\n");
+        StringBuilder sb = new StringBuilder("\uFEFF單號,日期,時間,班別,收銀台,分類,品名,單價,數量,品項小計,折扣碼,整單折抵,整單實付,付款方式,轉帳帳戶/交易編號,攤位人員,備註,狀態,作廢人員,作廢原因\n");
         SimpleDateFormat d = new SimpleDateFormat("yyyy/MM/dd", Locale.TAIWAN);
         SimpleDateFormat t = new SimpleDateFormat("HH:mm:ss", Locale.TAIWAN);
         for (Db.Order o : list) {
@@ -2734,6 +2790,7 @@ public class AppCore {
                         .putString("nb55_terminal", clipStr(cfg.optString("nb55Terminal", "NB55-主機"), 32))
                         .apply();
                 recentIdempKeys.clear();
+                invalidateInventoryCache();
             } finally {
                 w.endTransaction();
             }
@@ -3176,7 +3233,7 @@ public class AppCore {
 
         synchronized (checkoutLock) {
             List<Category> cats = loadCatalog();
-            Map<String, Integer> soldMap = db.soldCountsByKey();
+            Map<String, Integer> soldMap = soldCountsCached();
             List<Db.Line> targets = new ArrayList<Db.Line>();
             List<Integer> nextLimits = new ArrayList<Integer>();
             StringBuilder detail = new StringBuilder();
@@ -3280,7 +3337,7 @@ public class AppCore {
 
         synchronized (checkoutLock) {
             List<Category> cats = loadCatalog();
-            Map<String, Integer> soldMap = db.soldCountsByKey();
+            Map<String, Integer> soldMap = soldCountsCached();
             Db.Line target = null;
             Category targetCat = null;
             if (skuWant.length() > 0) {

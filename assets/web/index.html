@@ -1070,10 +1070,10 @@ dialog::backdrop {
               </div>
             </div>
 
-            <!-- 轉帳帳戶：選擇「轉帳」時顯示 -->
+            <!-- 轉帳帳戶／LINE Pay 交易編號：選擇「轉帳」或「LINE Pay」時顯示 -->
             <div id="transfer-box" class="cash-box hidden">
               <div class="field" style="margin-bottom:0;">
-                <label for="transfer-account">轉帳帳戶／後五碼</label>
+                <label id="transfer-label" for="transfer-account">轉帳帳戶／後五碼</label>
                 <input id="transfer-account" class="input mono" type="text" placeholder="例：王小明 12345（選填）" autocomplete="off">
               </div>
             </div>
@@ -1252,6 +1252,10 @@ dialog::backdrop {
             <div class="card-hd"><h2 class="card-title">各收銀台彙總</h2></div>
             <ul id="rep-by-terminal" class="kv-list"></ul>
           </div>
+          <div class="card">
+            <div class="card-hd"><h2 class="card-title">各收銀員彙總</h2></div>
+            <ul id="rep-by-cashier" class="kv-list"></ul>
+          </div>
           <div id="rep-by-shift-card" class="card hidden">
             <div class="card-hd"><h2 class="card-title">各班別彙總</h2></div>
             <ul id="rep-by-shift" class="kv-list"></ul>
@@ -1415,9 +1419,34 @@ dialog::backdrop {
             </div>
 
             <div class="field">
-              <label for="s-catalog">商品目錄與庫存</label>
-              <textarea id="s-catalog" class="textarea mono" rows="10"></textarea>
-              <div class="hint"><code>[分類]</code> 與 <code>品名,單價[,庫存[,每人限領[,SKU]]]</code>（固定 SKU 可防止改名錯帳，支援 <code>0</code> 元）</div>
+              <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+                <label for="s-catalog" style="margin:0;">商品目錄與庫存</label>
+                <div class="row-nowrap" style="gap:4px;">
+                  <button id="btn-cat-mode-table" type="button" class="btn btn-sm btn-primary">表格編輯</button>
+                  <button id="btn-cat-mode-raw" type="button" class="btn btn-sm btn-soft">純文字</button>
+                </div>
+              </div>
+              <div id="catalog-table-editor">
+                <div class="table-wrapper" style="margin-bottom:8px;">
+                  <table class="orders-table" style="min-width:540px;">
+                    <thead>
+                      <tr>
+                        <th style="width:18%;">分類</th>
+                        <th style="width:28%;">品名</th>
+                        <th style="width:13%;">單價</th>
+                        <th style="width:12%;">庫存</th>
+                        <th style="width:10%;">限領</th>
+                        <th style="width:14%;">SKU</th>
+                        <th style="width:5%;"></th>
+                      </tr>
+                    </thead>
+                    <tbody id="catalog-table-body"></tbody>
+                  </table>
+                </div>
+                <button id="btn-cat-add-row" type="button" class="btn btn-sm btn-soft">＋ 新增商品</button>
+              </div>
+              <textarea id="s-catalog" class="textarea mono hidden" rows="10"></textarea>
+              <div class="hint"><code>[分類]</code> 與 <code>品名,單價[,庫存[,每人限領[,SKU]]]</code>（庫存／限領留空表示不限，固定 SKU 可防止改名錯帳，支援 <code>0</code> 元）</div>
             </div>
 
             <div class="field">
@@ -1668,6 +1697,10 @@ dialog::backdrop {
     syncAbort: null,
     syncTimer: null,
     syncErrors: 0,
+    hbTimer: null,
+    hbErrors: 0,
+    catEditMode: 'table',
+    catRows: [],
     offline: false,
     settingsDirty: false,
     loginReqId: '',
@@ -1719,12 +1752,15 @@ dialog::backdrop {
       'btn-backup-export', 'btn-open-audit', 'btn-bt-pick',
       'btn-bt-connect', 'btn-bt-disconnect',
       's-prefix', 's-nb55-terminal', 's-shifts', 's-coupons', 's-catalog', 's-staff', 's-footer',
-      's-stub', 's-watermark'
+      's-stub', 's-watermark', 'btn-cat-add-row'
     ];
     for (const id of adminIds) {
       const el = $(id);
       if (el) el.disabled = !adm;
     }
+    document.querySelectorAll('#catalog-table-body input, #catalog-table-body button').forEach((el) => {
+      el.disabled = !adm;
+    });
     document.querySelectorAll('.pr-mode-btn, .pr-stub-btn, .pr-density-btn').forEach((b) => {
       b.disabled = !adm;
     });
@@ -2397,7 +2433,13 @@ dialog::backdrop {
     });
     $('cash-box').classList.toggle('hidden', state.method !== '現金');
     const tb = $('transfer-box');
-    if (tb) tb.classList.toggle('hidden', state.method !== '轉帳');
+    const isTransfer = state.method === '轉帳';
+    const isLinePay = state.method === 'LINE Pay';
+    if (tb) tb.classList.toggle('hidden', !(isTransfer || isLinePay));
+    const tl = $('transfer-label');
+    if (tl) tl.textContent = isLinePay ? 'LINE Pay 交易編號' : '轉帳帳戶／後五碼';
+    const ti = $('transfer-account');
+    if (ti) ti.placeholder = isLinePay ? '例：2027031300123456（選填）' : '例：王小明 12345（選填）';
   }
 
   function updateShiftTerminalPills() {
@@ -2562,9 +2604,10 @@ dialog::backdrop {
     if (state.method === '現金') {
       html += `<div class="sum-row"><span>實收 / 找零</span><span class="mono"><strong>$${fmt(cash.paid)}</strong> / <strong>$${fmt(cash.change)}</strong></span></div>`;
     }
-    const transferAcct = state.method === '轉帳' && $('transfer-account') ? $('transfer-account').value.trim() : '';
+    const transferAcct = (state.method === '轉帳' || state.method === 'LINE Pay') && $('transfer-account')
+      ? $('transfer-account').value.trim() : '';
     if (transferAcct) {
-      html += `<div class="sum-row"><span>轉帳帳戶</span><span class="mono">${esc(transferAcct)}</span></div>`;
+      html += `<div class="sum-row"><span>${state.method === 'LINE Pay' ? '交易編號' : '轉帳帳戶'}</span><span class="mono">${esc(transferAcct)}</span></div>`;
     }
     if (normBadge) {
       html += `<div class="sum-row"><span>會眾名牌</span><span class="mono">NTAG ****${esc(normBadge.slice(-4))}</span></div>`;
@@ -2622,13 +2665,15 @@ dialog::backdrop {
       const rawPaid = $('cash-paid').value.trim();
       const paid = state.method === '現金' && rawPaid ? parseInt(rawPaid, 10) : 0;
       const badgeUid = $('attendee-badge') ? normalizeNtagUid($('attendee-badge').value) : '';
-      const transferAccount = state.method === '轉帳' && $('transfer-account') ? $('transfer-account').value.trim() : '';
+      const transferAccount = (state.method === '轉帳' || state.method === 'LINE Pay') && $('transfer-account')
+        ? $('transfer-account').value.trim() : '';
       if (!state.pendingOrderKey) state.pendingOrderKey = makeOrderKey();
       const payload = {
         clientOrderId: state.pendingOrderKey,
         method: state.method,
         terminal: state.terminalName,
         transferAccount,
+        paymentRef: transferAccount,
         note: $('order-note').value.trim(),
         couponCode: state.coupon ? state.coupon.code : '',
         badgeUid,
@@ -2788,8 +2833,8 @@ dialog::backdrop {
         ? `<div class="card-sub" style="color:var(--danger);">作廢${esc(voidByPart)}${o.voidReason ? `：${esc(o.voidReason)}` : ''}</div>` : '';
       const cashMeta = o.method === '現金' && o.paid > 0 && o.changeAmt > 0
         ? `<div class="card-sub">實收 $${fmt(o.paid)} · 找零 $${fmt(o.changeAmt)}</div>` : '';
-      const acctMeta = o.method === '轉帳' && o.transferAccount
-        ? `<div class="card-sub mono">帳戶：${esc(o.transferAccount)}</div>` : '';
+      const acctMeta = (o.method === '轉帳' || o.method === 'LINE Pay') && o.transferAccount
+        ? `<div class="card-sub mono">${o.method === 'LINE Pay' ? '交易編號' : '帳戶'}：${esc(o.transferAccount)}</div>` : '';
       const shiftTermMeta = (o.shift || o.terminal)
         ? `<div class="card-sub">${esc(o.shift || '')}${o.shift && o.terminal ? ' · ' : ''}${esc(o.terminal || '')}</div>` : '';
       const voidBtn = (!o.voided && isAdmin())
@@ -3022,6 +3067,9 @@ dialog::backdrop {
     $('rep-by-terminal').innerHTML = (data.byTerminal || []).length
       ? data.byTerminal.map((t) => `<li class="kv-item"><span><strong>${esc(t.name)}</strong>（${t.count} 筆 · 現金 $${fmt(t.cash)}）</span><span class="mono"><strong>NT$ ${fmt(t.total)}</strong></span></li>`).join('')
       : emptyLi;
+    $('rep-by-cashier').innerHTML = (data.byCashier || []).length
+      ? data.byCashier.map((c) => `<li class="kv-item"><span><strong>${esc(c.name)}</strong>（${c.count} 筆 · 現金 $${fmt(c.cash)}）</span><span class="mono"><strong>NT$ ${fmt(c.total)}</strong></span></li>`).join('')
+      : emptyLi;
     const byShiftArr = data.byShift || [];
     $('rep-by-shift-card').classList.toggle('hidden', byShiftArr.length <= 1);
     $('rep-by-shift').innerHTML = byShiftArr.length
@@ -3062,7 +3110,9 @@ dialog::backdrop {
       sdBox.innerHTML = sdList.map((blk) => {
         const rows = (blk.orders || []).map((o) => {
           const extraParts = [];
-          if (o.method === '轉帳' && o.transferAccount) extraParts.push(`帳戶：${o.transferAccount}`);
+          if ((o.method === '轉帳' || o.method === 'LINE Pay') && o.transferAccount) {
+            extraParts.push(`${o.method === 'LINE Pay' ? '交易編號' : '帳戶'}：${o.transferAccount}`);
+          }
           if (o.note) extraParts.push(o.note);
           const extra = extraParts.join(' · ') || '—';
           return `<tr>
@@ -3097,6 +3147,119 @@ dialog::backdrop {
     if (el.value !== val) el.value = val;
   }
 
+  /* ---------- Table Catalog Editor ---------- */
+  function parseCatalogToRows(raw) {
+    const rows = [];
+    let curCat = '紀念品';
+    for (const ln of String(raw || '').split(/\r?\n/)) {
+      const s = ln.trim().replace(/，/g, ',').replace(/［/g, '[').replace(/］/g, ']');
+      if (!s) continue;
+      if (s.startsWith('[') && s.endsWith(']')) {
+        curCat = s.slice(1, -1).trim() || '紀念品';
+        continue;
+      }
+      const p = s.split(',');
+      if (p.length < 2) continue;
+      const name = (p[0] || '').trim();
+      const price = (p[1] || '').trim();
+      if (!name) continue;
+      rows.push({
+        cat: curCat,
+        name,
+        price: price === '' ? '0' : price,
+        stock: (p[2] || '').trim(),
+        perBadge: (p[3] || '').trim(),
+        sku: (p[4] || '').trim().toUpperCase()
+      });
+    }
+    return rows;
+  }
+
+  function serializeCatalogRows(rows) {
+    const groups = new Map();
+    for (const r of rows) {
+      const name = String(r.name || '').trim().replace(/,/g, ' ');
+      if (!name) continue;
+      const cat = String(r.cat || '').trim().replace(/[\[\]]/g, '') || '紀念品';
+      const priceNum = Math.max(0, parseInt(String(r.price || '0').trim(), 10) || 0);
+      const stock = String(r.stock || '').trim();
+      const perBadge = String(r.perBadge || '').trim();
+      const sku = String(r.sku || '').trim().toUpperCase();
+      let line = `${name},${priceNum}`;
+      if (sku) line += `,${stock},${perBadge},${sku}`;
+      else if (perBadge) line += `,${stock},${perBadge}`;
+      else if (stock) line += `,${stock}`;
+      if (!groups.has(cat)) groups.set(cat, []);
+      groups.get(cat).push(line);
+    }
+    const out = [];
+    for (const [cat, lines] of groups.entries()) {
+      out.push(`[${cat}]\n${lines.join('\n')}`);
+    }
+    return out.join('\n\n');
+  }
+
+  function renderCatalogTable() {
+    const tbody = $('catalog-table-body');
+    if (!tbody) return;
+    const adm = isAdmin();
+    const dis = adm ? '' : ' disabled';
+    if (!state.catRows.length) {
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:16px;">尚無商品，請點下方「＋ 新增商品」</td></tr>';
+      return;
+    }
+    tbody.innerHTML = state.catRows.map((r, idx) => `<tr>
+      <td><input class="input" style="padding:5px 7px;font-size:13px;" type="text" data-ci="${idx}" data-cf="cat" value="${esc(r.cat)}" placeholder="分類"${dis}></td>
+      <td><input class="input" style="padding:5px 7px;font-size:13px;" type="text" data-ci="${idx}" data-cf="name" value="${esc(r.name)}" placeholder="品名"${dis}></td>
+      <td><input class="input mono" style="padding:5px 7px;font-size:13px;" type="number" min="0" step="1" data-ci="${idx}" data-cf="price" value="${esc(r.price)}"${dis}></td>
+      <td><input class="input mono" style="padding:5px 7px;font-size:13px;" type="number" min="0" step="1" data-ci="${idx}" data-cf="stock" value="${esc(r.stock)}" placeholder="不限"${dis}></td>
+      <td><input class="input mono" style="padding:5px 7px;font-size:13px;" type="number" min="0" max="99" step="1" data-ci="${idx}" data-cf="perBadge" value="${esc(r.perBadge)}" placeholder="不限"${dis}></td>
+      <td><input class="input mono" style="padding:5px 7px;font-size:13px;text-transform:uppercase;" type="text" data-ci="${idx}" data-cf="sku" value="${esc(r.sku)}" placeholder="SKU"${dis}></td>
+      <td><button type="button" class="btn btn-sm btn-ghost" style="color:var(--danger);padding:4px 7px;" data-cat-del="${idx}" aria-label="刪除列"${dis}>✕</button></td>
+    </tr>`).join('');
+    tbody.querySelectorAll('input[data-ci]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const i = Number(inp.dataset.ci);
+        const f = inp.dataset.cf;
+        if (!state.catRows[i]) return;
+        state.catRows[i][f] = f === 'sku' ? inp.value.toUpperCase() : inp.value;
+        $('s-catalog').value = serializeCatalogRows(state.catRows);
+        state.settingsDirty = true;
+      });
+    });
+    tbody.querySelectorAll('button[data-cat-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.catRows.splice(Number(btn.dataset.catDel), 1);
+        $('s-catalog').value = serializeCatalogRows(state.catRows);
+        state.settingsDirty = true;
+        renderCatalogTable();
+      });
+    });
+  }
+
+  function setCatalogEditorMode(mode) {
+    state.catEditMode = mode === 'raw' ? 'raw' : 'table';
+    const isTbl = state.catEditMode === 'table';
+    $('btn-cat-mode-table').className = isTbl ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-soft';
+    $('btn-cat-mode-raw').className = !isTbl ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-soft';
+    $('catalog-table-editor').classList.toggle('hidden', !isTbl);
+    $('s-catalog').classList.toggle('hidden', isTbl);
+    if (isTbl) {
+      state.catRows = parseCatalogToRows($('s-catalog').value);
+      renderCatalogTable();
+    }
+  }
+  $('btn-cat-mode-table').addEventListener('click', () => setCatalogEditorMode('table'));
+  $('btn-cat-mode-raw').addEventListener('click', () => setCatalogEditorMode('raw'));
+  $('btn-cat-add-row').addEventListener('click', () => {
+    const lastCat = state.catRows.length ? state.catRows[state.catRows.length - 1].cat : '紀念品';
+    state.catRows.push({ cat: lastCat, name: '', price: '0', stock: '', perBadge: '', sku: '' });
+    state.settingsDirty = true;
+    renderCatalogTable();
+    const lastInp = $('catalog-table-body').querySelector(`input[data-ci="${state.catRows.length - 1}"][data-cf="name"]`);
+    if (lastInp) lastInp.focus();
+  });
+
   function populateSettingsForm(fromLiveSync = false) {
     const info = state.info;
     if (!info) return;
@@ -3105,6 +3268,10 @@ dialog::backdrop {
     setInputSafe('s-shifts', info.shiftsRaw || '班A\n班B\n班C', fromLiveSync);
     setInputSafe('s-coupons', info.couponsRaw || '', fromLiveSync);
     setInputSafe('s-catalog', info.catalogRaw || '', fromLiveSync);
+    if (!fromLiveSync || !state.settingsDirty) {
+      state.catRows = parseCatalogToRows($('s-catalog').value);
+      renderCatalogTable();
+    }
     setInputSafe('s-staff', info.staffRaw || '', fromLiveSync);
     setInputSafe('s-footer', info.footer || '', fromLiveSync);
     $('s-staff-meta').textContent = `已建 ${info.staffCount || 0} 人 · 已綁卡 ${info.boundCardCount || 0} 人`;
@@ -3366,14 +3533,56 @@ dialog::backdrop {
   });
   $('btn-audit-refresh').addEventListener('click', loadAudits);
 
+  function stopHeartbeat() {
+    if (state.hbTimer) { clearInterval(state.hbTimer); state.hbTimer = null; }
+  }
+
+  function startHeartbeat() {
+    if (state.hbTimer || document.hidden || $('app-shell').classList.contains('hidden')) return;
+    state.hbTimer = setInterval(async () => {
+      if (document.hidden || $('app-shell').classList.contains('hidden')) {
+        stopHeartbeat();
+        return;
+      }
+      try {
+        const { status, data } = await api('/api/ping', { timeoutMs: 2500 });
+        if (status === 401 || status === 403) {
+          stopLiveSync();
+          return;
+        }
+        if (status === 200 && data && data.ok) {
+          const wasOffline = state.offline;
+          state.hbErrors = 0;
+          state.syncErrors = 0;
+          setSyncStatus('ok');
+          if (wasOffline) {
+            toast('✓ 已恢復與 NB55 主機連線');
+            refreshInfoOnly().catch(() => {});
+          } else if (typeof data.rev === 'number' && data.rev > (state.syncRev || 0)) {
+            refreshInfoOnly().catch(() => {});
+          }
+        } else {
+          state.hbErrors++;
+          setSyncStatus(state.hbErrors >= 2 ? 'offline' : 'retrying');
+        }
+      } catch (_) {
+        state.hbErrors++;
+        setSyncStatus(state.hbErrors >= 2 ? 'offline' : 'retrying');
+      }
+    }, 3000);
+  }
+
   function stopLiveSync() {
     state.syncRunning = false;
+    stopHeartbeat();
     if (state.syncTimer) { clearTimeout(state.syncTimer); state.syncTimer = null; }
     if (state.syncAbort) { try { state.syncAbort.abort(); } catch (_) {} state.syncAbort = null; }
   }
 
   function startLiveSync() {
-    if (state.syncRunning || document.hidden || $('app-shell').classList.contains('hidden')) return;
+    if (document.hidden || $('app-shell').classList.contains('hidden')) return;
+    startHeartbeat();
+    if (state.syncRunning) return;
     state.syncRunning = true;
     liveSyncLoop();
   }
