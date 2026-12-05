@@ -174,6 +174,7 @@ paths:
                 deliveryId: { type: string, maxLength: 120 }
                 cat: { type: string, maxLength: 40 }
                 name: { type: string, maxLength: 80 }
+                sku: { type: string, maxLength: 40 }
                 price: { type: integer, minimum: 0, maximum: 100000 }
                 stockLimit: { type: integer, minimum: -1, maximum: 1000000 }
                 remaining: { type: integer, minimum: 0, maximum: 1000000 }
@@ -220,6 +221,7 @@ paths:
                     deliveryId: { type: string, maxLength: 120 }
                     cat: { type: string }
                     name: { type: string }
+                    sku: { type: string, maxLength: 40 }
                     delta: { type: integer, minimum: -9999, maximum: 9999 }
                     expectedRemaining: { type: integer, minimum: -1, maximum: 1000000 }
                     expectedStockLimit: { type: integer, minimum: -1, maximum: 1000000 }
@@ -239,6 +241,7 @@ paths:
                         properties:
                           cat: { type: string }
                           name: { type: string }
+                          sku: { type: string, maxLength: 40 }
                           delta: { type: integer, minimum: -9999, maximum: 9999 }
                           expectedRemaining: { type: integer, minimum: -1, maximum: 1000000 }
                           expectedStockLimit: { type: integer, minimum: -1, maximum: 1000000 }
@@ -262,6 +265,11 @@ paths:
     put:
       tags: [Inventory]
       summary: 全量覆寫商品目錄（自動保留各商品歷史已售出數量）
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, maxLength: 120 }
       requestBody:
         required: true
         content:
@@ -285,6 +293,7 @@ paths:
                           required: [name, price]
                           properties:
                             name: { type: string, maxLength: 80 }
+                            sku: { type: string, maxLength: 40 }
                             price: { type: integer, minimum: 0, maximum: 100000 }
                             stockLimit: { type: integer, minimum: -1, maximum: 1000000 }
                             perBadgeLimit: { type: integer, minimum: 0, maximum: 99 }
@@ -299,6 +308,7 @@ paths:
                   ok: { type: boolean }
                   itemCount: { type: integer }
                   latestEventId: { type: integer, format: int64 }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /api/v1/coupons:
     get:
@@ -320,6 +330,11 @@ paths:
     post:
       tags: [Coupons]
       summary: 新增或更新折扣碼（支援單筆與批次 Upsert）
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, maxLength: 120 }
       requestBody:
         required: true
         content:
@@ -347,9 +362,15 @@ paths:
                   coupons:
                     type: array
                     items: { $ref: "#/components/schemas/Coupon" }
+        "409": { $ref: "#/components/responses/Conflict" }
     put:
       tags: [Coupons]
       summary: 新增或更新折扣碼（同 POST）
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, maxLength: 120 }
       requestBody:
         required: true
         content:
@@ -366,6 +387,7 @@ paths:
       responses:
         "200":
           description: 儲存成功
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /api/v1/coupons/{code}:
     delete:
@@ -376,6 +398,10 @@ paths:
           in: path
           required: true
           schema: { type: string }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, maxLength: 120 }
       responses:
         "200":
           description: 已刪除
@@ -388,6 +414,7 @@ paths:
                   deleted: { type: string }
                   latestEventId: { type: integer, format: int64 }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /api/v1/coupons/verify:
     post:

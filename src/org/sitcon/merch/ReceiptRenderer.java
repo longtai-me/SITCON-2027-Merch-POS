@@ -176,53 +176,54 @@ public class ReceiptRenderer {
             default: threshold = 202; break; // 極濃
         }
 
-        int[] px = new int[w * h];
-        bmp.getPixels(px, 0, w, 0, 0, w, h);
-        boolean[] blk = new boolean[w * h];
-        for (int i = 0; i < px.length; i++) {
-            int c = px[i];
-            int lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000;
-            blk[i] = lum < threshold;
-        }
+        final int STRIP = 256;
+        int[] px = new int[w * (STRIP + 2)];
+        boolean[] blk = new boolean[w * (STRIP + 2)];
+        int[] outPx = new int[w * STRIP];
 
-        if (d <= 2) {
-            // 僅對 4 鄰域全黑的「粗筆畫／色塊內部」進行防熱擴散散點，完全保留所有 1~2px 細筆畫
-            boolean[] out = blk.clone();
-            for (int y = 1; y < h - 1; y++) {
-                int row = y * w;
-                for (int x = 1; x < w - 1; x++) {
-                    int i = row + x;
-                    if (!blk[i]) continue;
-                    if (blk[i - 1] && blk[i + 1] && blk[i - w] && blk[i + w]) {
-                        boolean lighten = (d == 1)
-                                ? (((x + y) & 1) == 1)             // 級別 1：粗心內部 50% 減熱
-                                : ((x & 1) == 1 && (y & 1) == 1);  // 級別 2：粗心內部 75% 減熱
-                        if (lighten) out[i] = false;
+        for (int y0 = 0; y0 < h; y0 += STRIP) {
+            int stripH = Math.min(STRIP, h - y0);
+            int srcTop = Math.max(0, y0 - 1);
+            int srcBot = Math.min(h, y0 + stripH + 1);
+            int srcH = srcBot - srcTop;
+            int offY = y0 - srcTop;
+
+            bmp.getPixels(px, 0, w, 0, srcTop, w, srcH);
+            int nPix = w * srcH;
+            for (int i = 0; i < nPix; i++) {
+                int c = px[i];
+                int lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000;
+                blk[i] = lum < threshold;
+            }
+
+            for (int sy = 0; sy < stripH; sy++) {
+                int gy = y0 + sy;
+                int srcRow = (sy + offY) * w;
+                int dstRow = sy * w;
+                for (int x = 0; x < w; x++) {
+                    int si = srcRow + x;
+                    boolean isBlk = blk[si];
+                    if (d <= 2) {
+                        if (isBlk && gy > 0 && gy < h - 1 && x > 0 && x < w - 1) {
+                            if (blk[si - 1] && blk[si + 1] && blk[si - w] && blk[si + w]) {
+                                boolean lighten = (d == 1)
+                                        ? (((x + gy) & 1) == 1)
+                                        : ((x & 1) == 1 && (gy & 1) == 1);
+                                if (lighten) isBlk = false;
+                            }
+                        }
+                    } else if (d == 5) {
+                        if (!isBlk && x > 0 && blk[si - 1]) {
+                            int c = px[si];
+                            int lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000;
+                            if (lum < 230) isBlk = true;
+                        }
                     }
+                    outPx[dstRow + x] = isBlk ? Color.BLACK : Color.WHITE;
                 }
             }
-            blk = out;
-        } else if (d == 5) {
-            // 極濃：對原灰階極暗核心做輕微水平補墨（僅當相鄰已有筆畫）
-            boolean[] out = blk.clone();
-            for (int y = 0; y < h; y++) {
-                int row = y * w;
-                for (int x = 1; x < w; x++) {
-                    int i = row + x;
-                    if (!blk[i] && blk[i - 1]) {
-                        int c = px[i];
-                        int lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000;
-                        if (lum < 230) out[i] = true;
-                    }
-                }
-            }
-            blk = out;
+            bmp.setPixels(outPx, 0, w, 0, y0, w, stripH);
         }
-
-        for (int i = 0; i < px.length; i++) {
-            px[i] = blk[i] ? Color.BLACK : Color.WHITE;
-        }
-        bmp.setPixels(px, 0, w, 0, 0, w, h);
     }
 
     public static void applyWatermark(Bitmap bmp, String label) {
@@ -230,8 +231,6 @@ public class ReceiptRenderer {
         int w = bmp.getWidth(), h = bmp.getHeight();
         if (w <= 0 || h <= 0) return;
 
-        Bitmap mask = Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8);
-        Canvas mc = new Canvas(mask);
         Paint mp = new Paint(Paint.ANTI_ALIAS_FLAG);
         mp.setColor(Color.BLACK);
         mp.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
@@ -244,47 +243,74 @@ public class ReceiptRenderer {
 
         int stepY = 270;
         int startY = h < 320 ? (h / 2) : 175;
-        for (int cy = startY; cy < h - 40 || cy == startY; cy += stepY) {
-            mc.save();
-            mc.translate(w / 2f, cy);
-            mc.rotate(-28f);
-            mc.drawText(label, 0, yOff, mp);
-            mc.restore();
-            if (h < 320) break;
-        }
+        final int STRIP = 256;
+        final int PAD = 2;
+        int maxSrcH = STRIP + PAD * 2;
+        Bitmap mask = Bitmap.createBitmap(w, maxSrcH, Bitmap.Config.ALPHA_8);
+        Canvas mc = new Canvas(mask);
+        java.nio.ByteBuffer mBuf = java.nio.ByteBuffer.allocate(w * maxSrcH);
+        int[] px = new int[w * maxSrcH];
+        boolean[] fg = new boolean[w * maxSrcH];
+        int[] outPx = new int[w * STRIP];
 
-        java.nio.ByteBuffer mBuf = java.nio.ByteBuffer.allocate(w * h);
-        mask.copyPixelsToBuffer(mBuf);
-        byte[] mBytes = mBuf.array();
-        mask.recycle();
+        try {
+            for (int y0 = 0; y0 < h; y0 += STRIP) {
+                int stripH = Math.min(STRIP, h - y0);
+                int srcTop = Math.max(0, y0 - PAD);
+                int srcBot = Math.min(h, y0 + stripH + PAD);
+                int srcH = srcBot - srcTop;
+                int offY = y0 - srcTop;
 
-        int[] px = new int[w * h];
-        bmp.getPixels(px, 0, w, 0, 0, w, h);
-        boolean[] fg = new boolean[w * h];
-        for (int i = 0; i < px.length; i++) {
-            int c = px[i];
-            int lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000;
-            fg[i] = lum < 210;
-        }
-
-        for (int y = 0; y < h; y++) {
-            int row = y * w;
-            for (int x = 0; x < w; x++) {
-                int idx = row + x;
-                if ((mBytes[idx] & 0xFF) < 128) continue;
-                if (fg[idx]
-                        || (x > 0 && fg[idx - 1]) || (x + 1 < w && fg[idx + 1])
-                        || (y > 0 && fg[idx - w]) || (y + 1 < h && fg[idx + w])) {
-                    continue;
+                mask.eraseColor(Color.TRANSPARENT);
+                for (int cy = startY; cy < h - 40 || cy == startY; cy += stepY) {
+                    if (cy + 200 >= srcTop && cy - 200 <= srcBot) {
+                        mc.save();
+                        mc.translate(w / 2f, cy - srcTop);
+                        mc.rotate(-28f);
+                        mc.drawText(label, 0, yOff, mp);
+                        mc.restore();
+                    }
+                    if (h < 320) break;
                 }
-                boolean edge = (x < 2 || x >= w - 2 || y < 2 || y >= h - 2)
-                        || (mBytes[idx - 2] & 0xFF) < 128 || (mBytes[idx + 2] & 0xFF) < 128
-                        || (mBytes[idx - 2 * w] & 0xFF) < 128 || (mBytes[idx + 2 * w] & 0xFF) < 128;
-                boolean dot = edge ? (((x + y) & 1) == 0) : ((x & 1) == 0 && (y & 1) == 0);
-                if (dot) px[idx] = Color.BLACK;
+                mBuf.clear();
+                mask.copyPixelsToBuffer(mBuf);
+                byte[] mBytes = mBuf.array();
+
+                bmp.getPixels(px, 0, w, 0, srcTop, w, srcH);
+                int nPix = w * srcH;
+                for (int i = 0; i < nPix; i++) {
+                    int c = px[i];
+                    int lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000;
+                    fg[i] = lum < 210;
+                }
+
+                for (int sy = 0; sy < stripH; sy++) {
+                    int gy = y0 + sy;
+                    int srcRow = (sy + offY) * w;
+                    int dstRow = sy * w;
+                    for (int x = 0; x < w; x++) {
+                        int idx = srcRow + x;
+                        int outColor = px[idx];
+                        if ((mBytes[idx] & 0xFF) >= 128) {
+                            boolean nearFg = fg[idx]
+                                    || (x > 0 && fg[idx - 1]) || (x + 1 < w && fg[idx + 1])
+                                    || (gy > 0 && fg[idx - w]) || (gy + 1 < h && fg[idx + w]);
+                            if (!nearFg) {
+                                boolean edge = (x < 2 || x >= w - 2 || gy < 2 || gy >= h - 2)
+                                        || (mBytes[idx - 2] & 0xFF) < 128 || (mBytes[idx + 2] & 0xFF) < 128
+                                        || (mBytes[idx - 2 * w] & 0xFF) < 128 || (mBytes[idx + 2 * w] & 0xFF) < 128;
+                                boolean dot = edge ? (((x + gy) & 1) == 0) : ((x & 1) == 0 && (gy & 1) == 0);
+                                if (dot) outColor = Color.BLACK;
+                            }
+                        }
+                        outPx[dstRow + x] = outColor;
+                    }
+                }
+                bmp.setPixels(outPx, 0, w, 0, y0, w, stripH);
             }
+        } finally {
+            mask.recycle();
         }
-        bmp.setPixels(px, 0, w, 0, 0, w, h);
     }
 
     static String fmt(int n) { return String.format(Locale.US, "%,d", n); }

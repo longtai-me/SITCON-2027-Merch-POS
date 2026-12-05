@@ -169,7 +169,7 @@ public class ClientMainActivity extends Activity {
         super.onCreate(savedInstanceState);
         sp = getSharedPreferences("sitcon_android_client", MODE_PRIVATE);
         serverUrl = sp.getString("server_url", "https://192.168.1.100:8081");
-        pinnedFp = sp.getString("pinned_fp", "");
+        pinnedFp = loadPinnedFpForUrl(serverUrl);
         String defTerm = "Android-" + (Build.MODEL != null && Build.MODEL.length() > 0 ? Build.MODEL.replaceAll("[^A-Za-z0-9\\-_]", "") : "POS");
         if (defTerm.length() > 18) defTerm = defTerm.substring(0, 18);
         terminalName = sp.getString("terminal_name", defTerm);
@@ -237,13 +237,53 @@ public class ClientMainActivity extends Activity {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
+    private String hostFpKey(String urlStr) {
+        try {
+            java.net.URL u = new java.net.URL(PosApiClient.normalizeBaseUrl(urlStr));
+            String h = u.getHost();
+            if (h != null && !h.isEmpty()) return "pinned_fp_" + h.toLowerCase(Locale.US);
+        } catch (Exception ignored) {}
+        return "pinned_fp";
+    }
+
+    private String loadPinnedFpForUrl(String urlStr) {
+        String key = hostFpKey(urlStr);
+        if (sp.contains(key)) return sp.getString(key, "");
+        String savedUrl = sp.getString("server_url", "");
+        if (!savedUrl.isEmpty() && hostFpKey(savedUrl).equals(key)) {
+            return sp.getString("pinned_fp", "");
+        }
+        return "";
+    }
+
+    private void savePinnedFpForUrl(String urlStr, String fp) {
+        sp.edit().putString(hostFpKey(urlStr), fp).putString("pinned_fp", fp).apply();
+    }
+
+    private boolean isEditingSettingsDraft() {
+        return activeTab == TAB_SETTINGS && (getCurrentFocus() instanceof EditText);
+    }
+
     @Override
     protected void onDestroy() {
-        super.onDestroy();
         approvalPolling.set(false);
         stopBackgroundLoops();
         discovery.stop();
+        ui.removeCallbacksAndMessages(null);
         netExec.shutdownNow();
+        super.onDestroy();
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        if (authenticated && activeTab != TAB_CHECKOUT) {
+            if (submittingCheckout) return;
+            activeTab = TAB_CHECKOUT;
+            renderMainScreen();
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override
@@ -422,12 +462,13 @@ public class ClientMainActivity extends Activity {
                 serverUrl = PosApiClient.normalizeBaseUrl(etUrl.getText().toString());
                 String tName = etTerm.getText().toString().trim();
                 if (!tName.isEmpty()) terminalName = tName;
-                pinnedFp = etFp.getText().toString().trim();
+                String fpInput = etFp.getText().toString().trim();
+                pinnedFp = fpInput.isEmpty() ? loadPinnedFpForUrl(serverUrl) : fpInput;
                 sp.edit()
                         .putString("server_url", serverUrl)
                         .putString("terminal_name", terminalName)
-                        .putString("pinned_fp", pinnedFp)
                         .apply();
+                if (!fpInput.isEmpty()) savePinnedFpForUrl(serverUrl, pinnedFp);
                 connectToHost();
             }
         });
@@ -459,6 +500,7 @@ public class ClientMainActivity extends Activity {
                 row.setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         serverUrl = h.urlString();
+                        pinnedFp = loadPinnedFpForUrl(serverUrl);
                         sp.edit().putString("server_url", serverUrl).apply();
                         connectToHost();
                     }
@@ -511,7 +553,7 @@ public class ClientMainActivity extends Activity {
                     @Override public void onClick(DialogInterface d, int w) {
                         trusted[0] = true;
                         pinnedFp = uce.fingerprint;
-                        sp.edit().putString("pinned_fp", pinnedFp).apply();
+                        savePinnedFpForUrl(serverUrl, pinnedFp);
                         if (authenticated) reconnectNow(false);
                         else connectToHost();
                     }
@@ -778,7 +820,7 @@ public class ClientMainActivity extends Activity {
                                 @Override public void run() {
                                     if (isUiDead()) return;
                                     toast("已恢復與 NB55 主機連線");
-                                    renderMainScreen();
+                                    if (!submittingCheckout && !isEditingSettingsDraft()) renderMainScreen();
                                 }
                             });
                         }
@@ -798,7 +840,9 @@ public class ClientMainActivity extends Activity {
                         if (++pingFails >= 2 && !offline) {
                             offline = true;
                             ui.post(new Runnable() {
-                                @Override public void run() { renderMainScreen(); }
+                                @Override public void run() {
+                                    if (!isUiDead() && !submittingCheckout && !isEditingSettingsDraft()) renderMainScreen();
+                                }
                             });
                         }
                     }
@@ -900,9 +944,10 @@ public class ClientMainActivity extends Activity {
                     offline = false;
                     ui.post(new Runnable() {
                         @Override public void run() {
+                            if (isUiDead()) return;
                             applyInfo(info);
                             startBackgroundLoops();
-                            renderMainScreen();
+                            if (!submittingCheckout && (!silent || !isEditingSettingsDraft())) renderMainScreen();
                             if (!silent) toast("已重新連線並同步最新狀態");
                         }
                     });
@@ -915,9 +960,10 @@ public class ClientMainActivity extends Activity {
                     offline = true;
                     ui.post(new Runnable() {
                         @Override public void run() {
+                            if (isUiDead()) return;
                             if (!silent) toast("重連失敗：" + e.getMessage());
                             startBackgroundLoops();
-                            renderMainScreen();
+                            if (!submittingCheckout && (!silent || !isEditingSettingsDraft())) renderMainScreen();
                         }
                     });
                 }
@@ -933,8 +979,9 @@ public class ClientMainActivity extends Activity {
                     lastOkTs = System.currentTimeMillis();
                     ui.post(new Runnable() {
                         @Override public void run() {
+                            if (isUiDead()) return;
                             applyInfo(info);
-                            renderMainScreen();
+                            if (!submittingCheckout && !isEditingSettingsDraft()) renderMainScreen();
                         }
                     });
                 } catch (Exception ignored) {}
@@ -1288,6 +1335,7 @@ public class ClientMainActivity extends Activity {
             item.setPadding(0, dp(12), 0, dp(12));
             item.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
+                    if (submittingCheckout) return;
                     activeTab = idx;
                     renderMainScreen();
                     if (idx == TAB_ORDERS) loadOrdersBg();
@@ -1319,7 +1367,7 @@ public class ClientMainActivity extends Activity {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 lp.rightMargin = dp(8);
                 chip.setOnClickListener(new View.OnClickListener() {
-                    @Override public void onClick(View v) { selectedCategory = cname; checkoutScrollY = 0; renderMainScreen(); }
+                    @Override public void onClick(View v) { if (submittingCheckout) return; selectedCategory = cname; checkoutScrollY = 0; renderMainScreen(); }
                 });
                 catRow.addView(chip, lp);
             }
@@ -1328,7 +1376,7 @@ public class ClientMainActivity extends Activity {
         customChip.setPadding(dp(14), dp(7), dp(14), dp(7));
         customChip.setBackground(roundBg(C_CARD, 20, C_ACCENT));
         customChip.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showCustomItemDialog(); }
+            @Override public void onClick(View v) { if (submittingCheckout) return; showCustomItemDialog(); }
         });
         catRow.addView(customChip);
         hsv.addView(catRow);
@@ -2626,13 +2674,24 @@ public class ClientMainActivity extends Activity {
         iv.setPadding(dp(8), dp(8), dp(8), dp(8));
         box.addView(iv);
 
+        final boolean[] dismissed = {false};
+        final Bitmap[] bmpHolder = {null};
         netExec.execute(new Runnable() {
             @Override public void run() {
                 try {
                     byte[] png = api.fetchOrderPreviewPng(id, voided ? "作廢單" : "收執聯");
                     final Bitmap bmp = BitmapFactory.decodeByteArray(png, 0, png.length);
                     if (bmp != null) {
-                        ui.post(new Runnable() { @Override public void run() { iv.setImageBitmap(bmp); } });
+                        ui.post(new Runnable() {
+                            @Override public void run() {
+                                if (dismissed[0] || isUiDead()) {
+                                    if (!bmp.isRecycled()) bmp.recycle();
+                                    return;
+                                }
+                                bmpHolder[0] = bmp;
+                                iv.setImageBitmap(bmp);
+                            }
+                        });
                     }
                 } catch (Exception ignored) {}
             }
@@ -2652,7 +2711,18 @@ public class ClientMainActivity extends Activity {
                 @Override public void onClick(DialogInterface d, int w) { showVoidDialog(id, o.optString("no", "")); }
             });
         }
-        b.show();
+        AlertDialog dlg = b.create();
+        dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(DialogInterface d) {
+                dismissed[0] = true;
+                iv.setImageDrawable(null);
+                if (bmpHolder[0] != null && !bmpHolder[0].isRecycled()) {
+                    bmpHolder[0].recycle();
+                    bmpHolder[0] = null;
+                }
+            }
+        });
+        dlg.show();
     }
 
     private void showVoidDialog(final long id, String no) {
@@ -3459,7 +3529,7 @@ public class ClientMainActivity extends Activity {
             btnClrFp.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     pinnedFp = "";
-                    sp.edit().putString("pinned_fp", "").apply();
+                    savePinnedFpForUrl(serverUrl, "");
                     try { api.configure(serverUrl, ""); } catch (Exception ignored) {}
                     toast("已清除綁定指紋，下次連線將重新核對");
                     renderMainScreen();

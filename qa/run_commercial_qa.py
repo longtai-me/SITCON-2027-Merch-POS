@@ -101,6 +101,26 @@ def main() -> None:
             assert req in entries, f"Missing APK entry: {req}"
     record("QA-PKG-05", "Packaging", "APK 資源完整性檢查", f"{len(entries)} entries verified")
 
+    # Android Companion Client APK verification (signature, zipalign, manifest)
+    client_apk = os.path.join(ROOT, "android-client/sitcon-pos-client-release.apk")
+    if not os.path.isfile(client_apk):
+        client_apk = os.path.join(ROOT, "android-client/sitcon-pos-client.apk")
+    assert os.path.isfile(client_apk), f"Missing Android client APK: {client_apk}"
+    c_za = subprocess.run([f"{BT}/zipalign", "-c", "4", client_apk], capture_output=True, text=True)
+    assert c_za.returncode == 0, f"Client APK zipalign failed: {c_za.stdout}\n{c_za.stderr}"
+    c_sig = subprocess.run(
+        [f"{BT}/apksigner", "verify", "--verbose", "--print-certs", client_apk],
+        capture_output=True, text=True,
+    )
+    assert c_sig.returncode == 0, f"Client APK apksigner failed: {c_sig.stdout}\n{c_sig.stderr}"
+    if not CI_MODE:
+        assert "SITCON 2027 Merch POS" in c_sig.stdout, f"Unexpected client signer DN:\n{c_sig.stdout}"
+    c_badg = subprocess.check_output([f"{BT}/aapt2", "dump", "badging", client_apk], text=True)
+    assert "package: name='org.sitcon.merch.client' versionCode='12' versionName='2.5.2'" in c_badg, f"Bad client badging:\n{c_badg[:300]}"
+    assert "sdkVersion:'29'" in c_badg and "targetSdkVersion:'33'" in c_badg
+    assert "application-debuggable" not in c_badg, "Client Release APK MUST NOT be debuggable!"
+    record("QA-PKG-06", "Packaging", "Android 獨立收銀端 APK 簽章與 Manifest 合規", "org.sitcon.merch.client v2.5.2 (code 12), zipalign + apksigner + non-debuggable PASS")
+
     # =========================================================================
     # SUITE 2: Java Core Unit & Cross-Language HMAC / CIDR / Business Logic
     # =========================================================================

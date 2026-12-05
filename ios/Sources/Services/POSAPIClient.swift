@@ -224,7 +224,7 @@ final class POSAPIClient {
             } catch let err as POSAPIError {
                 throw err
             } catch let urlErr as URLError {
-                if let untrusted = activeDelegate.consumeLastUntrusted() {
+                if let untrusted = activeDelegate.lastUntrusted(forHost: req.url?.host ?? "") {
                     throw POSAPIError.untrustedCertificate(untrusted)
                 }
                 if urlErr.code == .cancelled {
@@ -239,7 +239,7 @@ final class POSAPIClient {
                 }
                 throw POSAPIError.networkError(Self.friendlyNetworkError(urlErr, isLan: isLan))
             } catch {
-                if let untrusted = activeDelegate.consumeLastUntrusted() {
+                if let untrusted = activeDelegate.lastUntrusted(forHost: req.url?.host ?? "") {
                     throw POSAPIError.untrustedCertificate(untrusted)
                 }
                 throw POSAPIError.networkError("連線失敗：\(error.localizedDescription)")

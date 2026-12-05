@@ -349,12 +349,12 @@ public class MainActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     @Override public void onBackPressed() {
-        if (curTab == 4) {
-            show(1);
-            return;
-        }
         if (curTab == 3 || curTab == 6) {
             show(2);
+            return;
+        }
+        if (curTab == 1 || curTab == 2 || curTab == 4) {
+            show(0);
             return;
         }
         super.onBackPressed();
@@ -2194,19 +2194,21 @@ public class MainActivity extends Activity {
     void askHandoverShift() {
         final String cur = core.currentShift();
         final String next = core.nextShiftName(cur);
-        new AlertDialog.Builder(this)
+        trackDialog(new AlertDialog.Builder(this)
                 .setTitle("報表已列印，是否交班？")
                 .setMessage("目前班別為「" + cur + "」。\n確認交班後，所有收銀台將自動切換為「" + next + "」。")
                 .setPositiveButton("確認交班（切至 " + next + "）", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int w) {
+                        if (currentStaff == null || !isAdminStaff()) { toast("權限不足或已鎖定，請重新感應管理員卡片"); return; }
                         String switched = core.handoverShift(staffName(), "NB55");
                         repShift = switched;
+                        lastReportCounted = "";
                         toast("✓ 已交班：" + cur + " → " + switched);
                         if (curTab == 4) showReport();
                     }
                 })
                 .setNegativeButton("先不交班", null)
-                .show();
+                .show());
     }
 
     // ======================= 設定 =======================
@@ -2900,16 +2902,18 @@ public class MainActivity extends Activity {
             refreshExtUi.run();
         }});
         bExtRotate.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            if (currentStaff == null || !isAdminStaff()) { toast("權限不足或已鎖定，請重新感應管理員卡片"); return; }
             if (core.hasExtApiKey()) {
-                new AlertDialog.Builder(MainActivity.this)
+                trackDialog(new AlertDialog.Builder(MainActivity.this)
                         .setTitle("輪替外部 API 金鑰？")
                         .setMessage("產生新金鑰後，舊金鑰將立即失效。")
                         .setPositiveButton("產生新金鑰", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+                            if (currentStaff == null || !isAdminStaff()) { toast("權限不足或已鎖定，請重新感應管理員卡片"); return; }
                             String k = core.rotateExtApiKey(staffName(), "NB55");
                             refreshExtUi.run();
                             showExtApiKeyDialog(k);
                         }})
-                        .setNegativeButton("取消", null).show();
+                        .setNegativeButton("取消", null).show());
             } else {
                 String k = core.rotateExtApiKey(staffName(), "NB55");
                 refreshExtUi.run();
@@ -2917,15 +2921,17 @@ public class MainActivity extends Activity {
             }
         }});
         bExtRevoke.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            new AlertDialog.Builder(MainActivity.this)
+            if (currentStaff == null || !isAdminStaff()) { toast("權限不足或已鎖定，請重新感應管理員卡片"); return; }
+            trackDialog(new AlertDialog.Builder(MainActivity.this)
                     .setTitle("撤銷外部 API 金鑰？")
                     .setMessage("撤銷後外部系統將無法呼叫 /api/v1，並同時關閉外部 API。")
                     .setPositiveButton("撤銷", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+                        if (currentStaff == null || !isAdminStaff()) { toast("權限不足或已鎖定，請重新感應管理員卡片"); return; }
                         core.revokeExtApiKey(staffName(), "NB55");
                         toast("已撤銷外部 API 金鑰");
                         refreshExtUi.run();
                     }})
-                    .setNegativeButton("取消", null).show();
+                    .setNegativeButton("取消", null).show());
         }});
         refreshExtUi.run();
 
@@ -3378,9 +3384,10 @@ public class MainActivity extends Activity {
             labels[i] = s.sid + " " + (s.name != null ? s.name : "")
                     + "　〔" + roleLabel(s.role) + " · " + (bound ? "已綁 NFC" : "未綁卡") + "〕";
         }
-        new AlertDialog.Builder(this).setTitle("人員、角色與 NFC 卡片管理（管理員卡 " + db.adminCardCount() + " 張）")
+        trackDialog(new AlertDialog.Builder(this).setTitle("人員、角色與 NFC 卡片管理（管理員卡 " + db.adminCardCount() + " 張）")
                 .setItems(labels, new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int which) {
+                        if (currentStaff == null || !isAdminStaff()) { toast("權限不足或已鎖定，請重新感應管理員卡片"); return; }
                         final Db.Staff s = all.get(which);
                         final boolean hasCard = s.card != null && s.card.length() > 0;
                         final String nextRole = s.isAdmin() ? Db.ROLE_CASHIER : Db.ROLE_ADMIN;
@@ -3388,9 +3395,10 @@ public class MainActivity extends Activity {
                         String[] acts = hasCard
                                 ? new String[]{roleAct, "解除此卡綁定（卡片遺失）", "移除此人員"}
                                 : new String[]{roleAct, "移除此人員"};
-                        new AlertDialog.Builder(MainActivity.this).setTitle(s.sid + " " + s.name + "（" + roleLabel(s.role) + "）")
+                        trackDialog(new AlertDialog.Builder(MainActivity.this).setTitle(s.sid + " " + s.name + "（" + roleLabel(s.role) + "）")
                                 .setItems(acts, new DialogInterface.OnClickListener() {
                                     public void onClick(DialogInterface d2, int w2) {
+                                        if (currentStaff == null || !isAdminStaff()) { toast("權限不足或已鎖定，請重新感應管理員卡片"); return; }
                                         if (w2 == 0) {
                                             try {
                                                 core.updateStaffRole(s.sid, nextRole, staffName(), "NB55");
@@ -3431,9 +3439,9 @@ public class MainActivity extends Activity {
                                             if (curTab == 2) show(2);
                                         }
                                     }
-                                }).setNegativeButton("取消", null).show();
+                                }).setNegativeButton("取消", null).show());
                     }
-                }).setNegativeButton("關閉", null).show();
+                }).setNegativeButton("關閉", null).show());
     }
 
     void showAuditDialog() {
@@ -3510,11 +3518,12 @@ public class MainActivity extends Activity {
                 }
                 in.close();
                 final String rawJson = new String(bo.toByteArray(), "UTF-8");
-                new AlertDialog.Builder(this)
+                trackDialog(new AlertDialog.Builder(this)
                         .setTitle("確認還原完整備份？")
                         .setMessage("將以備份檔內容覆蓋商品目錄、折扣碼、訂單紀錄、班別、單號前綴、頁尾、零用金與人員角色，並強制登出所有網頁端（本機已綁定之 NFC 卡片與 PIN 會保留）。")
                         .setPositiveButton("確認還原", new DialogInterface.OnClickListener() {
                             public void onClick(DialogInterface d, int w) {
+                                if (currentStaff == null || !isAdminStaff()) { toast("權限不足或已鎖定，請重新感應管理員卡片"); return; }
                                 try {
                                     String msg = core.restoreFullBackupJson(rawJson, staffName(), "NB55");
                                     reloadCatalogAndStock();
@@ -3523,7 +3532,7 @@ public class MainActivity extends Activity {
                                     if (curTab == 2) show(2);
                                 } catch (Exception ex) { alert("還原失敗", String.valueOf(ex.getMessage())); }
                             }
-                        }).setNegativeButton("取消", null).show();
+                        }).setNegativeButton("取消", null).show());
             } catch (Exception e) { alert("讀取備份失敗", String.valueOf(e.getMessage())); }
         }
     }

@@ -10,7 +10,7 @@ struct DiscoveredPOSHost: Identifiable, Equatable {
     let version: String
 
     var urlString: String {
-        "\(isTLS ? "https" : "http")://\(ip):\(port)"
+        "https://\(ip):\(port)"
     }
 }
 
@@ -66,13 +66,12 @@ final class LANHostBrowser: NSObject, ObservableObject {
             let quickHits = Self.probeTCPBatch(targets: priorityTargets, timeoutMs: 220)
             for hit in quickHits {
                 if Task.isCancelled { return }
-                let isTLS = Self.probeIsTLS(ip: hit.0, port: hit.1)
                 await self.upsertDiscoveredHost(
                     DiscoveredPOSHost(
                         name: "NB55 主機 (\(hit.0))",
                         ip: hit.0,
                         port: hit.1,
-                        isTLS: isTLS,
+                        isTLS: true,
                         version: ""
                     ),
                     preferExistingMetadata: true
@@ -101,13 +100,12 @@ final class LANHostBrowser: NSObject, ObservableObject {
                     let hits = Self.probeTCPBatch(targets: slice, timeoutMs: 260)
                     for hit in hits {
                         if Task.isCancelled { return }
-                        let isTLS = Self.probeIsTLS(ip: hit.0, port: hit.1)
                         await self.upsertDiscoveredHost(
                             DiscoveredPOSHost(
                                 name: "NB55 主機 (\(hit.0))",
                                 ip: hit.0,
                                 port: hit.1,
-                                isTLS: isTLS,
+                                isTLS: true,
                                 version: ""
                             ),
                             preferExistingMetadata: true
@@ -296,42 +294,6 @@ final class LANHostBrowser: NSObject, ObservableObject {
             pending = nextRemaining
         }
         return hits
-    }
-
-    /// Sends a tiny plain HTTP probe; if server closes immediately or replies non-HTTP (TLS), treat as HTTPS.
-    nonisolated private static func probeIsTLS(ip: String, port: Int) -> Bool {
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return true }
-        defer { Darwin.close(fd) }
-
-        var tv = timeval(tv_sec: 0, tv_usec: 300_000)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        var noSigPipe: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = in_port_t(UInt16(port).bigEndian)
-        guard ip.withCString({ inet_pton(AF_INET, $0, &addr.sin_addr) }) == 1 else { return true }
-
-        let rc = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                Darwin.connect(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        guard rc == 0 else { return true }
-
-        let req = "HEAD / HTTP/1.1\r\nHost: \(ip):\(port)\r\n\r\n"
-        _ = req.withCString { Darwin.send(fd, $0, strlen($0), 0) }
-
-        var buf = [UInt8](repeating: 0, count: 8)
-        let n = Darwin.recv(fd, &buf, buf.count, 0)
-        if n >= 4, let prefix = String(bytes: buf.prefix(4), encoding: .ascii), prefix == "HTTP" {
-            return false // Plain HTTP responded with "HTTP/1.1 ..."
-        }
-        return true // TLS server rejected plain HTTP or sent TLS alert -> HTTPS
     }
 
     nonisolated fileprivate static func extractIPv4(from addresses: [Data]) -> String? {

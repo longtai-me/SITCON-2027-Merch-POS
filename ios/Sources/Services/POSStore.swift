@@ -97,6 +97,8 @@ final class POSStore: ObservableObject {
     private var lastSyncRev: Int64 = 0
     private var lastSuccessfulRequestAt: Date = .distantPast
     private var isInBackground = false
+    private var isReconnecting = false
+    private var hasWiFiOrWiredPath = true
 
     init() {
         let savedURL = UserDefaults.standard.string(forKey: Self.kServerURL) ?? "https://192.168.1.100:8081"
@@ -135,13 +137,18 @@ final class POSStore: ObservableObject {
     private func startPathMonitor() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let available = (path.status == .satisfied)
+            let lanAvailable = available && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let wasAvailable = self.hasLocalNetworkPath
+                let wasLanAvailable = self.hasWiFiOrWiredPath
                 self.hasLocalNetworkPath = available
-                if !available && self.authStage == .authenticated {
+                self.hasWiFiOrWiredPath = lanAvailable
+                if (!available || (wasLanAvailable && !lanAvailable)) && self.authStage == .authenticated {
                     self.isOffline = true
-                } else if available && !wasAvailable && self.authStage == .authenticated && !self.isInBackground {
+                } else if ((available && !wasAvailable) || (lanAvailable && !wasLanAvailable))
+                            && self.authStage == .authenticated
+                            && !self.isInBackground {
                     await self.reconnectNow(silent: true)
                 }
             }
@@ -162,8 +169,12 @@ final class POSStore: ObservableObject {
             let returningFromBg = isInBackground
             isInBackground = false
             updateIdleTimer()
-            if authStage == .authenticated && returningFromBg {
-                Task { await reconnectNow(silent: true) }
+            if returningFromBg {
+                if authStage == .authenticated {
+                    Task { await reconnectNow(silent: true) }
+                } else if case .approvalRequired(let reqId, _, _) = authStage {
+                    startApprovalPolling(reqId: reqId)
+                }
             }
         @unknown default:
             break
@@ -317,6 +328,9 @@ final class POSStore: ObservableObject {
             await connect()
             return
         }
+        if isReconnecting { return }
+        isReconnecting = true
+        defer { isReconnecting = false }
         stopBackgroundLoops()
         api.resetSessions()
         do {
@@ -328,10 +342,17 @@ final class POSStore: ObservableObject {
             markRequestSucceeded()
             applyInfo(fetched)
             syncDataVersion &+= 1
-            startHeartbeat()
-            startSyncLoop()
+            if !isInBackground {
+                startHeartbeat()
+                startSyncLoop()
+            }
             if !silent {
                 showToast("已重新連線並同步最新狀態")
+            }
+        } catch is CancellationError {
+            if authStage == .authenticated && !isInBackground {
+                startHeartbeat()
+                startSyncLoop()
             }
         } catch POSAPIError.untrustedCertificate(let certInfo) {
             isOffline = true
@@ -341,8 +362,10 @@ final class POSStore: ObservableObject {
                 handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
             } else {
                 isOffline = true
-                startHeartbeat()
-                startSyncLoop()
+                if !isInBackground {
+                    startHeartbeat()
+                    startSyncLoop()
+                }
                 if !silent { showToast(msg, isError: true) }
             }
         } catch {
@@ -350,8 +373,10 @@ final class POSStore: ObservableObject {
             if !silent {
                 showToast(error.localizedDescription, isError: true)
             }
-            startHeartbeat()
-            startSyncLoop()
+            if !isInBackground {
+                startHeartbeat()
+                startSyncLoop()
+            }
         }
     }
 

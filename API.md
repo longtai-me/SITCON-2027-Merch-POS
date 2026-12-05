@@ -121,8 +121,8 @@
   "ok": true,
   "appVersion": "2.5.2",
   "latestEventId": 42,
-  "todayStats": { "total": 12500, "cash": 8500, "count": 21 },
-  "allStats": { "total": 28400, "cash": 19200, "count": 49 },
+  "todayStats": { "total": 12500, "count": 21 },
+  "allStats": { "total": 28400, "count": 49 },
   "byCategory": [
     { "name": "服飾", "total": 18000 },
     { "name": "周邊小物", "total": 10400 }

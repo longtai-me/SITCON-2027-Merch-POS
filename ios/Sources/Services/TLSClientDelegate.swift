@@ -13,22 +13,24 @@ final class TLSClientDelegate: NSObject, URLSessionDelegate, URLSessionTaskDeleg
     private let lock = NSLock()
     private var pinnedHost: String = ""
     private var pinnedFingerprint: String = ""
-    private var _lastUntrusted: TLSUntrustedCertInfo?
+    private var _lastUntrustedByHost: [String: TLSUntrustedCertInfo] = [:]
 
     func configurePin(host: String, fingerprint: String) {
         lock.lock()
         defer { lock.unlock() }
         pinnedHost = host.lowercased()
         pinnedFingerprint = Self.normalizeFingerprint(fingerprint)
-        _lastUntrusted = nil
+        _lastUntrustedByHost.removeAll()
     }
 
-    func consumeLastUntrusted() -> TLSUntrustedCertInfo? {
+    func lastUntrusted(forHost host: String) -> TLSUntrustedCertInfo? {
         lock.lock()
         defer { lock.unlock() }
-        let val = _lastUntrusted
-        _lastUntrusted = nil
-        return val
+        let key = host.lowercased()
+        if let info = _lastUntrustedByHost[key] {
+            return info
+        }
+        return _lastUntrustedByHost.values.first
     }
 
     static func normalizeFingerprint(_ raw: String) -> String {
@@ -78,10 +80,13 @@ final class TLSClientDelegate: NSObject, URLSessionDelegate, URLSessionTaskDeleg
 
         if !expectedFP.isEmpty && (expectedHost.isEmpty || expectedHost == host) {
             if actualFP == expectedFP {
+                lock.lock()
+                _lastUntrustedByHost.removeValue(forKey: host)
+                lock.unlock()
                 completionHandler(.useCredential, URLCredential(trust: trust))
             } else {
                 lock.lock()
-                _lastUntrusted = TLSUntrustedCertInfo(
+                _lastUntrustedByHost[host] = TLSUntrustedCertInfo(
                     host: host,
                     fingerprint: actualFP,
                     isMismatch: true,
@@ -93,16 +98,10 @@ final class TLSClientDelegate: NSObject, URLSessionDelegate, URLSessionTaskDeleg
             return
         }
 
-        // Fall back to system CA trust (e.g. if user installed NB55 Root CA profile or uses public TLS)
-        var err: CFError?
-        if SecTrustEvaluateWithError(trust, &err) {
-            completionHandler(.useCredential, URLCredential(trust: trust))
-            return
-        }
-
-        // Record untrusted leaf cert fingerprint for TOFU confirmation UI
+        // Strict TOFU: never silently fall back to system CA when no pinned fingerprint is configured.
+        // Record untrusted leaf cert fingerprint for explicit user confirmation UI.
         lock.lock()
-        _lastUntrusted = TLSUntrustedCertInfo(
+        _lastUntrustedByHost[host] = TLSUntrustedCertInfo(
             host: host,
             fingerprint: actualFP,
             isMismatch: false,
