@@ -43,7 +43,7 @@ final class LANHostBrowser: NSObject, ObservableObject {
         isSearching = false
     }
 
-    fileprivate static func extractIPv4(from addresses: [Data]) -> String? {
+    nonisolated fileprivate static func extractIPv4(from addresses: [Data]) -> String? {
         for data in addresses {
             let ip: String? = data.withUnsafeBytes { rawBuf in
                 guard let base = rawBuf.baseAddress else { return nil }
