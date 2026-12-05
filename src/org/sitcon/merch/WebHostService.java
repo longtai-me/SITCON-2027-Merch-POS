@@ -18,6 +18,7 @@ import android.util.Log;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * SITCON 2027 紀念品攤位網頁主機前景服務：
@@ -40,6 +41,7 @@ public class WebHostService extends Service {
     private NsdManager nsdManager;
     private NsdManager.RegistrationListener nsdListener;
     private ExecutorService hostExec;
+    private final AtomicBoolean stopped = new AtomicBoolean(false);
 
     public static void start(Context c) {
         Intent it = new Intent(c, WebHostService.class);
@@ -71,13 +73,16 @@ public class WebHostService extends Service {
         final String action = intent != null ? intent.getAction() : ACTION_START;
         final AppCore core = AppCore.get(this);
         if (ACTION_STOP.equals(action)) {
+            stopped.set(true);
             unregisterNsd();
             releaseLocks();
             core.stopWebServer();
+            core.notifyDataChanged(AppCore.REV_SETTINGS);
             stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
         }
+        stopped.set(false);
         startForeground(NOTIF_ID, buildNotification(core));
         acquireLocks();
         if (hostExec == null || hostExec.isShutdown()) {
@@ -85,6 +90,7 @@ public class WebHostService extends Service {
         }
         hostExec.execute(new Runnable() {
             @Override public void run() {
+                if (stopped.get()) return;
                 try {
                     if (ACTION_RESTART.equals(action)) {
                         unregisterNsd();
@@ -92,13 +98,22 @@ public class WebHostService extends Service {
                     } else {
                         core.startWebServer();
                     }
+                    if (stopped.get()) {
+                        core.stopWebServer();
+                        unregisterNsd();
+                        releaseLocks();
+                        core.notifyDataChanged(AppCore.REV_SETTINGS);
+                        return;
+                    }
                     registerNsd(core);
                     NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
                     if (nm != null) nm.notify(NOTIF_ID, buildNotification(core));
+                    core.notifyDataChanged(AppCore.REV_SETTINGS);
                 } catch (Exception e) {
                     core.setWebError(e.getMessage());
                     unregisterNsd();
                     releaseLocks();
+                    core.notifyDataChanged(AppCore.REV_SETTINGS);
                     stopForeground(true);
                     stopSelf();
                 }
@@ -108,17 +123,20 @@ public class WebHostService extends Service {
     }
 
     @Override public void onDestroy() {
+        stopped.set(true);
         if (hostExec != null) {
             try { hostExec.shutdownNow(); } catch (Exception ignored) {}
             hostExec = null;
         }
         unregisterNsd();
         releaseLocks();
-        AppCore.get(this).stopWebServer();
+        AppCore core = AppCore.get(this);
+        core.stopWebServer();
+        core.notifyDataChanged(AppCore.REV_SETTINGS);
         super.onDestroy();
     }
 
-    private void acquireLocks() {
+    private synchronized void acquireLocks() {
         try {
             if (wakeLock == null) {
                 PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -148,7 +166,7 @@ public class WebHostService extends Service {
         }
     }
 
-    private void releaseLocks() {
+    private synchronized void releaseLocks() {
         try {
             if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
         } catch (Exception ignored) {}
@@ -159,8 +177,9 @@ public class WebHostService extends Service {
         wakeLock = null;
     }
 
-    private void registerNsd(AppCore core) {
+    private synchronized void registerNsd(AppCore core) {
         unregisterNsd();
+        if (stopped.get()) return;
         try {
             NsdManager mgr = (NsdManager) getSystemService(NSD_SERVICE);
             if (mgr == null) return;
@@ -192,7 +211,7 @@ public class WebHostService extends Service {
         }
     }
 
-    private void unregisterNsd() {
+    private synchronized void unregisterNsd() {
         if (nsdManager != null && nsdListener != null) {
             try {
                 nsdManager.unregisterService(nsdListener);

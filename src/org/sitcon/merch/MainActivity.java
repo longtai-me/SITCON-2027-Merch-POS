@@ -375,8 +375,9 @@ public class MainActivity extends Activity {
             if (!(focused instanceof EditText)) {
                 showReport();
             }
-        } else if (curTab == 2 && settingsSyncRefresher != null) {
-            settingsSyncRefresher.run();
+        } else if (curTab == 2) {
+            if (settingsSyncRefresher != null) settingsSyncRefresher.run();
+            if ((flags & AppCore.REV_SETTINGS) != 0 && webHostCardRefresher != null) webHostCardRefresher.run();
         }
     }
 

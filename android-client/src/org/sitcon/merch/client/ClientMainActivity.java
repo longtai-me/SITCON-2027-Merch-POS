@@ -423,11 +423,13 @@ public class ClientMainActivity extends Activity {
         if (uce.isMismatch && uce.expectedFingerprint != null) {
             msg.append("\n\n⚠️ 先前已綁定指紋：\n").append(uce.expectedFingerprint);
         }
+        final boolean[] trusted = {false};
         AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle(uce.isMismatch ? "警告：主機憑證指紋已變更" : "首次連線 HTTPS 憑證核對")
                 .setMessage(msg.toString())
                 .setPositiveButton("指紋一致，信任並連線", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
+                        trusted[0] = true;
                         pinnedFp = uce.fingerprint;
                         sp.edit().putString("pinned_fp", pinnedFp).apply();
                         if (authenticated) reconnectNow(false);
@@ -437,7 +439,12 @@ public class ClientMainActivity extends Activity {
                 .setNegativeButton("取消", null)
                 .create();
         dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
-            @Override public void onDismiss(DialogInterface d) { tlsDialogShowing = false; }
+            @Override public void onDismiss(DialogInterface d) {
+                tlsDialogShowing = false;
+                if (!trusted[0] && authenticated) {
+                    toast("尚未信任主機憑證，請點上方「立即重連」重新核對");
+                }
+            }
         });
         dlg.show();
     }
@@ -1048,7 +1055,7 @@ public class ClientMainActivity extends Activity {
         couponCode = ""; couponLabel = ""; couponDiscount = 0;
         cashPaidText = ""; paymentRef = ""; orderNote = ""; badgeUid = "";
         activeClientOrderId = "";
-        renderMainScreen();
+        if (authenticated) renderMainScreen();
     }
 
     private void reconcileCartStock() {
