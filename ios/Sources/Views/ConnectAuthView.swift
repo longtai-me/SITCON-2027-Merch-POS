@@ -46,7 +46,7 @@ struct ConnectAuthView: View {
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 if store.authStage == .connect {
-                    store.lanBrowser.start()
+                    store.lanBrowser.start(preferredURL: store.serverURL)
                 }
             }
             .onDisappear {
@@ -64,7 +64,7 @@ struct ConnectAuthView: View {
                     .font(.subheadline.weight(.bold))
                 Spacer()
                 Button {
-                    store.lanBrowser.start()
+                    store.lanBrowser.start(preferredURL: store.serverURL)
                 } label: {
                     Label("重新掃描", systemImage: "arrow.clockwise")
                         .font(.caption)
