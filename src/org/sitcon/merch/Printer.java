@@ -11,6 +11,8 @@ import android.os.Parcel;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 統一印表機介面：同時支援 NB55 內建印表機（com.incar.printerservice）與經典藍牙 ESC/POS（RFCOMM SPP），
@@ -69,8 +71,16 @@ public class Printer {
         }
     }
 
+    private volatile CountDownLatch bindLatch;
+
     private final ServiceConnection conn = new ServiceConnection() {
-        @Override public void onServiceConnected(ComponentName n, IBinder b) { binder = b; nb55Available = true; notifyStateChanged(); }
+        @Override public void onServiceConnected(ComponentName n, IBinder b) {
+            binder = b;
+            nb55Available = true;
+            CountDownLatch l = bindLatch;
+            if (l != null) l.countDown();
+            notifyStateChanged();
+        }
         @Override public void onServiceDisconnected(ComponentName n) { binder = null; notifyStateChanged(); }
     };
 
@@ -391,7 +401,10 @@ public class Printer {
     private void printViaNb55(Bitmap bmp) throws Exception {
         IBinder b = binder;
         if (b == null) {
+            CountDownLatch latch = new CountDownLatch(1);
+            bindLatch = latch;
             bindNb55Service();
+            try { latch.await(500L, TimeUnit.MILLISECONDS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
             b = binder;
         }
         if (b == null) throw new Exception("找不到 NB55 內建印表機服務");

@@ -80,6 +80,9 @@ public class PosApiClient {
         if (u.getHost() == null || u.getHost().trim().isEmpty()) {
             throw new IOException("伺服器網址格式無效，請輸入例如 https://192.168.1.100:8081");
         }
+        if (!"https".equalsIgnoreCase(u.getProtocol())) {
+            throw new IOException("本副收銀端僅支援 HTTPS 加密連線，請改用 https://");
+        }
         String newHost = u.getHost().toLowerCase(Locale.US);
         if (!newHost.equalsIgnoreCase(this.pinnedHost) || !norm.equals(this.baseUrl)) {
             cookies.clear();

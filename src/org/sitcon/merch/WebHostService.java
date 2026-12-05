@@ -16,6 +16,8 @@ import android.os.PowerManager;
 import android.util.Log;
 
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * SITCON 2027 紀念品攤位網頁主機前景服務：
@@ -37,6 +39,7 @@ public class WebHostService extends Service {
     private WifiManager.WifiLock wifiLock;
     private NsdManager nsdManager;
     private NsdManager.RegistrationListener nsdListener;
+    private ExecutorService hostExec;
 
     public static void start(Context c) {
         Intent it = new Intent(c, WebHostService.class);
@@ -61,11 +64,12 @@ public class WebHostService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         ensureChannel();
+        hostExec = Executors.newSingleThreadExecutor();
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        String action = intent != null ? intent.getAction() : ACTION_START;
-        AppCore core = AppCore.get(this);
+        final String action = intent != null ? intent.getAction() : ACTION_START;
+        final AppCore core = AppCore.get(this);
         if (ACTION_STOP.equals(action)) {
             unregisterNsd();
             releaseLocks();
@@ -76,27 +80,38 @@ public class WebHostService extends Service {
         }
         startForeground(NOTIF_ID, buildNotification(core));
         acquireLocks();
-        try {
-            if (ACTION_RESTART.equals(action)) {
-                unregisterNsd();
-                core.restartWebServer();
-            } else {
-                core.startWebServer();
-            }
-            registerNsd(core);
-            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            if (nm != null) nm.notify(NOTIF_ID, buildNotification(core));
-        } catch (Exception e) {
-            core.setWebError(e.getMessage());
-            unregisterNsd();
-            releaseLocks();
-            stopForeground(true);
-            stopSelf();
+        if (hostExec == null || hostExec.isShutdown()) {
+            hostExec = Executors.newSingleThreadExecutor();
         }
+        hostExec.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (ACTION_RESTART.equals(action)) {
+                        unregisterNsd();
+                        core.restartWebServer();
+                    } else {
+                        core.startWebServer();
+                    }
+                    registerNsd(core);
+                    NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                    if (nm != null) nm.notify(NOTIF_ID, buildNotification(core));
+                } catch (Exception e) {
+                    core.setWebError(e.getMessage());
+                    unregisterNsd();
+                    releaseLocks();
+                    stopForeground(true);
+                    stopSelf();
+                }
+            }
+        });
         return START_NOT_STICKY;
     }
 
     @Override public void onDestroy() {
+        if (hostExec != null) {
+            try { hostExec.shutdownNow(); } catch (Exception ignored) {}
+            hostExec = null;
+        }
         unregisterNsd();
         releaseLocks();
         AppCore.get(this).stopWebServer();

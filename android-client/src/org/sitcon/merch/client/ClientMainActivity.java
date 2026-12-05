@@ -133,6 +133,8 @@ public class ClientMainActivity extends Activity {
     private int checkoutScrollY = 0;
     private ScrollView checkoutScrollView;
     private long couponCheckSeq = 0L;
+    private boolean tlsDialogShowing = false;
+    private boolean pinDialogShowing = false;
 
     // Orders & Report state
     private JSONObject ordersJson;
@@ -413,13 +415,15 @@ public class ClientMainActivity extends Activity {
     }
 
     private void showTlsConfirmDialog(final PosApiClient.UntrustedCertException uce) {
+        if (tlsDialogShowing) return;
+        tlsDialogShowing = true;
         StringBuilder msg = new StringBuilder();
         msg.append("主機：").append(uce.host).append("\n\n");
         msg.append("請核對 NB55 螢幕上的 TLS SHA-256 指紋：\n").append(uce.fingerprint);
         if (uce.isMismatch && uce.expectedFingerprint != null) {
             msg.append("\n\n⚠️ 先前已綁定指紋：\n").append(uce.expectedFingerprint);
         }
-        new AlertDialog.Builder(this)
+        AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle(uce.isMismatch ? "警告：主機憑證指紋已變更" : "首次連線 HTTPS 憑證核對")
                 .setMessage(msg.toString())
                 .setPositiveButton("指紋一致，信任並連線", new DialogInterface.OnClickListener() {
@@ -431,7 +435,11 @@ public class ClientMainActivity extends Activity {
                     }
                 })
                 .setNegativeButton("取消", null)
-                .show();
+                .create();
+        dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(DialogInterface d) { tlsDialogShowing = false; }
+        });
+        dlg.show();
     }
 
     private void handleInfoAfterConnect(JSONObject info) {
@@ -446,11 +454,13 @@ public class ClientMainActivity extends Activity {
     }
 
     private void showPinDialog() {
+        if (pinDialogShowing) return;
+        pinDialogShowing = true;
         final EditText etPin = inputField("請輸入網頁存取碼（支援英數）", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         LinearLayout wrap = new LinearLayout(this);
         wrap.setPadding(dp(20), dp(12), dp(20), dp(4));
         wrap.addView(etPin, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        new AlertDialog.Builder(this)
+        AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("輸入網頁存取碼")
                 .setView(wrap)
                 .setCancelable(false)
@@ -479,7 +489,11 @@ public class ClientMainActivity extends Activity {
                     }
                 })
                 .setNegativeButton("取消", null)
-                .show();
+                .create();
+        dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(DialogInterface d) { pinDialogShowing = false; }
+        });
+        dlg.show();
     }
 
     private void beginWebLoginApproval() {
@@ -1363,10 +1377,17 @@ public class ClientMainActivity extends Activity {
                         if (nm.isEmpty() || pr < 0) { toast("請輸入有效品名與金額"); return; }
                         String key = "其他|" + nm + "|" + pr;
                         for (CartLine l : cart) {
-                            if (l.key.equals(key)) { l.qty++; activeClientOrderId = ""; renderMainScreen(); return; }
+                            if (l.key.equals(key)) {
+                                l.qty++;
+                                activeClientOrderId = "";
+                                revalidateCouponIfNeeded(null);
+                                renderMainScreen();
+                                return;
+                            }
                         }
                         cart.add(new CartLine(key, "其他", nm, "", pr, 1, -1, 0, -1));
                         activeClientOrderId = "";
+                        revalidateCouponIfNeeded(null);
                         renderMainScreen();
                     }
                 })
@@ -1814,6 +1835,17 @@ public class ClientMainActivity extends Activity {
         }
         box.addView(tv("班別／收銀台：" + o.optString("shift", "") + " · " + o.optString("terminal", ""), 12, C_MUTED, false));
         box.addView(tv("收銀員：" + o.optString("cashier", ""), 12, C_MUTED, false));
+
+        if (!voided) {
+            Button btnStub = smallBtn("補印存根聯", C_ACCENT_SOFT, C_ACCENT);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = dp(8);
+            slp.bottomMargin = dp(6);
+            btnStub.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { triggerRemotePrintOrder(id, "存根聯"); }
+            });
+            box.addView(btnStub, slp);
+        }
 
         final ImageView iv = new ImageView(this);
         iv.setAdjustViewBounds(true);
@@ -2430,7 +2462,7 @@ public class ClientMainActivity extends Activity {
                         infoJson = null;
                         ordersJson = null;
                         reportJson = null;
-                        cart.clear();
+                        clearCart();
                         updateKeepScreenOn();
                         renderConnectScreen();
                         startDiscovery();

@@ -2442,9 +2442,12 @@ public class AppCore {
         String targetMode = normTarget.length() > 0
                 ? normTarget
                 : (isStub ? printer.effectiveStubMode() : printer.getMode());
-        return printer.printWithModeAtomic(
-                ReceiptRenderer.render(o, label, ORG, f, logoBw, testWatermarkEnabled(), printer.getDensity()),
-                targetMode);
+        Bitmap bmp = ReceiptRenderer.render(o, label, ORG, f, logoBw, testWatermarkEnabled(), printer.getDensity());
+        try {
+            return printer.printWithModeAtomic(bmp, targetMode);
+        } finally {
+            if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+        }
     }
 
     public int printReport(Report r, String cashierName) throws Exception {
@@ -2463,9 +2466,12 @@ public class AppCore {
         String normTarget = Printer.normalizeTarget(printerTarget);
         if (Printer.MODE_NONE.equals(normTarget)) return new Printer.PrintResult(0, "", "");
         String targetMode = normTarget.length() > 0 ? normTarget : printer.getMode();
-        return printer.printWithModeAtomic(
-                ReceiptRenderer.renderDoc(buildReportOps(r, cashierName, openFloat, countedCash), logoBw, testWatermarkEnabled(), printer.getDensity()),
-                targetMode);
+        Bitmap bmp = ReceiptRenderer.renderDoc(buildReportOps(r, cashierName, openFloat, countedCash), logoBw, testWatermarkEnabled(), printer.getDensity());
+        try {
+            return printer.printWithModeAtomic(bmp, targetMode);
+        } finally {
+            if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+        }
     }
 
     // ---------- CSV 匯入 / 匯出 ----------

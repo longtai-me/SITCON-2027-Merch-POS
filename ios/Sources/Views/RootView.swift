@@ -43,7 +43,14 @@ struct RootView: View {
         .toastOverlay(store: store)
         .sheet(isPresented: Binding(
             get: { store.pendingCertPrompt != nil },
-            set: { if !$0 { store.pendingCertPrompt = nil } }
+            set: {
+                if !$0 && store.pendingCertPrompt != nil {
+                    store.pendingCertPrompt = nil
+                    if store.authStage == .authenticated {
+                        store.showToast("尚未信任主機憑證，請點上方「立即重連」重新核對", isError: true)
+                    }
+                }
+            }
         )) {
             if let cert = store.pendingCertPrompt {
                 TLSCertConfirmSheet(cert: cert)
@@ -194,6 +201,9 @@ struct TLSCertConfirmSheet: View {
 
                     Button("取消連線", role: .cancel) {
                         store.pendingCertPrompt = nil
+                        if store.authStage == .authenticated {
+                            store.showToast("尚未信任主機憑證，請點上方「立即重連」重新核對", isError: true)
+                        }
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
