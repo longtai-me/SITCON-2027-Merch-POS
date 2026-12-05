@@ -141,8 +141,6 @@ final class POSAPIClient {
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method
         req.setValue("fetch", forHTTPHeaderField: "X-Requested-With")
-        // NB55 WebServer always replies Connection: close; explicitly closing avoids stale keep-alive socket stalls
-        req.setValue("close", forHTTPHeaderField: "Connection")
         if body != nil {
             req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
             req.httpBody = body
@@ -150,36 +148,53 @@ final class POSAPIClient {
         return req
     }
 
-    private func performRaw(_ req: URLRequest, useSyncSession: Bool = false) async throws -> (Data, HTTPURLResponse) {
+    private func performRaw(
+        _ req: URLRequest,
+        useSyncSession: Bool = false,
+        allowConnectionLostRetry: Bool = false
+    ) async throws -> (Data, HTTPURLResponse) {
         if session == nil || syncSession == nil {
             resetSessions()
         }
-        guard let activeSession = useSyncSession ? syncSession : session else {
-            throw POSAPIError.invalidBaseURL
-        }
-        let activeDelegate = useSyncSession ? syncDelegate : mainDelegate
+        let maxAttempts = allowConnectionLostRetry ? 2 : 1
+        var attempt = 0
+        while true {
+            attempt += 1
+            guard let activeSession = useSyncSession ? syncSession : session else {
+                throw POSAPIError.invalidBaseURL
+            }
+            let activeDelegate = useSyncSession ? syncDelegate : mainDelegate
 
-        do {
-            let (data, response) = try await activeSession.data(for: req)
-            guard let http = response as? HTTPURLResponse else {
-                throw POSAPIError.networkError("非預期的伺服器回應格式")
+            do {
+                let (data, response) = try await activeSession.data(for: req)
+                guard let http = response as? HTTPURLResponse else {
+                    throw POSAPIError.networkError("非預期的伺服器回應格式")
+                }
+                return (data, http)
+            } catch let err as POSAPIError {
+                throw err
+            } catch let urlErr as URLError {
+                if let untrusted = activeDelegate.consumeLastUntrusted() {
+                    throw POSAPIError.untrustedCertificate(untrusted)
+                }
+                if urlErr.code == .cancelled {
+                    throw CancellationError()
+                }
+                if urlErr.code == .networkConnectionLost && attempt < maxAttempts {
+                    // Server uses Connection: close; reset half-closed socket and retry once cleanly
+                    if !useSyncSession {
+                        resetSessions()
+                    }
+                    try? await Task.sleep(nanoseconds: 180_000_000)
+                    continue
+                }
+                throw POSAPIError.networkError(Self.friendlyNetworkError(urlErr, isLan: isPrivateLanHost))
+            } catch {
+                if let untrusted = activeDelegate.consumeLastUntrusted() {
+                    throw POSAPIError.untrustedCertificate(untrusted)
+                }
+                throw POSAPIError.networkError("連線失敗：\(error.localizedDescription)")
             }
-            return (data, http)
-        } catch let err as POSAPIError {
-            throw err
-        } catch let urlErr as URLError {
-            if let untrusted = activeDelegate.consumeLastUntrusted() {
-                throw POSAPIError.untrustedCertificate(untrusted)
-            }
-            if urlErr.code == .cancelled {
-                throw CancellationError()
-            }
-            throw POSAPIError.networkError(Self.friendlyNetworkError(urlErr, isLan: isPrivateLanHost))
-        } catch {
-            if let untrusted = activeDelegate.consumeLastUntrusted() {
-                throw POSAPIError.untrustedCertificate(untrusted)
-            }
-            throw POSAPIError.networkError("連線失敗：\(error.localizedDescription)")
         }
     }
 
@@ -196,9 +211,9 @@ final class POSAPIClient {
         case .notConnectedToInternet:
             return "目前未連接 Wi-Fi，請確認 iPhone 已連上攤位無線網路"
         case .networkConnectionLost:
-            return "與 NB55 主機的連線中斷，請稍候重試"
+            return "與 NB55 主機的連線中斷 (-1005)，請確認網址協定（http/https）與 NB55 一致，且未被白名單封鎖"
         default:
-            return "連線失敗：\(err.localizedDescription)"
+            return "連線失敗 (\(err.code.rawValue))：\(err.localizedDescription)"
         }
     }
 
@@ -207,7 +222,8 @@ final class POSAPIClient {
         method: String = "GET",
         payload: Encodable? = nil,
         timeout: TimeInterval = 12,
-        useSyncSession: Bool = false
+        useSyncSession: Bool = false,
+        retryOnConnectionLost: Bool? = nil
     ) async throws -> T {
         let bodyData: Data?
         if let payload {
@@ -216,7 +232,8 @@ final class POSAPIClient {
             bodyData = nil
         }
         let req = try makeRequest(path: path, method: method, body: bodyData, timeout: timeout)
-        let (data, http) = try await performRaw(req, useSyncSession: useSyncSession)
+        let shouldRetry = retryOnConnectionLost ?? (method == "GET")
+        let (data, http) = try await performRaw(req, useSyncSession: useSyncSession, allowConnectionLostRetry: shouldRetry)
 
         if !(200...299).contains(http.statusCode) {
             if let apiErr = try? JSONDecoder().decode(APIErrorResponse.self, from: data) {
@@ -251,15 +268,15 @@ final class POSAPIClient {
     }
 
     func submitPin(_ pin: String) async throws -> BasicResponse {
-        try await sendJSON(path: "/api/auth", method: "POST", payload: ["pin": pin], timeout: 8)
+        try await sendJSON(path: "/api/auth", method: "POST", payload: ["pin": pin], timeout: 8, retryOnConnectionLost: true)
     }
 
     func requestWebLogin() async throws -> WebLoginRequestResponse {
-        try await sendJSON(path: "/api/web-login/request", method: "POST", payload: EmptyPayload(), timeout: 8)
+        try await sendJSON(path: "/api/web-login/request", method: "POST", payload: EmptyPayload(), timeout: 8, retryOnConnectionLost: true)
     }
 
     func pollWebLoginStatus(reqId: String) async throws -> WebLoginStatusResponse {
-        try await sendJSON(path: "/api/web-login/status", method: "POST", payload: ["reqId": reqId], timeout: 6)
+        try await sendJSON(path: "/api/web-login/status", method: "POST", payload: ["reqId": reqId], timeout: 6, retryOnConnectionLost: true)
     }
 
     func logout() async throws -> BasicResponse {
@@ -281,11 +298,11 @@ final class POSAPIClient {
             let code: String
             let subtotal: Int
         }
-        return try await sendJSON(path: "/api/coupon/check", method: "POST", payload: Body(code: code, subtotal: subtotal), timeout: 8)
+        return try await sendJSON(path: "/api/coupon/check", method: "POST", payload: Body(code: code, subtotal: subtotal), timeout: 8, retryOnConnectionLost: true)
     }
 
     func checkout(_ request: CheckoutRequest) async throws -> CheckoutResponse {
-        try await sendJSON(path: "/api/checkout", method: "POST", payload: request, timeout: 18)
+        try await sendJSON(path: "/api/checkout", method: "POST", payload: request, timeout: 18, retryOnConnectionLost: true)
     }
 
     // MARK: - Orders
