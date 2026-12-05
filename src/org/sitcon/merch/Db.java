@@ -31,7 +31,7 @@ public class Db extends SQLiteOpenHelper {
                 return ROLE_CASHIER;
             }
         }
-        return ROLE_CASHIER.equalsIgnoreCase(fallback) ? ROLE_CASHIER : ROLE_ADMIN;
+        return ROLE_ADMIN.equalsIgnoreCase(fallback) ? ROLE_ADMIN : ROLE_CASHIER;
     }
 
     public static String sanitizeSku(String raw) {
@@ -112,9 +112,16 @@ public class Db extends SQLiteOpenHelper {
         public String sid;
         public String name;
         public String card;
-        public String role = ROLE_ADMIN;
+        public String role = ROLE_CASHIER;
 
         public boolean isAdmin() { return ROLE_ADMIN.equalsIgnoreCase(role); }
+    }
+
+    public static class ExtIdempRow {
+        public String scopeKey = "";
+        public String reqHash = "";
+        public String respJson = "";
+        public long createdAt;
     }
 
     public static class AuditEntry {
@@ -140,7 +147,7 @@ public class Db extends SQLiteOpenHelper {
         public int cash;
     }
 
-    public Db(Context c) { super(c, "sitcon_merch.db", null, 7); }
+    public Db(Context c) { super(c, "sitcon_merch.db", null, 8); }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE merch_order (" +
@@ -155,7 +162,7 @@ public class Db extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX merch_order_badge ON merch_order(badge_hash, voided)");
         db.execSQL("CREATE UNIQUE INDEX merch_order_idemp ON merch_order(client_order_id) WHERE client_order_id<>''");
         db.execSQL("CREATE INDEX merch_order_shift_term ON merch_order(shift, terminal, ts)");
-        db.execSQL("CREATE TABLE staff (sid TEXT PRIMARY KEY, name TEXT, card TEXT, role TEXT DEFAULT 'admin')");
+        db.execSQL("CREATE TABLE staff (sid TEXT PRIMARY KEY, name TEXT, card TEXT, role TEXT DEFAULT 'cashier')");
         db.execSQL("CREATE INDEX staff_card ON staff(card)");
         db.execSQL("CREATE TABLE audit_log (" +
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
@@ -169,6 +176,9 @@ public class Db extends SQLiteOpenHelper {
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
                 "ts INTEGER, type TEXT, scope TEXT, payload TEXT)");
         db.execSQL("CREATE INDEX sync_event_ts ON sync_event(ts)");
+        db.execSQL("CREATE TABLE ext_idempotency (" +
+                "scope_key TEXT PRIMARY KEY, req_hash TEXT NOT NULL, resp_json TEXT NOT NULL, created_at INTEGER NOT NULL)");
+        db.execSQL("CREATE INDEX ext_idemp_ts ON ext_idempotency(created_at)");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int o, int n) {
@@ -208,16 +218,55 @@ public class Db extends SQLiteOpenHelper {
             try { db.execSQL("ALTER TABLE merch_order ADD COLUMN transfer_account TEXT DEFAULT ''"); } catch (Exception ignored) {}
             try { db.execSQL("CREATE INDEX IF NOT EXISTS merch_order_shift_term ON merch_order(shift, terminal, ts)"); } catch (Exception ignored) {}
         }
+        if (o < 8) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS ext_idempotency (" +
+                    "scope_key TEXT PRIMARY KEY, req_hash TEXT NOT NULL, resp_json TEXT NOT NULL, created_at INTEGER NOT NULL)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS ext_idemp_ts ON ext_idempotency(created_at)");
+        }
+    }
+
+    // ---------- 外部 API 持久化冪等表（重啟不遺失） ----------
+
+    public ExtIdempRow getExtIdempotency(String scopeKey) {
+        if (scopeKey == null || scopeKey.length() == 0) return null;
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT scope_key, req_hash, resp_json, created_at FROM ext_idempotency WHERE scope_key=?",
+                new String[]{scopeKey});
+        try {
+            if (!c.moveToFirst()) return null;
+            ExtIdempRow r = new ExtIdempRow();
+            r.scopeKey = nz(c.getString(0));
+            r.reqHash = nz(c.getString(1));
+            r.respJson = nz(c.getString(2));
+            r.createdAt = c.getLong(3);
+            return r;
+        } finally { c.close(); }
+    }
+
+    public void putExtIdempotency(String scopeKey, String reqHash, String respJson, long createdAt) {
+        if (scopeKey == null || scopeKey.length() == 0 || respJson == null) return;
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues v = new ContentValues();
+        v.put("scope_key", scopeKey);
+        v.put("req_hash", reqHash == null ? "" : reqHash);
+        v.put("resp_json", respJson);
+        v.put("created_at", createdAt);
+        db.insertWithOnConflict("ext_idempotency", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+    }
+
+    public void pruneExtIdempotency(long cutoffMs) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.delete("ext_idempotency", "created_at < ?", new String[]{String.valueOf(cutoffMs)});
     }
 
     // ---------- 工作人員（支援暱稱、角色權限 admin/cashier 與選用 NFC 卡片） ----------
 
     public Staff staff(String sid) {
-        return oneStaff("SELECT sid,name,card,COALESCE(role,'admin') FROM staff WHERE sid=?", sid);
+        return oneStaff("SELECT sid,name,card,COALESCE(role,'cashier') FROM staff WHERE sid=?", sid);
     }
 
     public Staff staffByCard(String card) {
-        return oneStaff("SELECT sid,name,card,COALESCE(role,'admin') FROM staff WHERE card=?", card);
+        return oneStaff("SELECT sid,name,card,COALESCE(role,'cashier') FROM staff WHERE card=?", card);
     }
 
     private Staff oneStaff(String sql, String arg) {
@@ -228,7 +277,7 @@ public class Db extends SQLiteOpenHelper {
             s.sid = c.getString(0);
             s.name = c.getString(1);
             s.card = c.getString(2);
-            s.role = normalizeRole(c.getString(3), ROLE_ADMIN);
+            s.role = normalizeRole(c.getString(3), ROLE_CASHIER);
             return s;
         } finally { c.close(); }
     }

@@ -470,7 +470,7 @@ public class MainActivity extends Activity {
     }
 
     boolean isAdminStaff() {
-        return currentStaff == null || currentStaff.isAdmin();
+        return currentStaff != null && currentStaff.isAdmin();
     }
 
     static String roleLabel(String role) {
@@ -1849,7 +1849,7 @@ public class MainActivity extends Activity {
             printReport(r, fl, counted);
         }});
         bx.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            String tag = (repAllTime ? "ALL" : activeShift) + (repTerminal.length() > 0 ? ("_" + repTerminal) : "");
+            String tag = AppCore.sanitizeFileTag((repAllTime ? "ALL" : activeShift) + (repTerminal.length() > 0 ? ("_" + repTerminal) : ""));
             String fn = "SITCON2027_紀念品明細_" + tag + ".csv";
             if (writeDownload(fn, core.buildDetailCsv(r.all))) alert("已匯出", "檔案：Download/" + fn);
         }});
@@ -1875,7 +1875,7 @@ public class MainActivity extends Activity {
             final boolean printedOk = ok;
             runOnUiThread(new Runnable() { public void run() {
                 toast(m);
-                if (printedOk && !r.allTime && !isFinishing()) askHandoverShift();
+                if (printedOk && !r.allTime && isAdminStaff() && !isFinishing()) askHandoverShift();
             }});
         }});
     }
@@ -2637,7 +2637,7 @@ public class MainActivity extends Activity {
         bRestock.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { showRestockDialog(etCatalog); } });
 
         LinearLayout cSt = card(col, "授權人員");
-        if (db.boundCardCount() == 1) {
+        if (db.adminCardCount() == 1) {
             TextView tvOneAdmin = text("⚠ 目前僅綁定 1 張管理員卡，建議再綁 1 張備用卡", 12, WARN, true);
             tvOneAdmin.setBackground(round(WARN_BG, 8, 0));
             tvOneAdmin.setPadding(dp(10), dp(7), dp(10), dp(7));
@@ -2822,8 +2822,14 @@ public class MainActivity extends Activity {
                     public void onClick(DialogInterface d, int w) {
                         ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                         if (cm != null) {
-                            cm.setPrimaryClip(ClipData.newPlainText("SITCON API Key", fullKey));
-                            toast("已複製 API 金鑰");
+                            ClipData clip = ClipData.newPlainText("SITCON API Key", fullKey);
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                android.os.PersistableBundle extras = new android.os.PersistableBundle();
+                                extras.putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true);
+                                clip.getDescription().setExtras(extras);
+                            }
+                            cm.setPrimaryClip(clip);
+                            toast("已複製 API 金鑰（已標記敏感）");
                         }
                     }
                 })
@@ -2911,9 +2917,10 @@ public class MainActivity extends Activity {
                                                 return;
                                             }
                                             db.unbindStaffCard(s.sid);
-                                            core.audit(staffName(), "NB55", "CARD_UNBIND", "解除綁卡：" + s.sid + " " + s.name);
+                                            core.revokeWebSessionsForStaff(s.sid);
+                                            core.audit(staffName(), "NB55", "CARD_UNBIND", "解除綁卡並撤銷既有網頁連線：" + s.sid + " " + s.name);
                                             core.notifyDataChanged(AppCore.REV_STAFF);
-                                            toast("已解除 " + s.name + " 的卡片綁定");
+                                            toast("已解除 " + s.name + " 的卡片綁定（已登出既有網頁連線）");
                                             if (curTab == 2) show(2);
                                         } else {
                                             if (currentStaff != null && s.sid.equals(currentStaff.sid)) {
@@ -2925,6 +2932,7 @@ public class MainActivity extends Activity {
                                                 return;
                                             }
                                             db.deleteStaff(s.sid);
+                                            core.revokeWebSessionsForStaff(s.sid);
                                             LinkedHashSet<String> set = core.staffList();
                                             set.remove(s.sid);
                                             core.saveStaffList(set);

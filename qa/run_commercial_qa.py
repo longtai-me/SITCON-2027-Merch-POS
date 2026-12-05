@@ -86,10 +86,10 @@ def main() -> None:
 
     # aapt2 dump badging + manifest hardening
     badg = subprocess.check_output([f"{BT}/aapt2", "dump", "badging", RELEASE_APK], text=True)
-    assert "package: name='org.sitcon.merch' versionCode='9' versionName='2.4.1'" in badg, f"Bad badging:\n{badg[:300]}"
+    assert "package: name='org.sitcon.merch' versionCode='10' versionName='2.5.0'" in badg, f"Bad badging:\n{badg[:300]}"
     assert "sdkVersion:'29'" in badg and "targetSdkVersion:'33'" in badg
     assert "application-debuggable" not in badg, "Release APK MUST NOT be debuggable!"
-    record("QA-PKG-04", "Packaging", "Manifest 版本與商業合規（v2.4.1 / non-debuggable）", "org.sitcon.merch v2.4.1 (code 9), minSdk 29 / targetSdk 33")
+    record("QA-PKG-04", "Packaging", "Manifest 版本與商業合規（v2.5.0 / non-debuggable）", "org.sitcon.merch v2.5.0 (code 10), minSdk 29 / targetSdk 33")
 
     with zipfile.ZipFile(RELEASE_APK, "r") as zf:
         entries = set(zf.namelist())
@@ -303,7 +303,7 @@ def main() -> None:
     assert '"/api/shift"' in ws and '"/api/shift/handover"' in ws and '"shiftDetails"' in ws and '"byTerminal"' in ws and '"transferAccount"' in ws and '"shiftStats"' in ws
     assert "轉帳帳戶" in rrj and "transferBox" in ma and "etTransferAcct" in ma and "askHandoverShift" in ma and "!r.allTime" in ma and "btnShiftPill" not in ma
     assert "transfer-box" in html and "transfer-account" in html and "rep-shift-details" in html and "top-terminal" in html and "dlg-handover" in html and "ord-shift-label" in html and "top-shift" not in html
-    assert 'android:versionCode="9"' in mf and 'android:versionName="2.4.1"' in mf
+    assert 'android:versionCode="10"' in mf and 'android:versionName="2.5.0"' in mf
     record("QA-SFT-01", "Shift & Terminal", "無限班別交班、收銀台分帳、詳細總報表（含作廢人員）與轉帳帳戶驗證", "Schema v7 / 班A→班B→...→班AA 無限延伸 / 僅班別報表提示交班 / 紀錄顯示 X 班營業")
 
     # v2.4.0-2.4.1 operational optimizations (#5-#9)
@@ -313,6 +313,19 @@ def main() -> None:
     assert "soldCountsCached" in ac and "couponUsageCached" in ac and "invalidateInventoryCache" in ac and "core.soldCountsCached()" in ws
     assert "catalog-table-editor" in html and "cat-editor-table" in html and "detail-table" in html and "parseCatalogToRows" in html and "serializeCatalogRows" in html
     record("QA-OPS-01", "Ops & Perf", "3 秒心跳離線偵測、依收銀員統計、LINE Pay 交易編號、庫存快取與表格目錄編輯器驗證", "/api/ping 3s / byCashier / LINE Pay+轉帳交易編號 / O(1) 庫存快取 / 表格編輯器")
+
+    # v2.5.0 3rd-round white-box security audit hardening (all 10 findings)
+    assert "ext_idempotency" in dbj and "getExtIdempotency" in dbj and "DEFAULT 'cashier'" in dbj
+    assert "protos.isEmpty()" in lt and "裝置不支援 TLS 1.2/1.3" in lt
+    assert "ephemeralBadgeUids" in ac and "getEphemeralBadgeUid" in ac and "runExtIdempotentLocked" in ac
+    assert "getExternalFilesDir" not in ac and "revokeWebSessionsForStaff" in ac and "MAX_COUPONS = 200" in ac
+    assert "secLogExec" in ac and "Normalizer.Form.NFKC" in ac and "sanitizeFileTag" in ac
+    assert "tlsWatchdog" in ws and "max-age=86400" in ws and '"idempotency-key"' in ws and "runExtIdempotentLocked" in ws
+    assert "currentStaff != null && currentStaff.isAdmin()" in ma and "EXTRA_IS_SENSITIVE" in ma and "revokeWebSessionsForStaff" in ma
+    assert "Boolean(state.staff && state.staff.isAdmin === true)" in html and "info.adminCardCount !== 1" in html
+    gb_src = read_text("examples/game_bridge.mjs")
+    assert "AbortSignal.timeout(10000)" in gb_src and "startsWith('https://')" in gb_src
+    record("QA-SEC-03", "Security Matrix", "第三輪白箱安全稽核全數 10 項修補驗證", "RBAC 收斂 / 短效記憶體 UID / 私有備份 / SQLite v8 原子冪等 / Fail-Closed / TLS 看門狗")
 
     # =========================================================================
     # SUITE 5: Frontend Syntax, SDK Syntax & Commercial Documentation QA
@@ -342,7 +355,7 @@ def main() -> None:
     apidoc = read_text("API.md")
     manual = read_text("docs/USER_MANUAL.md")
     relnotes = read_text("RELEASE_NOTES.md")
-    assert "openapi: 3.1.0" in openapi and "version: 2.4.1" in openapi
+    assert "openapi: 3.1.0" in openapi and "version: 2.5.0" in openapi
     assert "CONFLICT_STOCK_MISMATCH" in openapi and "perBadgeLimit" in openapi and "expectedRemaining" in openapi and "sku:" in openapi
     for path_key in [
         "/api/v1/health:", "/api/v1/summary:", "/api/v1/inventory:", "/api/v1/inventory/item:",

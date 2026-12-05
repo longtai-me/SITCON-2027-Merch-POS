@@ -1,9 +1,24 @@
-# SITCON 2027 紀念品攤位 POS — 商業發行說明（v2.4.1）
+# SITCON 2027 紀念品攤位 POS — 商業發行說明（v2.5.0）
 
-- **版本號**：`2.4.1`（`versionCode: 9`）
+- **版本號**：`2.5.0`（`versionCode: 10`）
 - **套件識別碼**：`org.sitcon.merch`
 - **目標平台**：Android 10+（minSdk 29 / targetSdk 33，專為 NB55 手持 POS 與現代桌面／行動瀏覽器最佳化）
 - **發行簽章**：RSA-4096 獨立正式簽章金鑰（APK Signature Scheme v3）
+
+---
+
+## v2.5.0 第三輪白箱資安稽核全數 10 項修補
+
+1. **RBAC 權限邊界全面收斂**：`POST /api/shift/handover`、`POST /api/report/cash-float`、`GET /api/export/*.csv`、`GET /api/printer/bt-devices` 強制要求管理員權限；`POST /api/report/print` 僅限管理員變更零用金並強制記稽核日誌；`GET /api/info` 依角色遮蔽管理員敏感設定。
+2. **會眾明文 NTAG UID 永不落盤**：移除 `sync_event` 明文 UID 落盤，改為短效記憶體環形暫存（TTL 10 分鐘），關閉大地遊戲橋接立即清空且讀取端一律過濾。
+3. **自動滾動備份移回 App 私有內部儲存區**：改寫入 `ctx.getFilesDir()/backups`（0700 隔離）並改用毫秒級檔名防止撞檔。
+4. **外部 API 寫入冪等鍵原子化＋持久化（SQLite v8）**：新增 `ext_idempotency` 資料表，所有外部寫入端點統一於 `checkoutLock` 臨界區內原子完成「檢查 → 寫入 → 儲存」。
+5. **遺失卡解綁即刻撤銷 Session ＋ 還原保護最後一位管理員**：`revokeWebSessionsForStaff` 於解綁／刪除／降級立即登出既有連線；還原備份前先完整校驗設定並在所有管理員將遭降級時中止交易；單管理員卡警告改查 `adminCardCount`。
+6. **全面 Fail-Closed 權限與角色預設**：`MainActivity.isAdminStaff()`、前端 `isAdmin()` 與 `Db.Staff` / `WebSession` 角色預設全面收斂為最小權限 `cashier`。
+7. **網路層 DoS 防護強化**：`auditSecurity` 改非同步有界佇列絕不阻塞 `acceptLoop`；TLS 握手加裝 5 秒總截止看門狗；外部 API Body 讀取逾時計入失敗次數。
+8. **結帳輸入淨化與防偽造**：所有結帳文字拒收控制字元、禁止網頁端冒充本機收銀台名稱或注入檔名路徑字元、`normalizeItemName` 升級 NFKC 正規化、`clientOrderId` 檢查載荷一致性、無效商品列回傳 `400`。
+9. **統一折扣碼上限常數（`MAX_COUPONS = 200`）與 `/api/v1/summary` 隔離現金細項**：消除 200/300 上限矛盾，且外部摘要 API 不再暴露即時現金持有量。
+10. **工程加固**：Android 13+ API 金鑰剪貼簿標記 `EXTRA_IS_SENSITIVE`、TLS 協定白名單 Fail-Closed、HSTS 改 `max-age=86400`、`idempotency-key` 納入單值標頭防呆、`game_bridge.mjs` 強制 HTTPS 與 10 秒逾時。
 
 ---
 

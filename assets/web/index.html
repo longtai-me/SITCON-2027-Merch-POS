@@ -1751,7 +1751,7 @@ dialog::backdrop {
   };
 
   function isAdmin() {
-    return !state.staff || state.staff.isAdmin !== false;
+    return Boolean(state.staff && state.staff.isAdmin === true);
   }
 
   function normalizeNtagUid(raw) {
@@ -1787,11 +1787,12 @@ dialog::backdrop {
     const banner = $('settings-cashier-banner');
     if (banner) banner.classList.toggle('hidden', adm);
     const adminIds = [
-      'btn-save-settings', 'btn-open-restock', 'btn-staff-import',
+      'btn-save-settings', 'btn-open-restock', 'btn-staff-import', 'btn-staff-export',
+      'btn-ord-csv', 'btn-rep-csv', 'rep-cash-float',
       'btn-backup-export', 'btn-open-audit', 'btn-bt-pick',
       'btn-bt-connect', 'btn-bt-disconnect',
       's-prefix', 's-nb55-terminal', 's-shifts', 's-coupons', 's-catalog', 's-staff', 's-footer',
-      's-stub', 's-watermark', 'btn-cat-add-row'
+      's-stub', 's-watermark', 'btn-cat-add-row', 'btn-cat-mode-table', 'btn-cat-mode-raw'
     ];
     for (const id of adminIds) {
       const el = $(id);
@@ -3032,7 +3033,7 @@ dialog::backdrop {
     if (data.printer) updatePrinterUI(data.printer);
     if (!data.ok) { toast(data.error || '報表列印失敗', true); return; }
     toast(data.message || '報表已列印');
-    if (state.repMode !== 'all') {
+    if (isAdmin() && state.repMode !== 'all') {
       const curSh = data.currentShift || (state.info && state.info.currentShift) || '班A';
       const nextSh = data.nextShift || (state.info && state.info.nextShift) || '班B';
       $('handover-desc').textContent = `目前班別為「${curSh}」。確認交班後，所有收銀台將自動切換為「${nextSh}」。`;
@@ -3315,7 +3316,7 @@ dialog::backdrop {
     setInputSafe('s-footer', info.footer || '', fromLiveSync);
     $('s-staff-meta').textContent = `已建 ${info.staffCount || 0} 人 · 已綁卡 ${info.boundCardCount || 0} 人`;
     const oneWarn = $('s-one-admin-warn');
-    if (oneWarn) oneWarn.classList.toggle('hidden', info.boundCardCount !== 1);
+    if (oneWarn) oneWarn.classList.toggle('hidden', info.adminCardCount !== 1);
     if (!fromLiveSync || !state.settingsDirty) {
       $('s-stub').checked = !!info.stub;
       $('s-watermark').checked = !!info.testWatermark;

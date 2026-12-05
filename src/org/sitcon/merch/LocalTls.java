@@ -223,7 +223,10 @@ public class LocalTls {
         for (String p : ss.getSupportedProtocols()) {
             if ("TLSv1.3".equals(p) || "TLSv1.2".equals(p)) protos.add(p);
         }
-        if (!protos.isEmpty()) ss.setEnabledProtocols(protos.toArray(new String[0]));
+        if (protos.isEmpty()) {
+            throw new IllegalStateException("裝置不支援 TLS 1.2/1.3 安全協定");
+        }
+        ss.setEnabledProtocols(protos.toArray(new String[0]));
 
         List<String> suites = new ArrayList<String>();
         for (String s : ss.getSupportedCipherSuites()) {

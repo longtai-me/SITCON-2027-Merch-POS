@@ -48,7 +48,7 @@ import javax.crypto.spec.SecretKeySpec;
  * 統一管理商品目錄（含庫存）、優惠券折扣碼、SQLite 訂單、結帳報表、B1 優先雙向容錯印表機與網頁主機。
  */
 public class AppCore {
-    public static final String APP_VERSION = "2.4.1";
+    public static final String APP_VERSION = "2.5.0";
     public static final String API_VERSION = "v1";
     public static final String ORG = "SITCON 2027 學生計算機年會 · 紀念品攤位";
     public static final String[] METHODS = {"現金", "LINE Pay", "轉帳", "其他"};
@@ -62,6 +62,7 @@ public class AppCore {
     public static final int MAX_ITEM_QTY = 999;
     public static final int MAX_ORDER_LINES = 100;
     public static final int MAX_ORDER_TOTAL = 100000000;
+    public static final int MAX_COUPONS = 200;
     private static final int PIN_PBKDF2_ITERS_LEGACY = 10000;
     private static final int PIN_PBKDF2_ITERS = 100000;
     private static final String PIN_HASH_V2_PREFIX = "p2:";
@@ -130,7 +131,7 @@ public class AppCore {
         public volatile boolean tokenConsumed;
         public volatile String staffSid = "";
         public volatile String staffName = "";
-        public volatile String staffRole = Db.ROLE_ADMIN;
+        public volatile String staffRole = Db.ROLE_CASHIER;
 
         public PendingWebLogin(String reqId, String code, String clientIp, long now) {
             this.reqId = reqId;
@@ -150,7 +151,7 @@ public class AppCore {
         public final String staffRole;
 
         public PollResult(String status, String code, String sessionToken, String staffSid, String staffName) {
-            this(status, code, sessionToken, staffSid, staffName, Db.ROLE_ADMIN);
+            this(status, code, sessionToken, staffSid, staffName, Db.ROLE_CASHIER);
         }
 
         public PollResult(String status, String code, String sessionToken, String staffSid, String staffName, String staffRole) {
@@ -159,7 +160,7 @@ public class AppCore {
             this.sessionToken = sessionToken;
             this.staffSid = staffSid;
             this.staffName = staffName;
-            this.staffRole = Db.normalizeRole(staffRole, Db.ROLE_ADMIN);
+            this.staffRole = Db.normalizeRole(staffRole, Db.ROLE_CASHIER);
         }
     }
 
@@ -173,14 +174,14 @@ public class AppCore {
         public volatile long lastActiveAt;
 
         public WebSession(String token, String sid, String name, String clientIp, long now) {
-            this(token, sid, name, Db.ROLE_ADMIN, clientIp, now);
+            this(token, sid, name, Db.ROLE_CASHIER, clientIp, now);
         }
 
         public WebSession(String token, String sid, String name, String role, String clientIp, long now) {
             this.token = token;
             this.sid = sid;
             this.name = name;
-            this.role = Db.normalizeRole(role, Db.ROLE_ADMIN);
+            this.role = Db.normalizeRole(role, Db.ROLE_CASHIER);
             this.clientIp = clientIp == null ? "" : clientIp;
             this.createdAt = now;
             this.lastActiveAt = now;
@@ -233,9 +234,24 @@ public class AppCore {
 
     private static class IdempEntry {
         final long orderId;
+        final String reqHash;
         final long createdAt;
-        IdempEntry(long orderId, long createdAt) {
+        IdempEntry(long orderId, String reqHash, long createdAt) {
             this.orderId = orderId;
+            this.reqHash = reqHash == null ? "" : reqHash;
+            this.createdAt = createdAt;
+        }
+    }
+
+    public interface ExtIdempAction {
+        String execute() throws Exception;
+    }
+
+    private static class EphemeralBadge {
+        final String uid;
+        final long createdAt;
+        EphemeralBadge(String uid, long createdAt) {
+            this.uid = uid;
             this.createdAt = createdAt;
         }
     }
@@ -296,9 +312,16 @@ public class AppCore {
     private final Map<String, IdempEntry> recentIdempKeys = new LinkedHashMap<String, IdempEntry>();
     private final Map<String, ExtIdempRecord> extIdempCache = new LinkedHashMap<String, ExtIdempRecord>();
     private final Object extIdempLock = new Object();
+    private final Map<Long, EphemeralBadge> ephemeralBadgeUids = new LinkedHashMap<Long, EphemeralBadge>();
+    private final Object ephemeralBadgeLock = new Object();
+    private static final long EPHEMERAL_BADGE_TTL_MS = 10 * 60 * 1000L;
     private volatile Map<String, Integer> cachedSoldCounts;
     private volatile Map<String, Integer> cachedCouponUsage;
     private final java.util.concurrent.ExecutorService autoBackupExec = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.ExecutorService secLogExec = new java.util.concurrent.ThreadPoolExecutor(
+            1, 1, 30L, java.util.concurrent.TimeUnit.SECONDS,
+            new java.util.concurrent.ArrayBlockingQueue<Runnable>(128),
+            new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
     private int ordersSinceAutoBackup = 0;
     private static final int AUTO_BACKUP_ORDER_INTERVAL = 10;
     private static final long AUTO_BACKUP_TIME_INTERVAL_MS = 15 * 60 * 1000L;
@@ -640,17 +663,7 @@ public class AppCore {
         }
         db.updateStaffRole(sid, targetRole);
         if (!Db.ROLE_ADMIN.equals(targetRole)) {
-            boolean kicked = false;
-            synchronized (webAuthLock) {
-                java.util.Iterator<Map.Entry<String, WebSession>> it = webSessions.entrySet().iterator();
-                while (it.hasNext()) {
-                    if (sid.equalsIgnoreCase(it.next().getValue().sid)) {
-                        it.remove();
-                        kicked = true;
-                    }
-                }
-            }
-            if (kicked) notifyWebLoginChanged();
+            revokeWebSessionsForStaff(sid);
         }
         if (currentStaff != null && sid.equalsIgnoreCase(currentStaff.sid)) {
             currentStaff.role = targetRole;
@@ -1019,7 +1032,7 @@ public class AppCore {
         } else if (roleOverride != null && roleOverride.trim().length() > 0) {
             effRole = Db.normalizeRole(roleOverride, Db.ROLE_CASHIER);
         } else {
-            effRole = (staff != null && staff.role != null) ? Db.normalizeRole(staff.role, Db.ROLE_ADMIN) : Db.ROLE_ADMIN;
+            effRole = (staff != null && staff.role != null) ? Db.normalizeRole(staff.role, Db.ROLE_CASHIER) : Db.ROLE_CASHIER;
         }
         WebSession sess;
         synchronized (webAuthLock) {
@@ -1099,6 +1112,23 @@ public class AppCore {
         }
         notifyWebLoginChanged();
         notifyDataChanged(REV_STAFF);
+    }
+
+    /** 撤銷指定工作人員的所有既有網頁 Session（用於遺失卡解綁、刪除或降級）。 */
+    public void revokeWebSessionsForStaff(String sidRaw) {
+        if (sidRaw == null || sidRaw.trim().length() == 0) return;
+        String sid = sidRaw.trim();
+        boolean kicked = false;
+        synchronized (webAuthLock) {
+            java.util.Iterator<Map.Entry<String, WebSession>> it = webSessions.entrySet().iterator();
+            while (it.hasNext()) {
+                if (sid.equalsIgnoreCase(it.next().getValue().sid)) {
+                    it.remove();
+                    kicked = true;
+                }
+            }
+        }
+        if (kicked) notifyWebLoginChanged();
     }
 
     public List<WebSession> getActiveWebSessions() {
@@ -1264,9 +1294,13 @@ public class AppCore {
         db.addAudit(actor, source, action, detail);
     }
 
-    /** 網路層拒絕／鎖定／重放等安全事件獨立記入 security_log，絕不擠出核心財務稽核 audit_log。 */
-    public void auditSecurity(String actor, String source, String action, String detail) {
-        db.addSecurityLog(actor, source, action, detail);
+    /** 網路層拒絕／鎖定／重放等安全事件以非同步有界佇列獨立記入 security_log，絕不阻塞 acceptLoop 也不擠出核心 audit_log。 */
+    public void auditSecurity(final String actor, final String source, final String action, final String detail) {
+        secLogExec.execute(new Runnable() {
+            @Override public void run() {
+                try { db.addSecurityLog(actor, source, action, detail); } catch (Exception ignored) {}
+            }
+        });
     }
 
     public static String defaultCatalog() {
@@ -1365,17 +1399,34 @@ public class AppCore {
 
         String note = noteRaw == null ? "" : noteRaw.trim();
         if (note.length() > 200) note = note.substring(0, 200);
+        if (containsForbiddenControl(note)) throw new CheckoutException("備註包含不允許的控制字元", "INVALID_INPUT");
         String couponCode = couponRaw == null ? "" : couponRaw.trim().toUpperCase(Locale.US);
         String idemp = clientOrderId == null ? "" : clientOrderId.trim();
         if (idemp.length() > 80) idemp = idemp.substring(0, 80);
 
         String shift = (shiftRaw == null || shiftRaw.trim().length() == 0) ? currentShift() : shiftRaw.trim();
         if (shift.length() > 24) shift = shift.substring(0, 24);
+        if (containsForbiddenControl(shift)) throw new CheckoutException("班別名稱包含不允許的控制字元", "INVALID_INPUT");
         String terminal = (terminalRaw == null || terminalRaw.trim().length() == 0) ? nb55TerminalName() : terminalRaw.trim();
         if (terminal.length() > 32) terminal = terminal.substring(0, 32);
+        if (containsForbiddenControl(terminal) || terminal.contains("/") || terminal.contains("\\") || terminal.contains("..")) {
+            throw new CheckoutException("收銀台名稱包含不允許的字元", "INVALID_INPUT");
+        }
+        if (enforceCatalogPrice && terminal.equalsIgnoreCase(nb55TerminalName())) {
+            throw new CheckoutException("網頁收銀台名稱不可與本機「" + nb55TerminalName() + "」重複", "INVALID_TERMINAL");
+        }
         String transferAccount = ("轉帳".equals(validMethod) || "LINE Pay".equals(validMethod)) && transferAccountRaw != null
                 ? transferAccountRaw.trim() : "";
         if (transferAccount.length() > 64) transferAccount = transferAccount.substring(0, 64);
+        if (containsForbiddenControl(transferAccount)) throw new CheckoutException("轉帳帳戶／交易編號包含不允許的控制字元", "INVALID_INPUT");
+
+        StringBuilder fpSb = new StringBuilder();
+        fpSb.append(validMethod).append('|').append(couponCode).append('|').append(paidInput).append('|');
+        for (Db.Line rl : rawLines) {
+            if (rl == null) continue;
+            fpSb.append(rl.cat).append(':').append(rl.name).append(':').append(rl.sku).append(':').append(rl.price).append('x').append(rl.qty).append(';');
+        }
+        String orderReqHash = sha256Hex(fpSb.toString().getBytes("UTF-8"));
 
         String rawBadge = attendeeBadgeUid == null ? "" : attendeeBadgeUid.trim();
         String normBadgeUid = "";
@@ -1400,13 +1451,19 @@ public class AppCore {
             if (idemp.length() > 0) {
                 IdempEntry prev = recentIdempKeys.get(idemp);
                 if (prev != null) {
+                    if (prev.reqHash.length() > 0 && !prev.reqHash.equals(orderReqHash)) {
+                        throw new ApiConflictException("同一個 clientOrderId 不可用於不同內容的訂單", "IDEMPOTENCY_CONFLICT", null);
+                    }
                     Db.Order existing = db.getOrder(prev.orderId);
                     if (existing != null) return new CheckoutOutcome(existing, true);
                 }
                 // 持久化檢查：即使 NB55 重啟或背景清除記憶體，仍能防止同筆訂單重複入帳
                 Db.Order persisted = db.getOrderByClientOrderId(idemp);
                 if (persisted != null) {
-                    recentIdempKeys.put(idemp, new IdempEntry(persisted.id, now));
+                    if (!validMethod.equals(persisted.method) || persisted.lines.size() != rawLines.size()) {
+                        throw new ApiConflictException("同一個 clientOrderId 不可用於不同內容的訂單", "IDEMPOTENCY_CONFLICT", null);
+                    }
+                    recentIdempKeys.put(idemp, new IdempEntry(persisted.id, orderReqHash, now));
                     return new CheckoutOutcome(persisted, true);
                 }
             }
@@ -1432,6 +1489,9 @@ public class AppCore {
                 if (inLine == null) continue;
                 String cat = inLine.cat == null ? "" : inLine.cat.trim();
                 String nm = inLine.name == null ? "" : inLine.name.trim();
+                if (containsForbiddenControl(cat) || containsForbiddenControl(nm)) {
+                    throw new CheckoutException("商品名稱或分類包含不允許的控制字元", "INVALID_INPUT");
+                }
                 String inSku = Db.sanitizeSku(inLine.sku);
                 if (cat.length() > 40) cat = cat.substring(0, 40);
                 if (nm.length() > 80) nm = nm.substring(0, 80);
@@ -1555,7 +1615,7 @@ public class AppCore {
                     java.util.Iterator<String> first = recentIdempKeys.keySet().iterator();
                     if (first.hasNext()) { first.next(); first.remove(); }
                 }
-                recentIdempKeys.put(idemp, new IdempEntry(order.id, now));
+                recentIdempKeys.put(idemp, new IdempEntry(order.id, orderReqHash, now));
             }
             if (customAuditItems.length() > 0) {
                 audit(order.cashier, enforceCatalogPrice ? "WEB" : "NB55", "CUSTOM_ITEM_ORDER",
@@ -1570,7 +1630,16 @@ public class AppCore {
 
     private static String normalizeItemName(String s) {
         if (s == null) return "";
-        return s.trim().replaceAll("\\s+", "").toLowerCase(Locale.US);
+        String nfkc = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC);
+        return nfkc.replaceAll("[\\s\\p{Punct}\\p{IsPunctuation}]+", "").toLowerCase(Locale.US);
+    }
+
+    /** 淨化匯出檔名標籤，僅保留安全字元避免路徑穿越或標頭注入。 */
+    public static String sanitizeFileTag(String raw) {
+        if (raw == null) return "ALL";
+        String s = raw.trim().replaceAll("[\\\\/:*?\"<>|\\s.]+", "_");
+        if (s.length() > 40) s = s.substring(0, 40);
+        return s.length() == 0 ? "ALL" : s;
     }
 
     /** 原子化作廢訂單（與結帳／庫存共用 checkoutLock，避免併發競態）。 */
@@ -1853,7 +1922,7 @@ public class AppCore {
                 }
                 if (maxU < 0 || maxU > 1000000) throw new IllegalArgumentException("折扣碼「" + code + "」次數上限超出範圍");
             }
-            if (++cpCount > 200) throw new IllegalArgumentException("折扣碼數量超出上限（最多 200 組）");
+            if (++cpCount > MAX_COUPONS) throw new IllegalArgumentException("折扣碼數量超出上限（最多 " + MAX_COUPONS + " 組）");
         }
     }
 
@@ -1932,7 +2001,7 @@ public class AppCore {
                 try { c.maxUses = Math.max(0, Math.min(1000000, Integer.parseInt(p[3].trim()))); } catch (Exception ignored) {}
             }
             list.add(c);
-            if (list.size() >= 200) break;
+            if (list.size() >= MAX_COUPONS) break;
         }
         return list;
     }
@@ -2595,8 +2664,8 @@ public class AppCore {
     }
 
     public File getAutoBackupDir() {
-        File ext = ctx.getExternalFilesDir("backups");
-        File dir = ext != null ? ext : new File(ctx.getFilesDir(), "backups");
+        // 強制寫入 App 私有內部儲存區（0700），避免未加密帳務快照經外部儲存區 USB / MTP 遭免權限讀取
+        File dir = new File(ctx.getFilesDir(), "backups");
         if (!dir.exists()) dir.mkdirs();
         return dir;
     }
@@ -2632,7 +2701,7 @@ public class AppCore {
         try {
             String json = exportFullBackupJsonInternal("AUTO_BACKUP", "NB55", false);
             File dir = getAutoBackupDir();
-            String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
             File tmp = new File(dir, "auto_backup_" + stamp + ".tmp");
             File target = new File(dir, "auto_backup_" + stamp + ".json");
             FileOutputStream fos = new FileOutputStream(tmp);
@@ -2695,18 +2764,27 @@ public class AppCore {
         String cfgCoupons = cfg.optString("coupons", defaultCoupons());
         String cfgFooter = cfg.optString("footer", defaultFooter());
         String cfgStaffRaw = cfg.optString("staffRaw", "");
-        if (cfgCatalog.length() > 65536 || cfgCoupons.length() > 32768 || cfgFooter.length() > 500 || cfgStaffRaw.length() > 65536) {
+        String cfgShiftsRaw = cfg.optString("shiftsRaw", defaultShifts());
+        if (cfgCatalog.length() > 65536 || cfgCoupons.length() > 32768 || cfgFooter.length() > 500
+                || cfgStaffRaw.length() > 65536 || cfgShiftsRaw.length() > 1000) {
             throw new IllegalArgumentException("備份檔設定欄位超出長度上限");
         }
+        if (containsForbiddenControl(cfgCatalog) || containsForbiddenControl(cfgCoupons)
+                || containsForbiddenControl(cfgFooter) || containsForbiddenControl(cfgStaffRaw)
+                || containsForbiddenControl(cfgShiftsRaw)) {
+            throw new IllegalArgumentException("備份檔包含不允許的控制字元");
+        }
+        validateCatalogText(cfgCatalog);
+        validateCouponsText(cfgCoupons);
         Set<String> validMethods = new HashSet<String>(java.util.Arrays.asList(METHODS));
 
         synchronized (checkoutLock) {
             SQLiteDatabase w = db.getWritableDatabase();
             w.beginTransaction();
             int ordCount = 0;
+            LinkedHashSet<String> mergedStaff = new LinkedHashSet<String>();
             try {
                 // 還原人員姓名（保留本機既有 NFC 卡號雜湊，不外洩也不覆蓋現有實體卡片綁定）
-                LinkedHashSet<String> mergedStaff = new LinkedHashSet<String>();
                 for (String x : cfgStaffRaw.split("[\\s,，、]+")) {
                     if (x.trim().length() > 0) mergedStaff.add(x.trim().toUpperCase(Locale.US));
                 }
@@ -2724,7 +2802,10 @@ public class AppCore {
                         mergedStaff.add(sid);
                     }
                 }
-                // 保護本機已綁定卡片的管理員，避免還原後被鎖在門外
+                // 保護本機已綁定卡片的管理員，避免還原將所有管理員降級導致系統永久鎖死
+                if (db.boundCardCount() > 0 && db.adminCardCount() == 0) {
+                    throw new IllegalArgumentException("備份檔會將所有已綁卡管理員降級為收銀員，已中止還原以防系統鎖死");
+                }
                 for (String bSid : db.boundStaffIds()) mergedStaff.add(bSid);
 
                 w.delete("merch_order", null, null);
@@ -2775,25 +2856,25 @@ public class AppCore {
                     }
                 }
                 w.setTransactionSuccessful();
-
-                saveStaffList(mergedStaff);
-                sp.edit()
-                        .putString("prefix", Db.sanitizePrefix(cfg.optString("prefix", "S27")))
-                        .putString("catalog", cfgCatalog)
-                        .putString("coupons", cfgCoupons)
-                        .putString("footer", cfgFooter.trim())
-                        .putBoolean("stub", cfg.optBoolean("stub", false))
-                        .putBoolean("watermark_test", cfg.optBoolean("testWatermark", false))
-                        .putInt("cash_float", Math.max(0, Math.min(1000000, cfg.optInt("cashFloat", 0))))
-                        .putString("shifts", cfg.optString("shiftsRaw", defaultShifts()))
-                        .putString("current_shift", clipStr(cfg.optString("currentShift", ""), 24))
-                        .putString("nb55_terminal", clipStr(cfg.optString("nb55Terminal", "NB55-主機"), 32))
-                        .apply();
-                recentIdempKeys.clear();
-                invalidateInventoryCache();
             } finally {
                 w.endTransaction();
             }
+            saveStaffList(mergedStaff);
+            sp.edit()
+                    .putString("prefix", Db.sanitizePrefix(cfg.optString("prefix", "S27")))
+                    .putString("catalog", cfgCatalog)
+                    .putString("coupons", cfgCoupons)
+                    .putString("footer", cfgFooter.trim())
+                    .putBoolean("stub", cfg.optBoolean("stub", false))
+                    .putBoolean("watermark_test", cfg.optBoolean("testWatermark", false))
+                    .putInt("cash_float", Math.max(0, Math.min(1000000, cfg.optInt("cashFloat", 0))))
+                    .putString("shifts", cfgShiftsRaw)
+                    .putString("current_shift", clipStr(cfg.optString("currentShift", ""), 24))
+                    .putString("nb55_terminal", clipStr(cfg.optString("nb55Terminal", "NB55-主機"), 32))
+                    .apply();
+            recentIdempKeys.clear();
+            invalidateInventoryCache();
+            logoutAllWebSessions();
             int itemCnt = 0;
             for (Category c : loadCatalog()) itemCnt += c.items.size();
             String msg = "已還原：" + ordCount + " 筆訂單、" + itemCnt + " 項商品、" + db.staffCount() + " 位人員";
@@ -2847,8 +2928,50 @@ public class AppCore {
 
     public void setExtApiGameBridgeEnabled(boolean enabled, String actor, String source) {
         sp.edit().putBoolean("ext_api_game_bridge", enabled).apply();
+        if (!enabled) {
+            synchronized (ephemeralBadgeLock) { ephemeralBadgeUids.clear(); }
+        }
         audit(actor, source, "EXT_API_GAME_BRIDGE", enabled ? "開啟大地遊戲 NTAG UID 事件橋接" : "關閉大地遊戲 NTAG UID 事件橋接");
         notifyDataChanged(REV_SETTINGS);
+    }
+
+    /** 讀取短效記憶體中的會眾明文 NTAG UID（永不落盤 SQLite，關閉橋接或逾 10 分鐘即失效）。 */
+    public String getEphemeralBadgeUid(long eventId) {
+        if (!extApiGameBridgeEnabled() || eventId <= 0L) return "";
+        long now = System.currentTimeMillis();
+        synchronized (ephemeralBadgeLock) {
+            pruneEphemeralBadgesLocked(now);
+            EphemeralBadge eb = ephemeralBadgeUids.get(Long.valueOf(eventId));
+            return eb != null ? eb.uid : "";
+        }
+    }
+
+    private void pruneEphemeralBadgesLocked(long now) {
+        java.util.Iterator<Map.Entry<Long, EphemeralBadge>> it = ephemeralBadgeUids.entrySet().iterator();
+        while (it.hasNext()) {
+            if (now - it.next().getValue().createdAt > EPHEMERAL_BADGE_TTL_MS) it.remove();
+        }
+    }
+
+    /** 在 checkoutLock 臨界區內原子執行外部 API 冪等寫入（持久化於 SQLite ext_idempotency，消除 TOCTOU 併發重複寫入與重啟遺失）。 */
+    public String runExtIdempotentLocked(String rawScopeKey, String reqHash, ExtIdempAction action) throws Exception {
+        String key = rawScopeKey == null ? "" : rawScopeKey.trim();
+        if (key.length() > 120) key = key.substring(0, 120);
+        synchronized (checkoutLock) {
+            if (key.length() == 0) return action.execute();
+            long now = System.currentTimeMillis();
+            Db.ExtIdempRow existing = db.getExtIdempotency(key);
+            if (existing != null && (now - existing.createdAt <= 24 * 60 * 60 * 1000L)) {
+                if (!existing.reqHash.equals(reqHash)) {
+                    throw new ApiConflictException("同一個 idempotencyKey / deliveryId 不可重複用於不同的請求內容", "IDEMPOTENCY_CONFLICT", null);
+                }
+                return new JSONObject(existing.respJson).put("deduplicated", true).toString();
+            }
+            String respJson = action.execute();
+            db.putExtIdempotency(key, reqHash, respJson, now);
+            db.pruneExtIdempotency(now - 24 * 60 * 60 * 1000L);
+            return respJson;
+        }
     }
 
     public static String sha256Hex(byte[] data) {
@@ -3497,7 +3620,7 @@ public class AppCore {
                 if (codes.length() > 0) codes.append(',');
                 codes.append(c.code);
             }
-            if (map.size() > 300) throw new IllegalArgumentException("系統折扣碼總數上限 300 組");
+            if (map.size() > MAX_COUPONS) throw new IllegalArgumentException("系統折扣碼總數上限 " + MAX_COUPONS + " 組");
             List<Coupon> finalList = new ArrayList<Coupon>(map.values());
             sp.edit().putString("coupons", serializeCoupons(finalList)).apply();
             String msg = "更新折扣碼：" + codes;
@@ -3567,12 +3690,21 @@ public class AppCore {
                     .put("items", items);
             if (hasBadge) {
                 p.put("badgeHash", o.badgeHash);
-                if ("ORDER_CREATED".equals(type) && extApiGameBridgeEnabled()
-                        && plainBadgeUid != null && plainBadgeUid.length() == 14) {
-                    p.put("badgeUid", plainBadgeUid);
+            }
+            // 明文 NTAG UID 絕不落盤 SQLite，僅於橋接開啟時暫存於短效記憶體環形緩衝區（TTL 10 分鐘）
+            long evId = db.addSyncEvent(type, "both", p.toString());
+            if (evId > 0L && hasBadge && "ORDER_CREATED".equals(type) && extApiGameBridgeEnabled()
+                    && plainBadgeUid != null && plainBadgeUid.length() == 14) {
+                long now = System.currentTimeMillis();
+                synchronized (ephemeralBadgeLock) {
+                    pruneEphemeralBadgesLocked(now);
+                    if (ephemeralBadgeUids.size() >= 512) {
+                        java.util.Iterator<Long> first = ephemeralBadgeUids.keySet().iterator();
+                        if (first.hasNext()) { first.next(); first.remove(); }
+                    }
+                    ephemeralBadgeUids.put(Long.valueOf(evId), new EphemeralBadge(plainBadgeUid, now));
                 }
             }
-            db.addSyncEvent(type, "both", p.toString());
         } catch (Exception ignored) {}
     }
 

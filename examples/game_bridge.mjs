@@ -50,8 +50,12 @@ export function saveCursor(cursorPath, sinceId) {
 }
 
 export class GameAdminClient {
-  constructor({ baseUrl, adminToken, cookie = '' }) {
-    this.baseUrl = baseUrl.replace(/\/+$/, '');
+  constructor({ baseUrl, adminToken, cookie = '', allowInsecureHttp = false }) {
+    const clean = String(baseUrl || '').replace(/\/+$/, '');
+    if (!allowInsecureHttp && !clean.startsWith('https://')) {
+      throw new Error('GAME_API_URL 必須使用 https://（僅本機開發測試可設 GAME_ALLOW_INSECURE_HTTP=1）');
+    }
+    this.baseUrl = clean;
     this.adminToken = adminToken || '';
     this.cookie = cookie || '';
     this.uidToPlayer = new Map();
@@ -69,6 +73,7 @@ export class GameAdminClient {
     const res = await fetch(`${this.baseUrl}/api/admin/state`, {
       method: 'GET',
       headers: this._headers(false),
+      signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) throw new Error(`2027-game GET /api/admin/state failed: HTTP ${res.status}`);
     const data = await res.json();
@@ -100,6 +105,7 @@ export class GameAdminClient {
       method: 'POST',
       headers: this._headers(true),
       body: JSON.stringify({ action, args }),
+      signal: AbortSignal.timeout(10000),
     });
     const text = await res.text();
     let body = {};
@@ -205,6 +211,7 @@ async function run() {
     baseUrl: GAME_API_URL,
     adminToken: GAME_ADMIN_TOKEN,
     cookie: GAME_ADMIN_COOKIE,
+    allowInsecureHttp: process.env.GAME_ALLOW_INSECURE_HTTP === '1',
   });
   const cfg = {
     packAmount: Math.max(0, Number(GAME_PACK_AMOUNT) || 0),

@@ -68,12 +68,13 @@ public class WebServer {
     private static final Set<String> SINGLE_VALUE_HEADERS = new java.util.HashSet<String>(java.util.Arrays.asList(
             "host", "content-length", "transfer-encoding", "origin", "sec-fetch-site",
             "content-type", "authorization", "x-api-key", "x-signature", "x-timestamp",
-            "x-nonce", "cookie", "x-requested-with"
+            "x-nonce", "cookie", "x-requested-with", "idempotency-key"
     ));
 
     private final AppCore core;
     private ServerSocket serverSocket;
     private ExecutorService pool;
+    private java.util.concurrent.ScheduledExecutorService tlsWatchdog;
     private Thread acceptThread;
     private volatile boolean running;
     private volatile boolean tlsActive;
@@ -167,6 +168,7 @@ public class WebServer {
                 new ArrayBlockingQueue<Runnable>(8), new ThreadPoolExecutor.AbortPolicy());
         tpe.allowCoreThreadTimeOut(true);
         pool = tpe;
+        tlsWatchdog = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
         running = true;
         acceptThread = new Thread(new Runnable() {
             @Override public void run() { acceptLoop(); }
@@ -179,6 +181,7 @@ public class WebServer {
         tlsActive = false;
         if (serverSocket != null) { try { serverSocket.close(); } catch (Exception ignored) {} serverSocket = null; }
         if (pool != null) { try { pool.shutdownNow(); } catch (Exception ignored) {} pool = null; }
+        if (tlsWatchdog != null) { try { tlsWatchdog.shutdownNow(); } catch (Exception ignored) {} tlsWatchdog = null; }
         synchronized (ipConnLock) { activeConnsByIp.clear(); }
     }
 
@@ -258,7 +261,18 @@ public class WebServer {
         try {
             sock.setSoTimeout(5000);
             if (sock instanceof SSLSocket) {
-                ((SSLSocket) sock).startHandshake();
+                java.util.concurrent.ScheduledFuture<?> wd = null;
+                if (tlsWatchdog != null) {
+                    final Socket targetSock = sock;
+                    wd = tlsWatchdog.schedule(new Runnable() {
+                        @Override public void run() { closeQuiet(targetSock); }
+                    }, 5000L, TimeUnit.MILLISECONDS);
+                }
+                try {
+                    ((SSLSocket) sock).startHandshake();
+                } finally {
+                    if (wd != null) wd.cancel(false);
+                }
             }
             BufferedInputStream in = new BufferedInputStream(sock.getInputStream(), 8192);
             OutputStream out = sock.getOutputStream();
@@ -869,7 +883,7 @@ public class WebServer {
                             .put("pinEnabled", core.hasWebPin()).put("org", AppCore.ORG), clearSid);
                     return;
                 }
-                JSONObject info = buildInfoJson();
+                JSONObject info = buildInfoJson(session);
                 info.put("needWebLogin", false);
                 info.put("webStaff", webStaffJson(session));
                 sendJson(out, 200, info);
@@ -1034,9 +1048,10 @@ public class WebServer {
             }
 
             if ("POST".equals(req.method) && "/api/shift/handover".equals(req.path)) {
+                if (!requireAdmin(session, out)) return;
                 String prev = core.currentShift();
                 String next = core.handoverShift(session.name, req.clientIp);
-                JSONObject info = buildInfoJson();
+                JSONObject info = buildInfoJson(session);
                 info.put("needWebLogin", false);
                 info.put("webStaff", webStaffJson(session));
                 sendJson(out, 200, new JSONObject()
@@ -1061,6 +1076,7 @@ public class WebServer {
             }
 
             if ("POST".equals(req.method) && "/api/report/cash-float".equals(req.path)) {
+                if (!requireAdmin(session, out)) return;
                 JSONObject j = bodyJson(req, in, sock, MAX_BODY_BYTES);
                 int cf = Math.max(0, Math.min(1000000, j.optInt("cashFloat", 0)));
                 core.setCashFloat(cf);
@@ -1076,9 +1092,16 @@ public class WebServer {
                 String shiftFilter = allMode ? "" : j.optString("shift", "").trim();
                 if (!allMode && shiftFilter.length() == 0) shiftFilter = core.currentShift();
                 String terminalFilter = j.optString("terminal", "").trim();
-                int openFloat = j.has("cashFloat") ? Math.max(0, Math.min(1000000, j.optInt("cashFloat", core.cashFloat()))) : core.cashFloat();
+                int openFloat = core.cashFloat();
+                if (session.isAdmin() && j.has("cashFloat")) {
+                    int reqFloat = Math.max(0, Math.min(1000000, j.optInt("cashFloat", openFloat)));
+                    if (reqFloat != openFloat) {
+                        core.setCashFloat(reqFloat);
+                        core.audit(session.name, req.clientIp, "CASH_FLOAT", "列印報表更新開攤零用金為 $" + reqFloat);
+                    }
+                    openFloat = reqFloat;
+                }
                 int countedCash = j.has("countedCash") && !j.isNull("countedCash") ? j.optInt("countedCash", -1) : -1;
-                if (j.has("cashFloat")) core.setCashFloat(openFloat);
                 AppCore.Report rep = core.buildShiftReport(shiftFilter, terminalFilter);
                 int rc = core.printReport(rep, session.name, openFloat, countedCash);
                 String note = core.printer.consumeLastPrintNote();
@@ -1092,22 +1115,25 @@ public class WebServer {
             }
 
             if ("GET".equals(req.method) && "/api/export/orders.csv".equals(req.path)) {
+                if (!requireAdmin(session, out)) return;
                 String fn = "SITCON2027_紀念品訂單_" + new SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(new Date()) + ".csv";
                 sendCsv(out, fn, core.buildAllOrdersCsv());
                 return;
             }
             if ("GET".equals(req.method) && "/api/export/report.csv".equals(req.path)) {
+                if (!requireAdmin(session, out)) return;
                 String mode = safe(req.query.get("mode"));
                 boolean allMode = "all".equals(mode);
                 String shiftFilter = allMode ? "" : safe(req.query.get("shift"));
                 if (!allMode && shiftFilter.length() == 0) shiftFilter = core.currentShift();
                 String terminalFilter = safe(req.query.get("terminal"));
                 AppCore.Report rep = core.buildShiftReport(shiftFilter, terminalFilter);
-                String tag = (allMode ? "ALL" : shiftFilter) + (terminalFilter.length() > 0 ? ("_" + terminalFilter) : "");
+                String tag = AppCore.sanitizeFileTag((allMode ? "ALL" : shiftFilter) + (terminalFilter.length() > 0 ? ("_" + terminalFilter) : ""));
                 sendCsv(out, "SITCON2027_紀念品明細_" + tag + ".csv", core.buildDetailCsv(rep.all));
                 return;
             }
             if ("GET".equals(req.method) && "/api/export/staff.csv".equals(req.path)) {
+                if (!requireAdmin(session, out)) return;
                 sendCsv(out, "SITCON2027_攤位工作人員.csv", core.buildStaffCsv());
                 return;
             }
@@ -1123,6 +1149,7 @@ public class WebServer {
             }
 
             if ("GET".equals(req.method) && "/api/printer/bt-devices".equals(req.path)) {
+                if (!requireAdmin(session, out)) return;
                 List<EscPosBtPrinter.PairedDevice> list = core.printer.listPairedBtDevices();
                 JSONArray arr = new JSONArray();
                 for (EscPosBtPrinter.PairedDevice d : list) arr.put(new JSONObject().put("name", d.name).put("address", d.address));
@@ -1201,7 +1228,7 @@ public class WebServer {
                                 msg = "收執聯已印出，存根聯失敗：" + Printer.explain(rc2);
                             }
                         } catch (Exception se) {
-                            msg = "收執聯已印出，存根聯失敗：" + se.getMessage();
+                            msg = "收執聯已印出，存根聯列印失敗";
                         }
                     } else {
                         needStubPrompt = true;
@@ -1338,7 +1365,13 @@ public class WebServer {
                     return;
                 }
                 // 所有標頭、時間窗與 Nonce 格式驗證通過後，才讀取請求內容並驗算 HMAC 簽章
-                byte[] bodyBytes = ensureBodyRead(req, in, sock, MAX_BODY_BYTES);
+                byte[] bodyBytes;
+                try {
+                    bodyBytes = ensureBodyRead(req, in, sock, MAX_BODY_BYTES);
+                } catch (HttpStatusException he) {
+                    if (he.status == 408 || he.status == 400) recordExtAuthFailure(req.clientIp);
+                    throw he;
+                }
                 if (!core.verifyExtHmacSignature(req.method, req.rawTarget, xTs, xNonce, bodyBytes, xSig)) {
                     long nextLock = recordExtAuthFailure(req.clientIp);
                     if (nextLock > 0) {
@@ -1426,8 +1459,8 @@ public class WebServer {
                     .put("ok", true)
                     .put("appVersion", AppCore.APP_VERSION)
                     .put("latestEventId", core.db.latestSyncEventId())
-                    .put("todayStats", statsJson(todayStats))
-                    .put("allStats", statsJson(allStats))
+                    .put("todayStats", new JSONObject().put("total", todayStats.total).put("count", todayStats.count))
+                    .put("allStats", new JSONObject().put("total", allStats.total).put("count", allStats.count))
                     .put("byCategory", catArr));
             return;
         }
@@ -1476,20 +1509,13 @@ public class WebServer {
 
         if ("POST".equals(req.method) && "/api/v1/inventory/adjust".equals(req.path)) {
             if (!requireExtScope(out, "inventory:write")) return;
-            JSONObject j = bodyJson(req, in, sock, MAX_BODY_BYTES);
+            final JSONObject j = bodyJson(req, in, sock, MAX_BODY_BYTES);
             String idempKey = extractExtIdempotencyKey(req, j);
             String idempScopeKey = idempKey.length() > 0 ? ("adj:" + idempKey) : "";
             String reqHash = idempKey.length() > 0 ? AppCore.sha256Hex(req.body) : "";
-            if (idempScopeKey.length() > 0) {
-                String cached = core.checkExtIdempotency(idempScopeKey, reqHash);
-                if (cached != null) {
-                    sendJson(out, 200, new JSONObject(cached).put("deduplicated", true));
-                    return;
-                }
-            }
-            String reason = j.optString("reason", "").trim();
-            if (reason.length() > 120) reason = reason.substring(0, 120);
-            List<AppCore.StockAdjustment> adjs = new ArrayList<AppCore.StockAdjustment>();
+            final String reasonRaw = j.optString("reason", "").trim();
+            final String reason = reasonRaw.length() > 120 ? reasonRaw.substring(0, 120) : reasonRaw;
+            final List<AppCore.StockAdjustment> adjs = new ArrayList<AppCore.StockAdjustment>();
             if (j.has("adjustments")) {
                 JSONArray arr = j.getJSONArray("adjustments");
                 for (int i = 0; i < arr.length(); i++) {
@@ -1511,54 +1537,55 @@ public class WebServer {
                         j.optString("cat", ""), j.optString("name", ""), j.optString("sku", ""),
                         j.getInt("delta"), expRem, expLim));
             }
-            List<Db.Line> updated = core.extAdjustInventoryBatch(adjs, reason, req.clientIp);
-            Map<String, Integer> soldMap = core.soldCountsCached();
-            JSONArray outArr = new JSONArray();
-            for (Db.Line it : updated) outArr.put(extInventoryItemJson(it, soldMap));
-            JSONObject resp = new JSONObject()
-                    .put("ok", true)
-                    .put("deduplicated", false)
-                    .put("latestEventId", core.db.latestSyncEventId())
-                    .put("updated", outArr);
-            if (idempScopeKey.length() > 0) core.saveExtIdempotency(idempScopeKey, reqHash, resp.toString());
-            sendJson(out, 200, resp);
+            final String clientIp = req.clientIp;
+            String respStr = core.runExtIdempotentLocked(idempScopeKey, reqHash, new AppCore.ExtIdempAction() {
+                @Override public String execute() throws Exception {
+                    List<Db.Line> updated = core.extAdjustInventoryBatch(adjs, reason, clientIp);
+                    Map<String, Integer> soldMap = core.soldCountsCached();
+                    JSONArray outArr = new JSONArray();
+                    for (Db.Line it : updated) outArr.put(extInventoryItemJson(it, soldMap));
+                    return new JSONObject()
+                            .put("ok", true)
+                            .put("deduplicated", false)
+                            .put("latestEventId", core.db.latestSyncEventId())
+                            .put("updated", outArr).toString();
+                }
+            });
+            sendJson(out, 200, new JSONObject(respStr));
             return;
         }
 
         if ("PUT".equals(req.method) && "/api/v1/inventory/item".equals(req.path)) {
             if (!requireExtScope(out, "inventory:write")) return;
-            JSONObject j = bodyJson(req, in, sock, MAX_BODY_BYTES);
+            final JSONObject j = bodyJson(req, in, sock, MAX_BODY_BYTES);
             String idempKey = extractExtIdempotencyKey(req, j);
             String idempScopeKey = idempKey.length() > 0 ? ("item:" + idempKey) : "";
             String reqHash = idempKey.length() > 0 ? AppCore.sha256Hex(req.body) : "";
-            if (idempScopeKey.length() > 0) {
-                String cached = core.checkExtIdempotency(idempScopeKey, reqHash);
-                if (cached != null) {
-                    sendJson(out, 200, new JSONObject(cached).put("deduplicated", true));
-                    return;
+            final Integer priceOpt = j.has("price") && !j.isNull("price") ? Integer.valueOf(j.getInt("price")) : null;
+            final Integer stockLimitOpt = j.has("stockLimit") && !j.isNull("stockLimit") ? Integer.valueOf(j.getInt("stockLimit")) : null;
+            final Integer remainingOpt = j.has("remaining") && !j.isNull("remaining") ? Integer.valueOf(j.getInt("remaining")) : null;
+            final Integer perBadgeOpt = j.has("perBadgeLimit") && !j.isNull("perBadgeLimit") ? Integer.valueOf(j.getInt("perBadgeLimit")) : null;
+            final Integer expRemOpt = j.has("expectedRemaining") && !j.isNull("expectedRemaining") ? Integer.valueOf(j.getInt("expectedRemaining")) : null;
+            final Integer expLimOpt = j.has("expectedStockLimit") && !j.isNull("expectedStockLimit") ? Integer.valueOf(j.getInt("expectedStockLimit")) : null;
+            final boolean unlimited = j.optBoolean("unlimited", false);
+            final boolean createIfMissing = j.optBoolean("createIfMissing", false);
+            final String clientIp = req.clientIp;
+            String respStr = core.runExtIdempotentLocked(idempScopeKey, reqHash, new AppCore.ExtIdempAction() {
+                @Override public String execute() throws Exception {
+                    Db.Line updated = core.extUpsertInventoryItem(
+                            j.optString("cat", ""), j.optString("name", ""),
+                            j.has("sku") ? j.optString("sku", "") : null,
+                            priceOpt, stockLimitOpt, remainingOpt, unlimited, createIfMissing,
+                            perBadgeOpt, expRemOpt, expLimOpt, clientIp);
+                    Map<String, Integer> soldMap = core.soldCountsCached();
+                    return new JSONObject()
+                            .put("ok", true)
+                            .put("deduplicated", false)
+                            .put("latestEventId", core.db.latestSyncEventId())
+                            .put("item", extInventoryItemJson(updated, soldMap)).toString();
                 }
-            }
-            Integer priceOpt = j.has("price") && !j.isNull("price") ? Integer.valueOf(j.getInt("price")) : null;
-            Integer stockLimitOpt = j.has("stockLimit") && !j.isNull("stockLimit") ? Integer.valueOf(j.getInt("stockLimit")) : null;
-            Integer remainingOpt = j.has("remaining") && !j.isNull("remaining") ? Integer.valueOf(j.getInt("remaining")) : null;
-            Integer perBadgeOpt = j.has("perBadgeLimit") && !j.isNull("perBadgeLimit") ? Integer.valueOf(j.getInt("perBadgeLimit")) : null;
-            Integer expRemOpt = j.has("expectedRemaining") && !j.isNull("expectedRemaining") ? Integer.valueOf(j.getInt("expectedRemaining")) : null;
-            Integer expLimOpt = j.has("expectedStockLimit") && !j.isNull("expectedStockLimit") ? Integer.valueOf(j.getInt("expectedStockLimit")) : null;
-            boolean unlimited = j.optBoolean("unlimited", false);
-            boolean createIfMissing = j.optBoolean("createIfMissing", false);
-            Db.Line updated = core.extUpsertInventoryItem(
-                    j.optString("cat", ""), j.optString("name", ""),
-                    j.has("sku") ? j.optString("sku", "") : null,
-                    priceOpt, stockLimitOpt, remainingOpt, unlimited, createIfMissing,
-                    perBadgeOpt, expRemOpt, expLimOpt, req.clientIp);
-            Map<String, Integer> soldMap = core.soldCountsCached();
-            JSONObject resp = new JSONObject()
-                    .put("ok", true)
-                    .put("deduplicated", false)
-                    .put("latestEventId", core.db.latestSyncEventId())
-                    .put("item", extInventoryItemJson(updated, soldMap));
-            if (idempScopeKey.length() > 0) core.saveExtIdempotency(idempScopeKey, reqHash, resp.toString());
-            sendJson(out, 200, resp);
+            });
+            sendJson(out, 200, new JSONObject(respStr));
             return;
         }
 
@@ -1568,15 +1595,8 @@ public class WebServer {
             String idempKey = extractExtIdempotencyKey(req, j);
             String idempScopeKey = idempKey.length() > 0 ? ("cat:" + idempKey) : "";
             String reqHash = idempKey.length() > 0 ? AppCore.sha256Hex(req.body) : "";
-            if (idempScopeKey.length() > 0) {
-                String cached = core.checkExtIdempotency(idempScopeKey, reqHash);
-                if (cached != null) {
-                    sendJson(out, 200, new JSONObject(cached).put("deduplicated", true));
-                    return;
-                }
-            }
             JSONArray cArr = j.getJSONArray("categories");
-            List<AppCore.Category> cats = new ArrayList<AppCore.Category>();
+            final List<AppCore.Category> cats = new ArrayList<AppCore.Category>();
             for (int i = 0; i < cArr.length(); i++) {
                 JSONObject cObj = cArr.getJSONObject(i);
                 AppCore.Category c = new AppCore.Category();
@@ -1593,14 +1613,18 @@ public class WebServer {
                 }
                 cats.add(c);
             }
-            int itemCount = core.extReplaceCatalog(cats, req.clientIp);
-            JSONObject resp = new JSONObject()
-                    .put("ok", true)
-                    .put("deduplicated", false)
-                    .put("itemCount", itemCount)
-                    .put("latestEventId", core.db.latestSyncEventId());
-            if (idempScopeKey.length() > 0) core.saveExtIdempotency(idempScopeKey, reqHash, resp.toString());
-            sendJson(out, 200, resp);
+            final String clientIp = req.clientIp;
+            String respStr = core.runExtIdempotentLocked(idempScopeKey, reqHash, new AppCore.ExtIdempAction() {
+                @Override public String execute() throws Exception {
+                    int itemCount = core.extReplaceCatalog(cats, clientIp);
+                    return new JSONObject()
+                            .put("ok", true)
+                            .put("deduplicated", false)
+                            .put("itemCount", itemCount)
+                            .put("latestEventId", core.db.latestSyncEventId()).toString();
+                }
+            });
+            sendJson(out, 200, new JSONObject(respStr));
             return;
         }
 
@@ -1622,31 +1646,28 @@ public class WebServer {
             String idempKey = extractExtIdempotencyKey(req, j);
             String idempScopeKey = idempKey.length() > 0 ? ("cp:" + idempKey) : "";
             String reqHash = idempKey.length() > 0 ? AppCore.sha256Hex(req.body) : "";
-            if (idempScopeKey.length() > 0) {
-                String cached = core.checkExtIdempotency(idempScopeKey, reqHash);
-                if (cached != null) {
-                    sendJson(out, 200, new JSONObject(cached).put("deduplicated", true));
-                    return;
-                }
-            }
-            List<AppCore.Coupon> incoming = new ArrayList<AppCore.Coupon>();
+            final List<AppCore.Coupon> incoming = new ArrayList<AppCore.Coupon>();
             if (j.has("coupons")) {
                 JSONArray arr = j.getJSONArray("coupons");
                 for (int i = 0; i < arr.length(); i++) incoming.add(parseExtCouponJson(arr.getJSONObject(i)));
             } else {
                 incoming.add(parseExtCouponJson(j));
             }
-            List<AppCore.Coupon> saved = core.extUpsertCoupons(incoming, req.clientIp);
-            Map<String, Integer> usage = core.couponUsageCached();
-            JSONArray outArr = new JSONArray();
-            for (AppCore.Coupon c : saved) outArr.put(extCouponJson(c, usage));
-            JSONObject resp = new JSONObject()
-                    .put("ok", true)
-                    .put("deduplicated", false)
-                    .put("latestEventId", core.db.latestSyncEventId())
-                    .put("coupons", outArr);
-            if (idempScopeKey.length() > 0) core.saveExtIdempotency(idempScopeKey, reqHash, resp.toString());
-            sendJson(out, 200, resp);
+            final String clientIp = req.clientIp;
+            String respStr = core.runExtIdempotentLocked(idempScopeKey, reqHash, new AppCore.ExtIdempAction() {
+                @Override public String execute() throws Exception {
+                    List<AppCore.Coupon> saved = core.extUpsertCoupons(incoming, clientIp);
+                    Map<String, Integer> usage = core.couponUsageCached();
+                    JSONArray outArr = new JSONArray();
+                    for (AppCore.Coupon c : saved) outArr.put(extCouponJson(c, usage));
+                    return new JSONObject()
+                            .put("ok", true)
+                            .put("deduplicated", false)
+                            .put("latestEventId", core.db.latestSyncEventId())
+                            .put("coupons", outArr).toString();
+                }
+            });
+            sendJson(out, 200, new JSONObject(respStr));
             return;
         }
 
@@ -1713,11 +1734,16 @@ public class WebServer {
                         || ("coupons".equals(ev.scope) && canCp);
                 if (!allowed) continue;
                 JSONObject payload = new JSONObject(ev.payloadJson);
+                payload.remove("badgeUid");
                 if ("ORDER_CREATED".equals(ev.type) || "ORDER_VOIDED".equals(ev.type)) {
                     if (!canInv) payload.remove("items");
                     if (!canCp) {
                         payload.remove("couponCode");
                         payload.remove("discount");
+                    }
+                    if ("ORDER_CREATED".equals(ev.type) && core.extApiGameBridgeEnabled()) {
+                        String ephUid = core.getEphemeralBadgeUid(ev.id);
+                        if (ephUid.length() == 14) payload.put("badgeUid", ephUid);
                     }
                 }
                 outArr.put(new JSONObject()
@@ -1883,7 +1909,10 @@ public class WebServer {
             String sku = o.optString("sku", "").trim();
             int price = o.optInt("price", -1);
             int qty = o.optInt("qty", 0);
-            if ((ln.length() == 0 && sku.length() == 0) || price < 0 || qty <= 0) continue;
+            if ((ln.length() == 0 && sku.length() == 0) || price < 0 || qty <= 0) {
+                sendJson(out, 400, errJson("第 " + (i + 1) + " 筆商品列格式或數量無效", "INVALID_LINE"));
+                return;
+            }
             lines.add(new Db.Line(cat, ln, price, qty, -1, 0, sku));
         }
         AppCore.CheckoutOutcome outcome = core.createOrderAtomic(
@@ -1963,6 +1992,11 @@ public class WebServer {
     }
 
     private JSONObject buildInfoJson() throws Exception {
+        return buildInfoJson(null);
+    }
+
+    private JSONObject buildInfoJson(AppCore.WebSession session) throws Exception {
+        boolean isAdm = (session == null || session.isAdmin());
         JSONArray methods = new JSONArray();
         for (String m : AppCore.METHODS) methods.put(m);
 
@@ -2014,13 +2048,13 @@ public class WebServer {
                 .put("needPin", false)
                 .put("pinEnabled", core.hasWebPin())
                 .put("webTlsActive", isTlsActive())
-                .put("tlsFingerprint", isTlsActive() ? core.getTlsFingerprintColon() : "")
+                .put("tlsFingerprint", (isAdm && isTlsActive()) ? core.getTlsFingerprintColon() : "")
                 .put("webHasAllowlist", core.webIpAllowlist().length() > 0)
                 .put("extApiEnabled", core.extApiEnabled())
                 .put("extApiHasKey", core.hasExtApiKey())
                 .put("extApiRequireHmac", core.extApiRequireHmac())
                 .put("extApiGameBridge", core.extApiGameBridgeEnabled())
-                .put("extApiScopes", new JSONArray(core.extScopeList()))
+                .put("extApiScopes", isAdm ? new JSONArray(core.extScopeList()) : new JSONArray())
                 .put("extApiHasAllowlist", core.extApiAllowlist().length() > 0)
                 .put("org", AppCore.ORG)
                 .put("prefix", core.prefix())
@@ -2040,10 +2074,11 @@ public class WebServer {
                 .put("nb55Terminal", core.nb55TerminalName())
                 .put("availableShifts", new JSONArray(core.availableShifts()))
                 .put("availableTerminals", new JSONArray(core.availableTerminals()))
-                .put("staffList", staffArr)
-                .put("staffRaw", core.sp.getString("staff_list", ""))
+                .put("staffList", isAdm ? staffArr : new JSONArray())
+                .put("staffRaw", isAdm ? core.sp.getString("staff_list", "") : "")
                 .put("staffCount", core.db.staffCount())
                 .put("boundCardCount", core.db.boundCardCount())
+                .put("adminCardCount", core.db.adminCardCount())
                 .put("printer", buildPrinterJson())
                 .put("todayStats", statsJson(todayStats))
                 .put("allStats", statsJson(allStats));
@@ -2259,7 +2294,7 @@ public class WebServer {
             sendJson(out, 200, new JSONObject().put("ok", true).put("changed", false).put("rev", snap.rev));
             return;
         }
-        JSONObject info = buildInfoJson();
+        JSONObject info = buildInfoJson(latestSess);
         info.put("needWebLogin", false);
         info.put("webStaff", webStaffJson(latestSess));
         sendJson(out, 200, new JSONObject()
@@ -2446,7 +2481,7 @@ public class WebServer {
         h.append("Cross-Origin-Resource-Policy: same-origin\r\n");
         h.append("Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()\r\n");
         if (tlsActive) {
-            h.append("Strict-Transport-Security: max-age=31536000\r\n");
+            h.append("Strict-Transport-Security: max-age=86400\r\n");
         }
         h.append("Connection: close\r\n");
         if (extra != null) {
