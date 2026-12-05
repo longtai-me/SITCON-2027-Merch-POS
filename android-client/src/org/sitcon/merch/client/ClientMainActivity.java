@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -25,6 +26,8 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -180,9 +183,37 @@ public class ClientMainActivity extends Activity {
         rootLayout.setOrientation(LinearLayout.VERTICAL);
         rootLayout.setBackgroundColor(C_BG);
         setContentView(rootLayout);
+        applyLightSystemBars();
 
         renderConnectScreen();
         startDiscovery();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyLightSystemBars() {
+        Window win = getWindow();
+        if (win == null) return;
+        win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        win.setStatusBarColor(C_CARD);
+        win.setNavigationBarColor(C_CARD);
+        if (Build.VERSION.SDK_INT >= 30) {
+            View decor = win.getDecorView();
+            if (decor != null) {
+                WindowInsetsController ctrl = decor.getWindowInsetsController();
+                if (ctrl != null) {
+                    int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    ctrl.setSystemBarsAppearance(flags, flags);
+                }
+            }
+        } else {
+            View decor = win.getDecorView();
+            if (decor != null) {
+                decor.setSystemUiVisibility(decor.getSystemUiVisibility()
+                        | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                        | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            }
+        }
     }
 
     @Override
@@ -1281,15 +1312,16 @@ public class ClientMainActivity extends Activity {
             for (int i = 0; i < activeItems.length(); i += 2) {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setBaselineAligned(false);
                 LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 rlp.bottomMargin = dp(10);
-                row.addView(buildProductCard(activeItems.optJSONObject(i)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+                row.addView(buildProductCard(activeItems.optJSONObject(i)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 View spacer = new View(this);
-                row.addView(spacer, new LinearLayout.LayoutParams(dp(10), 1));
+                row.addView(spacer, new LinearLayout.LayoutParams(dp(10), dp(1)));
                 if (i + 1 < activeItems.length()) {
-                    row.addView(buildProductCard(activeItems.optJSONObject(i + 1)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+                    row.addView(buildProductCard(activeItems.optJSONObject(i + 1)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 } else {
-                    row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+                    row.addView(new View(this), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 }
                 grid.addView(row, rlp);
             }
@@ -1353,6 +1385,7 @@ public class ClientMainActivity extends Activity {
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
+        card.setMinimumHeight(dp(96));
         card.setPadding(dp(12), dp(10), dp(12), dp(10));
         card.setBackground(roundBg(C_CARD, 14, inQty > 0 ? C_ACCENT : C_BORDER));
         card.setAlpha(soldOut ? 0.5f : 1f);
@@ -1575,7 +1608,9 @@ public class ClientMainActivity extends Activity {
                 });
             }
         });
-        cpRow.addView(btnCp);
+        LinearLayout.LayoutParams cpBtnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cpBtnLp.leftMargin = dp(8);
+        cpRow.addView(btnCp, cpBtnLp);
         box.addView(cpRow);
 
         // NFC Attendee Badge
@@ -1642,6 +1677,10 @@ public class ClientMainActivity extends Activity {
         for (int ci = 0; ci < chipLabels.length; ci++) {
             final int addV = chipVals[ci];
             Button cb = smallBtn(chipLabels[ci], C_BG, C_TEXT);
+            cb.setSingleLine(true);
+            cb.setEllipsize(TextUtils.TruncateAt.END);
+            cb.setTextSize(11);
+            cb.setPadding(dp(4), dp(7), dp(4), dp(7));
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             if (ci > 0) clp.leftMargin = dp(4);
             cb.setOnClickListener(new View.OnClickListener() {
@@ -1922,6 +1961,8 @@ public class ClientMainActivity extends Activity {
 
         // Search row
         LinearLayout sRow = hRow();
+        LinearLayout.LayoutParams sRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sRowLp.bottomMargin = dp(10);
         final EditText etQ = inputField("搜尋單號、商品、備註、帳號或人員", orderSearchQuery, InputType.TYPE_CLASS_TEXT);
         sRow.addView(etQ, lpWeight(1));
         Button btnS = smallBtn("搜尋", C_ACCENT, Color.WHITE);
@@ -1931,8 +1972,10 @@ public class ClientMainActivity extends Activity {
                 loadOrdersBg();
             }
         });
-        sRow.addView(btnS);
-        body.addView(sRow);
+        LinearLayout.LayoutParams sBtnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sBtnLp.leftMargin = dp(8);
+        sRow.addView(btnS, sBtnLp);
+        body.addView(sRow, sRowLp);
 
         if (ordersJson != null) {
             JSONObject ss = ordersJson.optJSONObject("shiftStats");
@@ -1966,7 +2009,14 @@ public class ClientMainActivity extends Activity {
             body.addView(kpi);
 
             JSONArray arr = ordersJson.optJSONArray("orders");
-            if (arr != null) {
+            if (arr == null || arr.length() == 0) {
+                LinearLayout emptyCard = card();
+                TextView emptyTv = tv(orderSearchQuery.isEmpty() ? "尚無訂單紀錄" : ("查無符合「" + orderSearchQuery + "」的訂單"), 13, C_MUTED, false);
+                emptyTv.setGravity(Gravity.CENTER);
+                emptyTv.setPadding(0, dp(16), 0, dp(16));
+                emptyCard.addView(emptyTv);
+                body.addView(emptyCard);
+            } else {
                 for (int i = 0; i < arr.length(); i++) {
                     final JSONObject o = arr.optJSONObject(i);
                     LinearLayout oc = card();
@@ -2198,8 +2248,9 @@ public class ClientMainActivity extends Activity {
             final int cashTotal = reportJson.optInt("cashTotal", 0);
             sc.addView(fieldLabel("錢箱現金核對（開攤零用金 " + money(cashFloat) + " ＋ 現金應收 " + money(cashTotal) + " ＝ 應有 " + money(cashFloat + cashTotal) + "）"));
             if (isAdmin()) {
+                sc.addView(fieldLabel("開攤零用金（元）"));
                 LinearLayout flRow = hRow();
-                final EditText etFloat = inputField("開攤零用金", String.valueOf(cashFloat), InputType.TYPE_CLASS_NUMBER);
+                final EditText etFloat = inputField("輸入開攤零用金", String.valueOf(cashFloat), InputType.TYPE_CLASS_NUMBER);
                 flRow.addView(etFloat, lpWeight(1));
                 Button btnSaveFl = smallBtn("儲存零用金", C_ACCENT_SOFT, C_ACCENT);
                 btnSaveFl.setOnClickListener(new View.OnClickListener() {
@@ -2224,20 +2275,25 @@ public class ClientMainActivity extends Activity {
                         });
                     }
                 });
-                flRow.addView(btnSaveFl);
+                LinearLayout.LayoutParams flBtnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                flBtnLp.leftMargin = dp(8);
+                flRow.addView(btnSaveFl, flBtnLp);
                 sc.addView(flRow);
             }
-            final EditText etCounted = inputField("實點現金（選填）", repCountedText, InputType.TYPE_CLASS_NUMBER);
+            sc.addView(fieldLabel("實點現金（選填）"));
+            final EditText etCounted = inputField("輸入實點錢箱現金金額", repCountedText, InputType.TYPE_CLASS_NUMBER);
             sc.addView(etCounted);
 
             final int expectedDrawer = cashFloat + cashTotal;
             final TextView diffTv = tv("", 12, C_MUTED, true);
-            diffTv.setPadding(0, dp(4), 0, 0);
+            diffTv.setPadding(0, dp(6), 0, 0);
+            diffTv.setVisibility(View.GONE);
             final Runnable updateDiff = new Runnable() {
                 @Override public void run() {
                     String raw = repCountedText == null ? "" : repCountedText.trim();
                     if (raw.isEmpty()) {
                         diffTv.setText("");
+                        diffTv.setVisibility(View.GONE);
                         return;
                     }
                     int cVal = parseInt(raw, -1);
@@ -2245,8 +2301,10 @@ public class ClientMainActivity extends Activity {
                         int diff = cVal - expectedDrawer;
                         diffTv.setText(diff == 0 ? "現金溢短差：相符 ($0)" : (diff > 0 ? ("現金溢短差：溢收 +" + money(diff)) : ("現金溢短差：短少 " + money(diff))));
                         diffTv.setTextColor(diff == 0 ? C_ACCENT : (diff > 0 ? 0xFF2563EB : C_RED));
+                        diffTv.setVisibility(View.VISIBLE);
                     } else {
                         diffTv.setText("");
+                        diffTv.setVisibility(View.GONE);
                     }
                 }
             };
@@ -2485,6 +2543,8 @@ public class ClientMainActivity extends Activity {
         LinearLayout termCard = card();
         termCard.addView(tv("本機收銀台名稱", 15, C_TEXT, true));
         LinearLayout tRow = hRow();
+        LinearLayout.LayoutParams tRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tRowLp.topMargin = dp(8);
         final EditText etTerm = inputField("例如：Android-A台", terminalName, InputType.TYPE_CLASS_TEXT);
         tRow.addView(etTerm, lpWeight(1));
         Button btnSaveT = smallBtn("儲存", C_ACCENT, Color.WHITE);
@@ -2506,8 +2566,10 @@ public class ClientMainActivity extends Activity {
                 renderMainScreen();
             }
         });
-        tRow.addView(btnSaveT);
-        termCard.addView(tRow);
+        LinearLayout.LayoutParams tBtnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tBtnLp.leftMargin = dp(8);
+        tRow.addView(btnSaveT, tBtnLp);
+        termCard.addView(tRow, tRowLp);
         body.addView(termCard);
 
         // Per-terminal Printer Selector Card
@@ -2551,6 +2613,8 @@ public class ClientMainActivity extends Activity {
             prCard.addView(tv("主機狀態：" + pObj.optString("status", "--"), 12, C_MUTED, false));
         }
         Button btnTest = smallBtn("列印測試頁", C_ACCENT_SOFT, C_ACCENT);
+        LinearLayout.LayoutParams testLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        testLp.topMargin = dp(10);
         btnTest.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 netExec.execute(new Runnable() {
@@ -2569,15 +2633,13 @@ public class ClientMainActivity extends Activity {
                 });
             }
         });
-        prCard.addView(btnTest);
+        prCard.addView(btnTest, testLp);
         body.addView(prCard);
 
         // Display & Security card
         LinearLayout secCard = card();
         secCard.addView(tv("連線與裝置設定", 15, C_TEXT, true));
-        Switch swAwake = new Switch(this);
-        swAwake.setText("收銀時保持螢幕常亮");
-        swAwake.setChecked(keepAwake);
+        Switch swAwake = styledSwitch("收銀時保持螢幕常亮", keepAwake);
         swAwake.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
             @Override public void onCheckedChanged(android.widget.CompoundButton b, boolean isChecked) {
                 keepAwake = isChecked;
@@ -2588,10 +2650,13 @@ public class ClientMainActivity extends Activity {
         secCard.addView(swAwake);
         secCard.addView(tv("本機 NFC 狀態：" + (nfcAdapter == null ? "裝置不支援 NFC" : (nfcAdapter.isEnabled() ? "已開啟（直接靠背面感應名牌）" : "未開啟（請至系統設定開啟 NFC）")), 12, C_MUTED, false));
         if (!pinnedFp.isEmpty()) {
-            LinearLayout fpRow = hRow();
-            fpRow.setPadding(0, dp(4), 0, 0);
-            fpRow.addView(tv("TLS 指紋：" + pinnedFp, 10, C_MUTED, false), lpWeight(1));
-            Button btnClrFp = smallBtn("清除綁定", 0xFFFEE2E2, C_RED);
+            TextView fpTv = tv("TLS 指紋：" + pinnedFp, 11, C_MUTED, false);
+            fpTv.setTypeface(Typeface.MONOSPACE);
+            fpTv.setPadding(0, dp(8), 0, 0);
+            secCard.addView(fpTv);
+            Button btnClrFp = smallBtn("清除憑證綁定", 0xFFFEE2E2, C_RED);
+            LinearLayout.LayoutParams clrLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clrLp.topMargin = dp(6);
             btnClrFp.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     pinnedFp = "";
@@ -2601,8 +2666,7 @@ public class ClientMainActivity extends Activity {
                     renderMainScreen();
                 }
             });
-            fpRow.addView(btnClrFp);
-            secCard.addView(fpRow);
+            secCard.addView(btnClrFp, clrLp);
         }
         LinearLayout actRow = hRow();
         actRow.setPadding(0, dp(8), 0, 0);
@@ -2638,7 +2702,7 @@ public class ClientMainActivity extends Activity {
         // Receipt mode
         c.addView(fieldLabel("主機收執聯預設"));
         final String[] rModes = {"auto", "b1", "nb55"};
-        final String[] rLabels = {"自動（藍牙優先）", "藍牙", "NB55 內建"};
+        final String[] rLabels = {"自動(藍牙)", "藍牙", "NB55 內建"};
         String curMode = pObj != null ? pObj.optString("mode", "auto") : "auto";
         LinearLayout rRow = hRow();
         for (int i = 0; i < rModes.length; i++) {
@@ -2646,6 +2710,10 @@ public class ClientMainActivity extends Activity {
             final String lbl = rLabels[i];
             boolean sel = m.equals(curMode);
             Button b = smallBtn(lbl, sel ? C_ACCENT : C_BG, sel ? Color.WHITE : C_TEXT);
+            b.setSingleLine(true);
+            b.setEllipsize(TextUtils.TruncateAt.END);
+            b.setPadding(dp(6), dp(8), dp(6), dp(8));
+            b.setMinHeight(dp(36));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             if (i > 0) lp.leftMargin = dp(6);
             b.setOnClickListener(new View.OnClickListener() {
@@ -2666,6 +2734,10 @@ public class ClientMainActivity extends Activity {
             final String lbl = sLabels[i];
             boolean sel = m.equals(curStub);
             Button b = smallBtn(lbl, sel ? C_ACCENT : C_BG, sel ? Color.WHITE : C_TEXT);
+            b.setSingleLine(true);
+            b.setEllipsize(TextUtils.TruncateAt.END);
+            b.setPadding(dp(6), dp(8), dp(6), dp(8));
+            b.setMinHeight(dp(36));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             if (i > 0) lp.leftMargin = dp(4);
             b.setOnClickListener(new View.OnClickListener() {
@@ -2685,6 +2757,9 @@ public class ClientMainActivity extends Activity {
             final String lbl = dLabels[i];
             boolean sel = (dVal == curD);
             Button b = smallBtn(String.valueOf(dVal), sel ? C_ACCENT : C_BG, sel ? Color.WHITE : C_TEXT);
+            b.setSingleLine(true);
+            b.setPadding(dp(6), dp(8), dp(6), dp(8));
+            b.setMinHeight(dp(36));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             if (i > 0) lp.leftMargin = dp(4);
             b.setOnClickListener(new View.OnClickListener() {
@@ -2891,14 +2966,10 @@ public class ClientMainActivity extends Activity {
         LinearLayout c = card();
         c.addView(tv("商品目錄、折扣碼與收據設定（管理員）", 15, C_TEXT, true));
 
-        final Switch swStub = new Switch(this);
-        swStub.setText("雙聯出單（收執聯＋存根聯）");
-        swStub.setChecked(infoJson.optBoolean("stub", false));
+        final Switch swStub = styledSwitch("雙聯出單（收執聯＋存根聯）", infoJson.optBoolean("stub", false));
         c.addView(swStub);
 
-        final Switch swWm = new Switch(this);
-        swWm.setText("測試浮水印");
-        swWm.setChecked(infoJson.optBoolean("testWatermark", false));
+        final Switch swWm = styledSwitch("測試浮水印", infoJson.optBoolean("testWatermark", false));
         c.addView(swWm);
 
         c.addView(fieldLabel("單號前綴"));
@@ -2926,20 +2997,22 @@ public class ClientMainActivity extends Activity {
 
         LinearLayout catHd = hRow();
         catHd.setPadding(0, dp(10), 0, dp(4));
-        catHd.addView(tv("商品目錄與庫存", 12, C_MUTED, true), lpWeight(1));
-        final EditText etCatalog = inputField("分類,品名,單價[,庫存[,限領[,SKU]]]", infoJson.optString("catalogRaw", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        catHd.addView(tv("商品目錄與庫存（[分類] + 品名,單價,庫存,限領,SKU）", 12, C_MUTED, true), lpWeight(1));
+        final EditText etCatalog = inputField("[服飾]\n品名,單價[,庫存[,限領[,SKU]]]", infoJson.optString("catalogRaw", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         etCatalog.setMinLines(5);
         etCatalog.setTextSize(12);
         Button btnCatVisual = smallBtn("表格化新增／編輯", C_ACCENT_SOFT, C_ACCENT);
+        LinearLayout.LayoutParams catBtnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        catBtnLp.leftMargin = dp(8);
         btnCatVisual.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showVisualCatalogEditor(etCatalog); }
         });
-        catHd.addView(btnCatVisual);
+        catHd.addView(btnCatVisual, catBtnLp);
         c.addView(catHd);
         c.addView(etCatalog);
 
-        c.addView(fieldLabel("授權工作人員清單（每行：編號,姓名,admin/cashier）"));
-        final EditText etStaff = inputField("S01,小明,admin", infoJson.optString("staffRaw", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        c.addView(fieldLabel("授權工作人員工號清單（每行一個工號，留空不限制）"));
+        final EditText etStaff = inputField("例如：\nS01\nS02", infoJson.optString("staffRaw", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         etStaff.setMinLines(3);
         etStaff.setTextSize(12);
         c.addView(etStaff);
@@ -2984,13 +3057,24 @@ public class ClientMainActivity extends Activity {
     private void showVisualCatalogEditor(final EditText targetCatalogEdit) {
         final List<String[]> rows = new ArrayList<String[]>();
         String raw = targetCatalogEdit.getText().toString();
+        String curCat = "紀念品";
         for (String line : raw.split("\\r?\\n")) {
-            String t = line.trim();
+            String t = line.trim().replace('，', ',').replace('［', '[').replace('］', ']');
             if (t.isEmpty() || t.startsWith("#")) continue;
+            if (t.startsWith("[") && t.endsWith("]")) {
+                String c = t.substring(1, t.length() - 1).trim();
+                curCat = c.isEmpty() ? "紀念品" : c;
+                continue;
+            }
             String[] p = t.split(",", -1);
-            String[] r = new String[6];
-            for (int i = 0; i < 6; i++) r[i] = i < p.length ? p[i].trim() : "";
-            rows.add(r);
+            if (p.length < 2) continue;
+            String name = p[0].trim();
+            if (name.isEmpty()) continue;
+            String price = p[1].trim();
+            String stock = p.length > 2 ? p[2].trim() : "";
+            String perBadge = p.length > 3 ? p[3].trim() : "";
+            String sku = p.length > 4 ? p[4].trim().toUpperCase(Locale.US) : "";
+            rows.add(new String[]{curCat, name, price.isEmpty() ? "0" : price, stock, perBadge, sku});
         }
 
         ScrollView sv = new ScrollView(this);
@@ -3008,8 +3092,10 @@ public class ClientMainActivity extends Activity {
                     final String[] r = rows.get(i);
                     LinearLayout rowCard = card();
                     LinearLayout hd = hRow();
-                    hd.addView(tv((r[0].isEmpty() ? "未分類" : r[0]) + " · " + r[1] + " ($" + r[2] + ")", 13, C_TEXT, true), lpWeight(1));
+                    hd.addView(tv("[" + (r[0].isEmpty() ? "紀念品" : r[0]) + "] " + r[1] + " ($" + r[2] + ")", 13, C_TEXT, true), lpWeight(1));
                     Button bEdit = smallBtn("編輯", C_ACCENT_SOFT, C_ACCENT);
+                    LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    elp.leftMargin = dp(8);
                     bEdit.setOnClickListener(new View.OnClickListener() {
                         @Override public void onClick(View v) { showSingleCatalogRowDialog(r, rebuild[0]); }
                     });
@@ -3019,7 +3105,7 @@ public class ClientMainActivity extends Activity {
                     bDel.setOnClickListener(new View.OnClickListener() {
                         @Override public void onClick(View v) { rows.remove(idx); rebuild[0].run(); }
                     });
-                    hd.addView(bEdit);
+                    hd.addView(bEdit, elp);
                     hd.addView(bDel, dlp);
                     rowCard.addView(hd);
                     rowCard.addView(tv("庫存：" + (r[3].isEmpty() ? "不限" : r[3]) + " · 限領：" + (r[4].isEmpty() ? "不限" : r[4]) + (r[5].isEmpty() ? "" : (" · SKU:" + r[5])), 11, C_MUTED, false));
@@ -3028,7 +3114,8 @@ public class ClientMainActivity extends Activity {
                 Button bAdd = primaryBtn("＋ 新增一筆商品");
                 bAdd.setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View v) {
-                        final String[] nr = new String[]{"服飾", "", "100", "", "", ""};
+                        String lastCat = rows.isEmpty() ? "服飾" : rows.get(rows.size() - 1)[0];
+                        final String[] nr = new String[]{lastCat, "", "100", "", "", ""};
                         showSingleCatalogRowDialog(nr, new Runnable() {
                             @Override public void run() {
                                 if (!nr[1].trim().isEmpty()) rows.add(nr);
@@ -3047,17 +3134,38 @@ public class ClientMainActivity extends Activity {
                 .setView(sv)
                 .setPositiveButton("套用到目錄（記得按儲存）", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
-                        StringBuilder sb = new StringBuilder();
+                        LinkedHashMap<String, List<String>> groups = new LinkedHashMap<String, List<String>>();
                         for (String[] r : rows) {
-                            if (r[1].trim().isEmpty()) continue;
-                            if (sb.length() > 0) sb.append('\n');
-                            sb.append(r[0]).append(',').append(r[1]).append(',').append(r[2]);
-                            if (!r[3].isEmpty() || !r[4].isEmpty() || !r[5].isEmpty()) {
-                                sb.append(',').append(r[3]);
-                                if (!r[4].isEmpty() || !r[5].isEmpty()) {
-                                    sb.append(',').append(r[4]);
-                                    if (!r[5].isEmpty()) sb.append(',').append(r[5]);
-                                }
+                            String name = r[1] == null ? "" : r[1].trim().replace(",", " ");
+                            if (name.isEmpty()) continue;
+                            String cat = r[0] == null ? "" : r[0].trim().replace("[", "").replace("]", "");
+                            if (cat.isEmpty()) cat = "紀念品";
+                            int priceNum = Math.max(0, parseInt(r[2], 0));
+                            String stock = r[3] == null ? "" : r[3].trim();
+                            String perBadge = r[4] == null ? "" : r[4].trim();
+                            String sku = r[5] == null ? "" : r[5].trim().replace(",", "").toUpperCase(Locale.US);
+                            StringBuilder ln = new StringBuilder();
+                            ln.append(name).append(',').append(priceNum);
+                            if (!sku.isEmpty()) {
+                                ln.append(',').append(stock).append(',').append(perBadge).append(',').append(sku);
+                            } else if (!perBadge.isEmpty()) {
+                                ln.append(',').append(stock).append(',').append(perBadge);
+                            } else if (!stock.isEmpty()) {
+                                ln.append(',').append(stock);
+                            }
+                            List<String> list = groups.get(cat);
+                            if (list == null) {
+                                list = new ArrayList<String>();
+                                groups.put(cat, list);
+                            }
+                            list.add(ln.toString());
+                        }
+                        StringBuilder sb = new StringBuilder();
+                        for (Map.Entry<String, List<String>> entry : groups.entrySet()) {
+                            if (sb.length() > 0) sb.append("\n\n");
+                            sb.append('[').append(entry.getKey()).append(']');
+                            for (String itemLine : entry.getValue()) {
+                                sb.append('\n').append(itemLine);
                             }
                         }
                         targetCatalogEdit.setText(sb.toString());
@@ -3069,15 +3177,17 @@ public class ClientMainActivity extends Activity {
     }
 
     private void showSingleCatalogRowDialog(final String[] row, final Runnable onDone) {
+        ScrollView sv = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(10), dp(18), dp(6));
+        box.setPadding(dp(18), dp(10), dp(18), dp(12));
+        sv.addView(box);
         final EditText eCat = inputField("分類（例：服飾）", row[0], InputType.TYPE_CLASS_TEXT);
         final EditText eName = inputField("品名", row[1], InputType.TYPE_CLASS_TEXT);
         final EditText ePrice = inputField("單價", row[2], InputType.TYPE_CLASS_NUMBER);
         final EditText eStock = inputField("庫存上限（留空不限）", row[3], InputType.TYPE_CLASS_NUMBER);
         final EditText eLimit = inputField("每人限領（留空不限）", row[4], InputType.TYPE_CLASS_NUMBER);
-        final EditText eSku = inputField("SKU（選填）", row[5], InputType.TYPE_CLASS_TEXT);
+        final EditText eSku = inputField("SKU（選填）", row[5], InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
         box.addView(fieldLabel("分類")); box.addView(eCat);
         box.addView(fieldLabel("品名")); box.addView(eName);
         box.addView(fieldLabel("單價")); box.addView(ePrice);
@@ -3086,15 +3196,15 @@ public class ClientMainActivity extends Activity {
         box.addView(fieldLabel("SKU")); box.addView(eSku);
         new AlertDialog.Builder(this)
                 .setTitle(row[1].isEmpty() ? "新增商品" : ("編輯：" + row[1]))
-                .setView(box)
+                .setView(sv)
                 .setPositiveButton("確定", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
-                        row[0] = eCat.getText().toString().trim().replace(",", " ");
+                        row[0] = eCat.getText().toString().trim().replace("[", "").replace("]", "");
                         row[1] = eName.getText().toString().trim().replace(",", " ");
                         row[2] = ePrice.getText().toString().trim();
                         row[3] = eStock.getText().toString().trim();
                         row[4] = eLimit.getText().toString().trim();
-                        row[5] = eSku.getText().toString().trim().replace(",", "");
+                        row[5] = eSku.getText().toString().trim().replace(",", "").toUpperCase(Locale.US);
                         if (onDone != null) onDone.run();
                     }
                 })
@@ -3241,6 +3351,7 @@ public class ClientMainActivity extends Activity {
         b.setTextSize(15);
         b.setTypeface(null, Typeface.BOLD);
         b.setAllCaps(false);
+        b.setStateListAnimator(null);
         b.setBackground(roundBg(C_ACCENT, 12, 0));
         b.setPadding(dp(16), dp(12), dp(16), dp(12));
         return b;
@@ -3253,6 +3364,7 @@ public class ClientMainActivity extends Activity {
         b.setTextSize(12);
         b.setTypeface(null, Typeface.BOLD);
         b.setAllCaps(false);
+        b.setStateListAnimator(null);
         b.setMinimumHeight(0);
         b.setMinHeight(0);
         b.setMinimumWidth(0);
@@ -3260,6 +3372,22 @@ public class ClientMainActivity extends Activity {
         b.setBackground(roundBg(bg, 10, 0));
         b.setPadding(dp(12), dp(7), dp(12), dp(7));
         return b;
+    }
+
+    private Switch styledSwitch(String text, boolean checked) {
+        Switch sw = new Switch(this);
+        sw.setText(text);
+        sw.setTextColor(C_TEXT);
+        sw.setTextSize(14);
+        sw.setChecked(checked);
+        sw.setPadding(0, dp(8), 0, dp(8));
+        int[][] states = new int[][]{
+                new int[]{android.R.attr.state_checked},
+                new int[]{}
+        };
+        sw.setThumbTintList(new ColorStateList(states, new int[]{C_ACCENT, 0xFFF3F4F6}));
+        sw.setTrackTintList(new ColorStateList(states, new int[]{0xFFA7D39C, 0xFFD1D5DB}));
+        return sw;
     }
 
     private LinearLayout card() {
