@@ -397,9 +397,11 @@ public class EscPosBtPrinter {
         byte[] payload = encodeEscPosBitmap(bmp);
         IOException firstErr = null;
 
+        String wantAddr = savedAddress == null ? "" : savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
-                if (!isConnected()) {
+                boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
+                if (!isConnected() || addrMismatch) {
                     connect(savedAddress, cb);
                 }
                 sendB1HardwareDensity(density);

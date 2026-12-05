@@ -53,10 +53,16 @@ struct SettingsView: View {
                 }
 
                 // Printer Status Section
-                Section("NB55 遠端印表機") {
+                Section {
+                    Picker("本機指定出單機", selection: $store.printerTarget) {
+                        ForEach(store.availablePrinterTargets) { opt in
+                            Text(opt.label).tag(opt.id)
+                        }
+                    }
+
                     let p = store.info?.printer
                     HStack {
-                        Text("連線狀態")
+                        Text("主機連線狀態")
                         Spacer()
                         Label(
                             (p?.connected ?? false) ? (p?.status ?? "就緒") : (p?.status ?? "未連線"),
@@ -67,7 +73,7 @@ struct SettingsView: View {
                     }
                     if let summary = p?.routingSummary, !summary.isEmpty {
                         HStack {
-                            Text("出紙模式")
+                            Text("主機預設出紙")
                             Spacer()
                             Text(summary)
                                 .font(.caption)
@@ -89,6 +95,10 @@ struct SettingsView: View {
                         Label("列印測試頁", systemImage: "printer")
                     }
                     .disabled(store.isOffline)
+                } header: {
+                    Text("本機出單機與印表機")
+                } footer: {
+                    Text("每台收銀機（iPhone／iPad／網頁）皆可獨立指定出單機，例如 A 台印 NB55 內建、B 台印指定藍牙出單機，互不干擾。")
                 }
 
                 // Admin Tools

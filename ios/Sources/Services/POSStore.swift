@@ -26,6 +26,7 @@ final class POSStore: ObservableObject {
     private static let kServerURL = "sitcon_pos_server_url"
     private static let kPinnedFP = "sitcon_pos_pinned_fp"
     private static let kTerminalName = "sitcon_pos_terminal_name"
+    private static let kPrinterTarget = "sitcon_pos_printer_target"
     private static let kKeepAwake = "sitcon_pos_keep_awake"
 
     let api = POSAPIClient()
@@ -41,6 +42,9 @@ final class POSStore: ObservableObject {
     }
     @Published var terminalName: String {
         didSet { UserDefaults.standard.set(terminalName, forKey: Self.kTerminalName) }
+    }
+    @Published var printerTarget: String {
+        didSet { UserDefaults.standard.set(printerTarget, forKey: Self.kPrinterTarget) }
     }
     @Published var keepScreenAwake: Bool {
         didSet {
@@ -103,11 +107,13 @@ final class POSStore: ObservableObject {
         defaultName = UIDevice.current.userInterfaceIdiom == .pad ? "iPad-收銀台" : "iPhone-收銀台"
         #endif
         let savedTerm = UserDefaults.standard.string(forKey: Self.kTerminalName) ?? defaultName
+        let savedPrinterTarget = UserDefaults.standard.string(forKey: Self.kPrinterTarget) ?? "default"
         let savedAwake = UserDefaults.standard.object(forKey: Self.kKeepAwake) as? Bool ?? true
 
         self.serverURL = savedURL
         self.pinnedFingerprint = savedFP
         self.terminalName = savedTerm
+        self.printerTarget = savedPrinterTarget
         self.keepScreenAwake = savedAwake
 
         startPathMonitor()
@@ -174,6 +180,18 @@ final class POSStore: ObservableObject {
 
     var isAdmin: Bool {
         currentStaff.isAdmin
+    }
+
+    var availablePrinterTargets: [PrinterTargetOption] {
+        if let list = info?.printer?.availableTargets, !list.isEmpty {
+            return list
+        }
+        return [
+            PrinterTargetOption(id: "default", label: "跟隨主機預設"),
+            PrinterTargetOption(id: "nb55", label: "NB55 內建熱感印表機"),
+            PrinterTargetOption(id: "b1", label: "主機預設藍牙出單機"),
+            PrinterTargetOption(id: "none", label: "不出單（僅記帳）")
+        ]
     }
 
     var currentShift: String {
@@ -920,6 +938,7 @@ final class POSStore: ObservableObject {
             clientOrderId: activeClientOrderId,
             badgeUid: cleanBadge,
             terminal: terminalName.trimmingCharacters(in: .whitespacesAndNewlines),
+            printerTarget: printerTarget,
             paymentRef: cleanRef,
             transferAccount: cleanRef
         )
@@ -964,7 +983,7 @@ final class POSStore: ObservableObject {
 
     func printOrder(id: Int64, label: String) async -> Bool {
         do {
-            let res = try await api.printOrder(id: id, label: label)
+            let res = try await api.printOrder(id: id, label: label, printerTarget: printerTarget)
             markRequestSucceeded()
             if res.ok {
                 showToast(res.message ?? "已送出列印")
@@ -1002,7 +1021,7 @@ final class POSStore: ObservableObject {
 
     func voidOrder(id: Int64, reason: String, printReceipt: Bool) async -> Bool {
         do {
-            let res = try await api.voidOrder(id: id, reason: reason, print: printReceipt)
+            let res = try await api.voidOrder(id: id, reason: reason, print: printReceipt, printerTarget: printerTarget)
             markRequestSucceeded()
             if res.ok {
                 showToast(res.message ?? "已作廢訂單")
@@ -1063,7 +1082,8 @@ final class POSStore: ObservableObject {
                 shift: shift,
                 terminal: terminal,
                 cashFloat: isAdmin ? cashFloat : nil,
-                countedCash: countedCash
+                countedCash: countedCash,
+                printerTarget: printerTarget
             )
             markRequestSucceeded()
             if res.ok {
@@ -1134,7 +1154,7 @@ final class POSStore: ObservableObject {
 
     func runTestPrint() async {
         do {
-            let res = try await api.testPrint()
+            let res = try await api.testPrint(printerTarget: printerTarget)
             markRequestSucceeded()
             if res.ok {
                 showToast(res.message ?? "已送出測試頁")

@@ -157,6 +157,11 @@ struct CouponCheckResponse: Decodable {
     let error: String?
 }
 
+struct PrinterTargetOption: Decodable, Identifiable, Equatable {
+    let id: String
+    let label: String
+}
+
 struct PrinterStatus: Decodable, Equatable {
     let mode: String?
     let stubMode: String?
@@ -171,6 +176,7 @@ struct PrinterStatus: Decodable, Equatable {
     let status: String?
     let savedAddr: String?
     let savedName: String?
+    let availableTargets: [PrinterTargetOption]?
 }
 
 struct OrderStats: Decodable, Equatable {
@@ -213,6 +219,7 @@ struct CheckoutRequest: Encodable {
     let clientOrderId: String
     let badgeUid: String
     let terminal: String
+    let printerTarget: String
     let paymentRef: String
     let transferAccount: String
 }

@@ -30,6 +30,8 @@ public class Printer {
     public static final String MODE_NB55 = "nb55";
     public static final String MODE_BT = "b1";
     public static final String MODE_SAME = "same";
+    public static final String MODE_NONE = "none";
+    public static final String BT_TARGET_PREFIX = "bt:";
 
     private Context appCtx;
     private volatile boolean bound;
@@ -103,9 +105,28 @@ public class Printer {
         return "自動（B1優先）";
     }
 
+    public static String normalizeTarget(String raw) {
+        if (raw == null) return "";
+        String t = raw.trim();
+        if (t.length() == 0 || "default".equalsIgnoreCase(t) || MODE_SAME.equalsIgnoreCase(t)) return "";
+        String low = t.toLowerCase(java.util.Locale.US);
+        if (MODE_NONE.equals(low)) return MODE_NONE;
+        if (MODE_NB55.equals(low)) return MODE_NB55;
+        if (MODE_BT.equals(low) || "bt".equals(low)) return MODE_BT;
+        if (MODE_AUTO.equals(low)) return MODE_AUTO;
+        if (low.startsWith(BT_TARGET_PREFIX)) {
+            String mac = t.substring(BT_TARGET_PREFIX.length()).trim().toUpperCase(java.util.Locale.US).replace('-', ':');
+            if (mac.matches("([0-9A-F]{2}:){5}[0-9A-F]{2}")) {
+                return BT_TARGET_PREFIX + mac;
+            }
+        }
+        return "";
+    }
+
     public static String viaLabel(String via) {
         if (MODE_NB55.equals(via)) return "NB55 內建";
         if (MODE_BT.equals(via)) return "藍牙";
+        if (via != null && via.startsWith("bt_name:")) return via.substring("bt_name:".length());
         return "";
     }
 
@@ -349,13 +370,20 @@ public class Printer {
     }
 
     private void printViaBt(Bitmap bmp) throws Exception {
+        printViaBtAddress(bmp, getSavedBtAddress(), true);
+    }
+
+    private void printViaBtAddress(Bitmap bmp, String addr, boolean persistSaved) throws Exception {
         if (bt == null) throw new Exception("藍牙模組未初始化");
+        if (addr != null && addr.trim().length() > 0 && !isBondedBtAddress(addr)) {
+            throw new Exception("指定的藍牙印表機尚未於 NB55 系統藍牙配對");
+        }
         try {
-            bt.printBitmap(bmp, getSavedBtAddress(), getDensity(), null);
+            bt.printBitmap(bmp, addr, getDensity(), null);
         } catch (SecurityException se) {
             throw new Exception("尚未授予藍牙權限（請先到設定按「連線藍牙」授權）", se);
         }
-        if (bt.getDeviceAddress().length() > 0) {
+        if (persistSaved && bt.getDeviceAddress().length() > 0) {
             setSavedBtDevice(bt.getDeviceAddress(), bt.getDeviceName());
         }
         lastBtStatus = "線上就緒";
@@ -374,13 +402,22 @@ public class Printer {
         return printWithMode(bmp, getMode());
     }
 
-    /** 依指定模式（auto / nb55 / b1）印圖並出紙到撕紙口。回傳 0 成功。 */
+    /** 依指定模式或目標（auto / nb55 / b1 / bt:<MAC> / none）印圖並出紙到撕紙口。回傳 0 成功。 */
     public synchronized int printWithMode(Bitmap bmp, String modeOverride) throws Exception {
         lastPrintNote = "";
         lastPrintedVia = "";
-        String m = (modeOverride == null || modeOverride.length() == 0 || MODE_SAME.equals(modeOverride))
-                ? getMode()
-                : normalizeMode(modeOverride, false);
+        String normTarget = normalizeTarget(modeOverride);
+        if (MODE_NONE.equals(normTarget)) {
+            return 0;
+        }
+        if (normTarget.startsWith(BT_TARGET_PREFIX)) {
+            String mac = normTarget.substring(BT_TARGET_PREFIX.length());
+            printViaBtAddress(bmp, mac, false);
+            String dName = (bt != null && bt.getDeviceName().length() > 0) ? bt.getDeviceName() : mac;
+            lastPrintedVia = "bt_name:" + dName;
+            return 0;
+        }
+        String m = (normTarget.length() == 0) ? getMode() : normalizeMode(normTarget, false);
 
         if (MODE_NB55.equals(m)) {
             try {

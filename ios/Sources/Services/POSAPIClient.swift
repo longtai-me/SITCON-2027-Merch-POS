@@ -334,21 +334,23 @@ final class POSAPIClient {
         return data
     }
 
-    func printOrder(id: Int64, label: String) async throws -> PrintOrderResponse {
+    func printOrder(id: Int64, label: String, printerTarget: String = "default") async throws -> PrintOrderResponse {
         struct Body: Encodable {
             let id: Int64
             let label: String
+            let printerTarget: String
         }
-        return try await sendJSON(path: "/api/order/print", method: "POST", payload: Body(id: id, label: label), timeout: 15)
+        return try await sendJSON(path: "/api/order/print", method: "POST", payload: Body(id: id, label: label, printerTarget: printerTarget), timeout: 15)
     }
 
-    func voidOrder(id: Int64, reason: String, print: Bool) async throws -> VoidOrderResponse {
+    func voidOrder(id: Int64, reason: String, print: Bool, printerTarget: String = "default") async throws -> VoidOrderResponse {
         struct Body: Encodable {
             let id: Int64
             let reason: String
             let print: Bool
+            let printerTarget: String
         }
-        return try await sendJSON(path: "/api/order/void", method: "POST", payload: Body(id: id, reason: reason, print: print), timeout: 15)
+        return try await sendJSON(path: "/api/order/void", method: "POST", payload: Body(id: id, reason: reason, print: print, printerTarget: printerTarget), timeout: 15)
     }
 
     // MARK: - Reports & Shifts
@@ -372,18 +374,19 @@ final class POSAPIClient {
         return try await sendJSON(path: "/api/report/cash-float", method: "POST", payload: Body(cashFloat: cashFloat), timeout: 8)
     }
 
-    func printReport(mode: String, shift: String, terminal: String, cashFloat: Int?, countedCash: Int?) async throws -> PrintReportResponse {
+    func printReport(mode: String, shift: String, terminal: String, cashFloat: Int?, countedCash: Int?, printerTarget: String = "default") async throws -> PrintReportResponse {
         struct Body: Encodable {
             let mode: String
             let shift: String
             let terminal: String
             let cashFloat: Int?
             let countedCash: Int?
+            let printerTarget: String
         }
         return try await sendJSON(
             path: "/api/report/print",
             method: "POST",
-            payload: Body(mode: mode, shift: shift, terminal: terminal, cashFloat: cashFloat, countedCash: countedCash),
+            payload: Body(mode: mode, shift: shift, terminal: terminal, cashFloat: cashFloat, countedCash: countedCash, printerTarget: printerTarget),
             timeout: 18
         )
     }
@@ -407,8 +410,12 @@ final class POSAPIClient {
         return try await sendJSON(path: "/api/restock", method: "POST", payload: Body(cat: cat, name: name, delta: delta), timeout: 10)
     }
 
-    func testPrint(label: String = "收執聯") async throws -> TestPrintResponse {
-        try await sendJSON(path: "/api/printer/test", method: "POST", payload: ["label": label], timeout: 15)
+    func testPrint(label: String = "收執聯", printerTarget: String = "default") async throws -> TestPrintResponse {
+        struct Body: Encodable {
+            let label: String
+            let printerTarget: String
+        }
+        return try await sendJSON(path: "/api/printer/test", method: "POST", payload: Body(label: label, printerTarget: printerTarget), timeout: 15)
     }
 }
 

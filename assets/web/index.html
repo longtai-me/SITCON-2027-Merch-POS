@@ -1353,6 +1353,12 @@ dialog::backdrop {
             <div id="s-printer-status" class="hint" style="margin-top:0;margin-bottom:14px;"></div>
 
             <div class="field">
+              <label for="s-terminal-printer">本機收銀台指定出單機（各台獨立設定）</label>
+              <select id="s-terminal-printer" class="input"></select>
+              <div class="hint">僅影響目前這台收銀台（瀏覽器）的出單目標，不影響其他收銀台。</div>
+            </div>
+
+            <div class="field">
               <label>收執聯</label>
               <div class="seg-track" style="grid-template-columns:repeat(3,minmax(0,1fr));">
                 <button type="button" class="seg-btn pr-mode-btn" data-mode="auto">自動（藍牙優先）</button>
@@ -1736,6 +1742,7 @@ dialog::backdrop {
     repShift: '',
     repTerminal: '',
     terminalName: localStorage.getItem('sitcon_terminal') || '網頁收銀台',
+    printerTarget: localStorage.getItem('sitcon_printer_target') || 'default',
     repCashTotal: 0,
     previewOrderId: 0,
     previewBlobUrl: '',
@@ -2189,6 +2196,30 @@ dialog::backdrop {
     document.querySelectorAll('.pr-density-btn').forEach((b) => {
       b.classList.toggle('active', Number(b.dataset.density) === Number(p.density || 3));
     });
+
+    const selTp = $('s-terminal-printer');
+    if (selTp) {
+      const targets = (p.availableTargets && p.availableTargets.length)
+        ? p.availableTargets
+        : [
+            { id: 'default', label: `跟隨主機預設（${shortModeName(p.mode)}）` },
+            { id: 'nb55', label: 'NB55 內建熱感印表機' },
+            { id: 'b1', label: '主機預設藍牙出單機' },
+            { id: 'none', label: '不出單（僅記帳）' }
+          ];
+      const cur = state.printerTarget || 'default';
+      selTp.innerHTML = targets.map((t) => `<option value="${esc(t.id)}">${esc(t.label)}</option>`).join('');
+      const exists = targets.some((t) => t.id === cur);
+      selTp.value = exists ? cur : 'default';
+      if (!exists) {
+        state.printerTarget = 'default';
+        localStorage.setItem('sitcon_printer_target', 'default');
+      }
+      if (state.printerTarget && state.printerTarget !== 'default') {
+        const chosen = targets.find((t) => t.id === state.printerTarget);
+        if (chosen) $('top-printer-text').textContent = `本機：${chosen.label.replace(/^藍牙：/, '')}`;
+      }
+    }
 
     const rh = $('s-route-hint');
     if (rh) {
@@ -2702,7 +2733,7 @@ dialog::backdrop {
     if (!job) { $('dlg-print-retry').close(); return; }
     $('btn-retry-print').disabled = true;
     try {
-      const { data } = await api('/api/order/print', { method: 'POST', json: { id: job.id, label: job.label } });
+      const { data } = await api('/api/order/print', { method: 'POST', json: { id: job.id, label: job.label, printerTarget: state.printerTarget } });
       if (data.printer) updatePrinterUI(data.printer);
       if (!data.ok) {
         $('retry-desc').textContent = `訂單 ${job.no}「${job.label}」仍列印失敗：${data.error || '未知錯誤'}。請檢查紙張後再試。`;
@@ -2739,6 +2770,7 @@ dialog::backdrop {
         clientOrderId: state.pendingOrderKey,
         method: state.method,
         terminal: state.terminalName,
+        printerTarget: state.printerTarget,
         transferAccount,
         paymentRef: transferAccount,
         note: $('order-note').value.trim(),
@@ -2773,7 +2805,7 @@ dialog::backdrop {
         if (data.stub) {
           openStubDialog(ord.no, async () => {
             try {
-              const r = await api('/api/order/print', { method: 'POST', json: { id: ord.id, label: '存根聯' } });
+              const r = await api('/api/order/print', { method: 'POST', json: { id: ord.id, label: '存根聯', printerTarget: state.printerTarget } });
               if (r.data.printer) updatePrinterUI(r.data.printer);
               if (!r.data.ok) openPrintRetryDialog(ord.id, ord.no, '存根聯', r.data.error || '存根聯失敗');
               else toast(r.data.message || '存根聯已印出');
@@ -2952,7 +2984,7 @@ dialog::backdrop {
       }
     } else if (act === 'print') {
       const label = o.voided ? '作廢單' : '收執聯・補印';
-      const { data } = await api('/api/order/print', { method: 'POST', json: { id, label } });
+      const { data } = await api('/api/order/print', { method: 'POST', json: { id, label, printerTarget: state.printerTarget } });
       if (data.printer) updatePrinterUI(data.printer);
       if (!data.ok) toast(data.error || '補印失敗', true);
       else toast(data.message || '補印完成');
@@ -2970,7 +3002,7 @@ dialog::backdrop {
     if (!id) return;
     const o = state.orders.find((x) => x.id === id);
     const label = o && o.voided ? '作廢單' : '收執聯・補印';
-    const { data } = await api('/api/order/print', { method: 'POST', json: { id, label } });
+    const { data } = await api('/api/order/print', { method: 'POST', json: { id, label, printerTarget: state.printerTarget } });
     $('dlg-preview').close();
     if (data.printer) updatePrinterUI(data.printer);
     if (!data.ok) toast(data.error || '補印失敗', true);
@@ -2990,7 +3022,7 @@ dialog::backdrop {
     if (!id) return;
     const { data } = await api('/api/order/void', {
       method: 'POST',
-      json: { id, reason: $('void-reason').value.trim(), print: $('void-print').checked }
+      json: { id, reason: $('void-reason').value.trim(), print: $('void-print').checked, printerTarget: state.printerTarget }
     });
     $('dlg-void').close();
     if (!data.ok) { toast(data.error || '作廢失敗', true); return; }
@@ -3060,7 +3092,8 @@ dialog::backdrop {
         shift: state.repMode === 'all' ? '' : state.repShift,
         terminal: state.repTerminal,
         cashFloat: cf,
-        countedCash
+        countedCash,
+        printerTarget: state.printerTarget
       }
     });
     if (data.printer) updatePrinterUI(data.printer);
@@ -3520,14 +3553,24 @@ dialog::backdrop {
     toast('已中斷藍牙');
   });
 
+  if ($('s-terminal-printer')) {
+    $('s-terminal-printer').addEventListener('change', (e) => {
+      state.printerTarget = e.target.value || 'default';
+      localStorage.setItem('sitcon_printer_target', state.printerTarget);
+      if (state.info && state.info.printer) updatePrinterUI(state.info.printer);
+      const label = e.target.options[e.target.selectedIndex] ? e.target.options[e.target.selectedIndex].text : state.printerTarget;
+      toast(`本機出單機已設為：${label}`);
+    });
+  }
+
   $('btn-test-print').addEventListener('click', async () => {
-    const { data } = await api('/api/printer/test', { method: 'POST', json: { label: '收執聯' } });
+    const { data } = await api('/api/printer/test', { method: 'POST', json: { label: '收執聯', printerTarget: state.printerTarget } });
     if (data.printer) updatePrinterUI(data.printer);
     if (!data.ok) { toast(data.error || '測試列印失敗', true); return; }
     toast(data.message || '已列印測試收據');
     if (data.stub) {
       openStubDialog(data.no || 'TEST', async () => {
-        const r = await api('/api/printer/test', { method: 'POST', json: { label: '存根聯' } });
+        const r = await api('/api/printer/test', { method: 'POST', json: { label: '存根聯', printerTarget: state.printerTarget } });
         if (r.data.printer) updatePrinterUI(r.data.printer);
         if (!r.data.ok) toast(r.data.error || '存根聯失敗', true);
         else toast(r.data.message || '已列印測試存根聯');

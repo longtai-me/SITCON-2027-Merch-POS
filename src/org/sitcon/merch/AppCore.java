@@ -2427,22 +2427,37 @@ public class AppCore {
     }
 
     public int printOrder(Db.Order o, String label, String customFooter) throws Exception {
+        return printOrder(o, label, customFooter, null);
+    }
+
+    public int printOrder(Db.Order o, String label, String customFooter, String printerTarget) throws Exception {
+        String normTarget = Printer.normalizeTarget(printerTarget);
+        if (Printer.MODE_NONE.equals(normTarget)) return 0;
         boolean isStub = isStubLabel(label);
         String f = isStub ? "" : (customFooter != null ? customFooter : footer());
-        String targetMode = isStub ? printer.effectiveStubMode() : printer.getMode();
+        String targetMode = normTarget.length() > 0
+                ? normTarget
+                : (isStub ? printer.effectiveStubMode() : printer.getMode());
         return printer.printWithMode(
                 ReceiptRenderer.render(o, label, ORG, f, logoBw, testWatermarkEnabled(), printer.getDensity()),
                 targetMode);
     }
 
     public int printReport(Report r, String cashierName) throws Exception {
-        return printReport(r, cashierName, cashFloat(), -1);
+        return printReport(r, cashierName, cashFloat(), -1, null);
     }
 
     public int printReport(Report r, String cashierName, int openFloat, int countedCash) throws Exception {
+        return printReport(r, cashierName, openFloat, countedCash, null);
+    }
+
+    public int printReport(Report r, String cashierName, int openFloat, int countedCash, String printerTarget) throws Exception {
+        String normTarget = Printer.normalizeTarget(printerTarget);
+        if (Printer.MODE_NONE.equals(normTarget)) return 0;
+        String targetMode = normTarget.length() > 0 ? normTarget : printer.getMode();
         return printer.printWithMode(
                 ReceiptRenderer.renderDoc(buildReportOps(r, cashierName, openFloat, countedCash), logoBw, testWatermarkEnabled(), printer.getDensity()),
-                printer.getMode());
+                targetMode);
     }
 
     // ---------- CSV 匯入 / 匯出 ----------
