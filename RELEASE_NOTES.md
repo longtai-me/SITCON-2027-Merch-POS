@@ -1,9 +1,14 @@
-# SITCON 2027 紀念品攤位 POS — 商業發行說明（v2.4.0）
+# SITCON 2027 紀念品攤位 POS — 商業發行說明（v2.4.1）
 
-- **版本號**：`2.4.0`（`versionCode: 8`）
+- **版本號**：`2.4.1`（`versionCode: 9`）
 - **套件識別碼**：`org.sitcon.merch`
 - **目標平台**：Android 10+（minSdk 29 / targetSdk 33，專為 NB55 手持 POS 與現代桌面／行動瀏覽器最佳化）
 - **發行簽章**：RSA-4096 獨立正式簽章金鑰（APK Signature Scheme v3）
+
+---
+
+## v2.4.1 UI 修正
+- 修正網頁設定「表格式商品目錄編輯器」與報表「各班別結帳細項」誤套用 `.orders-table` 容器查詢樣式導致欄位錯位與顯示訂單欄標籤的問題，改用獨立 `.cat-editor-table` / `.detail-table` 表格樣式。
 
 ---
 

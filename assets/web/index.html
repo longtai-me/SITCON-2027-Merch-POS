@@ -799,6 +799,45 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .kv-item:last-child { border-bottom: 0; }
 .kv-head { font-weight: 800; padding-top: 10px; color: var(--ink); border-bottom: 1px solid var(--border); }
 
+/* Dedicated spreadsheet table for catalog editor & shift details (never inherits .orders-table @container labels) */
+.cat-editor-wrap, .detail-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.cat-editor-wrap { max-height: 440px; overflow-y: auto; }
+.cat-editor-table, .detail-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+}
+.cat-editor-table { min-width: 560px; }
+.detail-table { min-width: 480px; }
+.cat-editor-table thead, .detail-table thead {
+  position: sticky; top: 0; z-index: 2; background: var(--soft);
+}
+.cat-editor-table th, .detail-table th {
+  padding: 8px 8px; font-size: 12px; font-weight: 700; color: var(--muted);
+  border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+.cat-editor-table td {
+  padding: 5px 4px; border-bottom: 1px solid var(--border); vertical-align: middle;
+}
+.cat-editor-table tbody tr:last-child td,
+.detail-table tbody tr:last-child td { border-bottom: 0; }
+.cat-editor-table td:first-child { padding-left: 8px; }
+.cat-editor-table td:last-child { padding-right: 6px; text-align: center; }
+.cat-editor-table input.input {
+  width: 100%; min-width: 0; padding: 6px 7px; font-size: 13px; border-radius: 7px;
+}
+.detail-table td {
+  padding: 9px 10px; border-bottom: 1px solid var(--border); font-size: 13.5px; vertical-align: middle;
+}
+.detail-table th.col-num, .detail-table td.col-num { text-align: right; white-space: nowrap; }
+
 /* ---------- Native <dialog> (modern-web-guidance: dialog) ---------- */
 dialog {
   padding: 0;
@@ -1427,12 +1466,12 @@ dialog::backdrop {
                 </div>
               </div>
               <div id="catalog-table-editor">
-                <div class="table-wrapper" style="margin-bottom:8px;">
-                  <table class="orders-table" style="min-width:540px;">
+                <div class="cat-editor-wrap" style="margin-bottom:8px;">
+                  <table class="cat-editor-table">
                     <thead>
                       <tr>
-                        <th style="width:18%;">分類</th>
-                        <th style="width:28%;">品名</th>
+                        <th style="width:16%;">分類</th>
+                        <th style="width:30%;">品名</th>
                         <th style="width:13%;">單價</th>
                         <th style="width:12%;">庫存</th>
                         <th style="width:10%;">限領</th>
@@ -3128,8 +3167,8 @@ dialog::backdrop {
             <strong>■ ${esc(blk.shift)}（${blk.count} 筆 · 現金 $${fmt(blk.cash)}）</strong>
             <span class="mono"><strong>NT$ ${fmt(blk.total)}</strong></span>
           </div>
-          <div class="table-wrapper">
-            <table class="orders-table">
+          <div class="detail-table-wrap">
+            <table class="detail-table">
               <thead><tr><th>結帳人員</th><th>時間</th><th>支付方式</th><th class="col-num">金額</th><th>帳戶 / 備註</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>

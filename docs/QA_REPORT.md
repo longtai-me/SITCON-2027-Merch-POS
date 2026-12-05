@@ -1,9 +1,9 @@
 # SITCON 2027 紀念品攤位 POS — 標準化商業測試報告（v2.2.0）
 
-- **測試執行時間**：`2026-12-05 09:03:34`
+- **測試執行時間**：`2026-12-05 09:11:40`
 - **受測版本**：`org.sitcon.merch` v2.2.0（`versionCode: 4`）
 - **正式發行檔**：`sitcon-merch-release.apk`（`262,985` bytes）
-- **APK SHA-256**：`ce34738c2c97ee76bbf88a0f17320eda87e1ba74048f6c98064e05fe3bf91477`
+- **APK SHA-256**：`6f0b905b0c1c0fa038e43ab438937019a2301ba6fe13db4a42ed643d8ac9fc7e`
 - **正式簽章憑證 SHA-256**：`855e4a2cc84808e6b7d2ba2909478fd62f65526d2da10273787aff7d04087da9`
 - **測試結果總計**：**26 / 26 PASS（100% 通過，0 失敗）**
 
@@ -13,10 +13,10 @@
 
 | 測試編號 | 測試分類 | 測試項目 | 驗證結果 | 實測佐證 |
 | --- | --- | --- | --- | --- |
-| `QA-PKG-01` | Packaging | Release APK 檔案存在與雜湊計算 | **PASS** | 262,985 bytes, SHA-256=ce34738c2c97ee76... |
+| `QA-PKG-01` | Packaging | Release APK 檔案存在與雜湊計算 | **PASS** | 262,985 bytes, SHA-256=6f0b905b0c1c0fa0... |
 | `QA-PKG-02` | Packaging | APK 4-byte zipalign 對齊檢查 | **PASS** | Verification successful |
 | `QA-PKG-03` | Packaging | 正式簽章金鑰驗證（RSA-4096 / APK v3） | **PASS** | CN=SITCON 2027 Merch POS, cert=855e4a2cc84808e6... |
-| `QA-PKG-04` | Packaging | Manifest 版本與商業合規（v2.4.0 / non-debuggable） | **PASS** | org.sitcon.merch v2.4.0 (code 8), minSdk 29 / targetSdk 33 |
+| `QA-PKG-04` | Packaging | Manifest 版本與商業合規（v2.4.1 / non-debuggable） | **PASS** | org.sitcon.merch v2.4.1 (code 9), minSdk 29 / targetSdk 33 |
 | `QA-PKG-05` | Packaging | APK 資源完整性檢查 | **PASS** | 12 entries verified |
 | `QA-BIZ-01` | Core & Crypto | 雙層憑證約束、IPv4/IPv6 CIDR 與業務不變量單元測試 | **PASS** | cA=FALSE / KeyUsage / /0 拒絕 / 標籤白名單全數通過 |
 | `QA-CRYPTO-01` | Core & Crypto | 跨語言 HMAC-SHA256 請求簽章向量比對（4 組） | **PASS** | Java ↔ Python UTF-8/CJK 簽章位元級一致 |
