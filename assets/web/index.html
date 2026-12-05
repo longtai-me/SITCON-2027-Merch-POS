@@ -1007,6 +1007,8 @@ dialog::backdrop {
       </nav>
 
       <div class="topbar-right">
+        <button id="top-shift" type="button" class="pill-btn" title="目前班別（管理員可點擊切換）">班別：--</button>
+        <button id="top-terminal" type="button" class="pill-btn" title="本收銀台名稱（點擊可重新命名以分台對帳）">台：--</button>
         <span id="sync-pill" class="pill-status" title="與 NB55 主機即時同步狀態">
           <span id="sync-dot" class="dot ok"></span>
           <span id="sync-text">已同步</span>
@@ -1066,6 +1068,14 @@ dialog::backdrop {
                   </div>
                   <div id="change-readout" class="change-readout hidden"></div>
                 </div>
+              </div>
+            </div>
+
+            <!-- 轉帳帳戶：選擇「轉帳」時顯示 -->
+            <div id="transfer-box" class="cash-box hidden">
+              <div class="field" style="margin-bottom:0;">
+                <label for="transfer-account">轉帳帳戶／後五碼</label>
+                <input id="transfer-account" class="input mono" type="text" placeholder="例：王小明 12345（選填）" autocomplete="off">
               </div>
             </div>
 
@@ -1139,8 +1149,8 @@ dialog::backdrop {
           <div id="ord-all-sub" class="kpi-sub">0 筆 · 現金 NT$ 0</div>
         </div>
         <div class="kpi" style="display:flex;flex-direction:column;justify-content:center;gap:8px;">
-          <button id="btn-open-day-report" type="button" class="btn btn-primary">當日報表</button>
-          <button id="btn-open-all-report" type="button" class="btn btn-soft">全場報表</button>
+          <button id="btn-open-day-report" type="button" class="btn btn-primary">班別報表</button>
+          <button id="btn-open-all-report" type="button" class="btn btn-soft">全場總表</button>
         </div>
       </div>
 
@@ -1178,16 +1188,17 @@ dialog::backdrop {
     <!-- ========== Tab 4: Closing Report ========== -->
     <section id="tab-report" class="hidden">
       <div class="card" style="margin-bottom:16px;">
-        <div class="row" style="justify-content:space-between;">
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;">
           <div class="row">
             <button id="btn-rep-back" type="button" class="btn btn-soft">← 返回</button>
-            <button id="btn-rep-mode-day" type="button" class="btn btn-primary">當日</button>
-            <button id="btn-rep-mode-all" type="button" class="btn btn-soft">全場</button>
+            <button id="btn-rep-mode-day" type="button" class="btn btn-primary">依班別</button>
+            <button id="btn-rep-mode-all" type="button" class="btn btn-soft">全場總表</button>
           </div>
-          <div id="rep-date-nav" class="row">
-            <button id="btn-rep-prev" type="button" class="btn btn-sm btn-soft" aria-label="前一天">‹</button>
-            <span id="rep-date-label" class="mono" style="font-weight:800;min-width:104px;text-align:center;">--</span>
-            <button id="btn-rep-next" type="button" class="btn btn-sm btn-soft" aria-label="後一天">›</button>
+          <div class="row" style="gap:8px;">
+            <label class="sr-only" for="rep-shift">班別</label>
+            <select id="rep-shift" class="input" style="width:auto;min-width:110px;padding:6px 10px;"></select>
+            <label class="sr-only" for="rep-terminal">收銀台</label>
+            <select id="rep-terminal" class="input" style="width:auto;min-width:130px;padding:6px 10px;"></select>
           </div>
           <div class="row">
             <button id="btn-rep-print" type="button" class="btn btn-primary">列印報表</button>
@@ -1239,6 +1250,14 @@ dialog::backdrop {
             <ul id="rep-by-method" class="kv-list"></ul>
           </div>
           <div class="card">
+            <div class="card-hd"><h2 class="card-title">各收銀台彙總</h2></div>
+            <ul id="rep-by-terminal" class="kv-list"></ul>
+          </div>
+          <div id="rep-by-shift-card" class="card hidden">
+            <div class="card-hd"><h2 class="card-title">各班別彙總</h2></div>
+            <ul id="rep-by-shift" class="kv-list"></ul>
+          </div>
+          <div class="card">
             <div class="card-hd"><h2 class="card-title">優惠券</h2></div>
             <ul id="rep-by-coupon" class="kv-list"></ul>
           </div>
@@ -1257,6 +1276,14 @@ dialog::backdrop {
             <ul id="rep-voided" class="kv-list"></ul>
           </div>
         </div>
+      </div>
+
+      <div class="card" style="margin-top:16px;">
+        <div class="card-hd">
+          <h2 class="card-title">各班別結帳細項</h2>
+          <span class="card-sub">依 1. 結帳人員 → 2. 結帳時間排序</span>
+        </div>
+        <div id="rep-shift-details"></div>
       </div>
     </section>
 
@@ -1369,6 +1396,17 @@ dialog::backdrop {
             <div class="field">
               <label for="s-prefix">單號前綴</label>
               <input id="s-prefix" class="input mono" type="text" placeholder="S27">
+            </div>
+
+            <div class="two-col" style="gap:12px;">
+              <div class="field">
+                <label for="s-nb55-terminal">NB55 本機收銀台名稱</label>
+                <input id="s-nb55-terminal" class="input" type="text" placeholder="NB55-主機">
+              </div>
+              <div class="field">
+                <label for="s-shifts">班別清單（每行一個）</label>
+                <textarea id="s-shifts" class="textarea" rows="3" placeholder="早班&#10;午班&#10;晚班"></textarea>
+              </div>
             </div>
 
             <div class="field">
@@ -1602,8 +1640,10 @@ dialog::backdrop {
     couponError: '',
     method: '現金',
     orders: [],
-    repMode: 'day',
-    repDate: todayStr(),
+    repMode: 'shift',
+    repShift: '',
+    repTerminal: '',
+    terminalName: localStorage.getItem('sitcon_terminal') || '網頁收銀台',
     repCashTotal: 0,
     previewOrderId: 0,
     previewBlobUrl: '',
@@ -1665,7 +1705,7 @@ dialog::backdrop {
       'btn-save-settings', 'btn-open-restock', 'btn-staff-import',
       'btn-backup-export', 'btn-open-audit', 'btn-bt-pick',
       'btn-bt-connect', 'btn-bt-disconnect',
-      's-prefix', 's-coupons', 's-catalog', 's-staff', 's-footer',
+      's-prefix', 's-nb55-terminal', 's-shifts', 's-coupons', 's-catalog', 's-staff', 's-footer',
       's-stub', 's-watermark'
     ];
     for (const id of adminIds) {
@@ -1983,6 +2023,7 @@ dialog::backdrop {
     renderMethods();
     renderCouponFeedback();
     renderCart();
+    updateShiftTerminalPills();
     populateSettingsForm(fromLiveSync);
     if (fromLiveSync && clampedNames.length) {
       toast(`庫存即時同步：${clampedNames.join('、')}`, true);
@@ -2342,7 +2383,47 @@ dialog::backdrop {
       });
     });
     $('cash-box').classList.toggle('hidden', state.method !== '現金');
+    const tb = $('transfer-box');
+    if (tb) tb.classList.toggle('hidden', state.method !== '轉帳');
   }
+
+  function updateShiftTerminalPills() {
+    const curShift = (state.info && state.info.currentShift) || '早班';
+    const ts = $('top-shift');
+    if (ts) ts.textContent = `班別：${curShift}`;
+    const tt = $('top-terminal');
+    if (tt) tt.textContent = `台：${state.terminalName}`;
+  }
+  updateShiftTerminalPills();
+
+  $('top-terminal').addEventListener('click', () => {
+    const next = prompt('設定此網頁收銀台名稱（例：網頁-A台、網頁-B台；各台帳務將分開統計）：', state.terminalName);
+    if (next === null) return;
+    const clean = next.trim().slice(0, 32);
+    if (!clean) { toast('收銀台名稱不可為空', true); return; }
+    state.terminalName = clean;
+    localStorage.setItem('sitcon_terminal', clean);
+    updateShiftTerminalPills();
+    toast(`已將本收銀台命名為：${clean}`);
+  });
+
+  $('top-shift').addEventListener('click', async () => {
+    const cur = (state.info && state.info.currentShift) || '早班';
+    if (!isAdmin()) {
+      toast(`目前班別：${cur}（切換班別須由管理員操作）`);
+      return;
+    }
+    const list = (state.info && Array.isArray(state.info.availableShifts) && state.info.availableShifts.length)
+      ? state.info.availableShifts : ['早班', '午班', '晚班'];
+    const next = prompt(`切換目前班別（同步所有收銀台）\n可選：${list.join(' / ')}`, cur);
+    if (next === null) return;
+    const clean = next.trim().slice(0, 24);
+    if (!clean || clean === cur) return;
+    const { data } = await api('/api/shift', { method: 'POST', json: { shift: clean } });
+    if (!data.ok) { toast(data.error || '切換班別失敗', true); return; }
+    if (data.info) applyInfo(data.info, false);
+    toast(data.message || `已切換班別為：${clean}`);
+  });
 
   function getCashCalc(total) {
     if (state.method !== '現金') return { valid: true, paid: 0, change: 0, exact: true };
@@ -2434,6 +2515,7 @@ dialog::backdrop {
     state.pendingOrderKey = '';
     $('coupon-input').value = '';
     $('cash-paid').value = '';
+    if ($('transfer-account')) $('transfer-account').value = '';
     $('order-note').value = '';
     if ($('attendee-badge')) $('attendee-badge').value = '';
     renderBadgeFeedback();
@@ -2488,9 +2570,15 @@ dialog::backdrop {
     if (state.method === '現金') {
       html += `<div class="sum-row"><span>實收 / 找零</span><span class="mono"><strong>$${fmt(cash.paid)}</strong> / <strong>$${fmt(cash.change)}</strong></span></div>`;
     }
+    const transferAcct = state.method === '轉帳' && $('transfer-account') ? $('transfer-account').value.trim() : '';
+    if (transferAcct) {
+      html += `<div class="sum-row"><span>轉帳帳戶</span><span class="mono">${esc(transferAcct)}</span></div>`;
+    }
     if (normBadge) {
       html += `<div class="sum-row"><span>會眾名牌</span><span class="mono">NTAG ****${esc(normBadge.slice(-4))}</span></div>`;
     }
+    const curShift = (state.info && state.info.currentShift) || '早班';
+    html += `<div class="sum-row"><span>班別 / 收銀台</span><span>${esc(curShift)} · ${esc(state.terminalName)}</span></div>`;
     if (note) html += `<div class="sum-row"><span>備註</span><span>${esc(note)}</span></div>`;
     html += '</div>';
 
@@ -2542,10 +2630,13 @@ dialog::backdrop {
       const rawPaid = $('cash-paid').value.trim();
       const paid = state.method === '現金' && rawPaid ? parseInt(rawPaid, 10) : 0;
       const badgeUid = $('attendee-badge') ? normalizeNtagUid($('attendee-badge').value) : '';
+      const transferAccount = state.method === '轉帳' && $('transfer-account') ? $('transfer-account').value.trim() : '';
       if (!state.pendingOrderKey) state.pendingOrderKey = makeOrderKey();
       const payload = {
         clientOrderId: state.pendingOrderKey,
         method: state.method,
+        terminal: state.terminalName,
+        transferAccount,
         note: $('order-note').value.trim(),
         couponCode: state.coupon ? state.coupon.code : '',
         badgeUid,
@@ -2661,8 +2752,13 @@ dialog::backdrop {
   $('ord-search').addEventListener('input', () => { clearTimeout(searchDebounce); searchDebounce = setTimeout(loadOrders, 220); });
   $('btn-ord-refresh').addEventListener('click', loadOrders);
   $('btn-ord-csv').addEventListener('click', () => downloadAuthorizedCsv('/api/export/orders.csv', 'SITCON2027_orders.csv'));
-  $('btn-open-day-report').addEventListener('click', () => { state.repMode = 'day'; state.repDate = todayStr(); switchTab('report'); });
-  $('btn-open-all-report').addEventListener('click', () => { state.repMode = 'all'; switchTab('report'); });
+  $('btn-open-day-report').addEventListener('click', () => {
+    state.repMode = 'shift';
+    state.repShift = (state.info && state.info.currentShift) || state.repShift || '';
+    state.repTerminal = '';
+    switchTab('report');
+  });
+  $('btn-open-all-report').addEventListener('click', () => { state.repMode = 'all'; state.repTerminal = ''; switchTab('report'); });
 
   async function loadOrders() {
     const q = $('ord-search').value.trim();
@@ -2698,6 +2794,10 @@ dialog::backdrop {
         ? `<div class="card-sub" style="color:var(--danger);">作廢${esc(voidByPart)}${o.voidReason ? `：${esc(o.voidReason)}` : ''}</div>` : '';
       const cashMeta = o.method === '現金' && o.paid > 0 && o.changeAmt > 0
         ? `<div class="card-sub">實收 $${fmt(o.paid)} · 找零 $${fmt(o.changeAmt)}</div>` : '';
+      const acctMeta = o.method === '轉帳' && o.transferAccount
+        ? `<div class="card-sub mono">帳戶：${esc(o.transferAccount)}</div>` : '';
+      const shiftTermMeta = (o.shift || o.terminal)
+        ? `<div class="card-sub">${esc(o.shift || '')}${o.shift && o.terminal ? ' · ' : ''}${esc(o.terminal || '')}</div>` : '';
       const voidBtn = (!o.voided && isAdmin())
         ? `<button type="button" class="btn btn-sm btn-ghost" style="color:var(--danger);" data-ord-act="void" data-id="${o.id}">作廢</button>`
         : '';
@@ -2706,7 +2806,7 @@ dialog::backdrop {
         <th scope="row">${esc(o.no)}${cpBadge}${badgeTag}${voidBadge}</th>
         <td class="mono col-time">${esc(o.timeStr)}</td>
         <td><div>${esc(itemsSummary)}</div>${noteTxt}${voidReasonTxt}</td>
-        <td><div style="white-space:nowrap;">${esc(o.method)} · ${esc(o.cashier || '--')}</div>${cashMeta}</td>
+        <td><div style="white-space:nowrap;">${esc(o.method)} · ${esc(o.cashier || '--')}</div>${acctMeta}${cashMeta}${shiftTermMeta}</td>
         <td class="mono col-num${o.voided ? ' amt-void' : ''}" style="font-weight:800;">$${fmt(o.total)}</td>
         <td class="col-act">
           <div class="row-nowrap" style="gap:6px;">
@@ -2789,19 +2889,23 @@ dialog::backdrop {
   });
 
   /* ---------- Closing Report ---------- */
-  function shiftDate(ymd, deltaDays) {
-    const [y, m, d] = ymd.split('-').map(Number);
-    const dt = new Date(y, m - 1, d + deltaDays);
-    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-  }
   $('btn-rep-back').addEventListener('click', () => switchTab('orders'));
-  $('btn-rep-mode-day').addEventListener('click', () => { state.repMode = 'day'; loadReport(); });
+  $('btn-rep-mode-day').addEventListener('click', () => {
+    state.repMode = 'shift';
+    if (!state.repShift) state.repShift = (state.info && state.info.currentShift) || '';
+    loadReport();
+  });
   $('btn-rep-mode-all').addEventListener('click', () => { state.repMode = 'all'; loadReport(); });
-  $('btn-rep-prev').addEventListener('click', () => { state.repDate = shiftDate(state.repDate, -1); loadReport(); });
-  $('btn-rep-next').addEventListener('click', () => { state.repDate = shiftDate(state.repDate, 1); loadReport(); });
+  $('rep-shift').addEventListener('change', () => { state.repShift = $('rep-shift').value; loadReport(); });
+  $('rep-terminal').addEventListener('change', () => { state.repTerminal = $('rep-terminal').value; loadReport(); });
   $('btn-rep-csv').addEventListener('click', () => {
-    const qs = new URLSearchParams({ mode: state.repMode, date: state.repDate }).toString();
-    downloadAuthorizedCsv(`/api/export/report.csv?${qs}`, `SITCON2027_report_${state.repDate}.csv`);
+    const qs = new URLSearchParams({
+      mode: state.repMode,
+      shift: state.repMode === 'all' ? '' : state.repShift,
+      terminal: state.repTerminal
+    }).toString();
+    const tag = (state.repMode === 'all' ? 'ALL' : (state.repShift || 'shift')) + (state.repTerminal ? `_${state.repTerminal}` : '');
+    downloadAuthorizedCsv(`/api/export/report.csv?${qs}`, `SITCON2027_report_${tag}.csv`);
   });
   function updateDrawerReconcile() {
     const fl = Math.max(0, parseInt($('rep-cash-float').value, 10) || 0);
@@ -2839,7 +2943,13 @@ dialog::backdrop {
     const countedCash = rawC ? Math.max(0, parseInt(rawC, 10) || 0) : null;
     const { data } = await api('/api/report/print', {
       method: 'POST',
-      json: { mode: state.repMode, date: state.repDate, cashFloat: cf, countedCash }
+      json: {
+        mode: state.repMode,
+        shift: state.repMode === 'all' ? '' : state.repShift,
+        terminal: state.repTerminal,
+        cashFloat: cf,
+        countedCash
+      }
     });
     if (data.printer) updatePrinterUI(data.printer);
     if (!data.ok) toast(data.error || '報表列印失敗', true);
@@ -2847,13 +2957,28 @@ dialog::backdrop {
   });
 
   async function loadReport(preserveInputs = false) {
-    $('btn-rep-mode-day').className = state.repMode === 'day' ? 'btn btn-primary' : 'btn btn-soft';
-    $('btn-rep-mode-all').className = state.repMode === 'all' ? 'btn btn-primary' : 'btn btn-soft';
-    $('rep-date-nav').classList.toggle('hidden', state.repMode === 'all');
-    $('rep-date-label').textContent = state.repDate;
+    const isAll = state.repMode === 'all';
+    $('btn-rep-mode-day').className = !isAll ? 'btn btn-primary' : 'btn btn-soft';
+    $('btn-rep-mode-all').className = isAll ? 'btn btn-primary' : 'btn btn-soft';
+    $('rep-shift').classList.toggle('hidden', isAll);
 
-    const { data } = await api(`/api/report?mode=${state.repMode}&date=${encodeURIComponent(state.repDate)}`);
+    const qs = new URLSearchParams({
+      mode: state.repMode,
+      shift: isAll ? '' : state.repShift,
+      terminal: state.repTerminal
+    }).toString();
+    const { data } = await api(`/api/report?${qs}`);
     if (!data.ok) { if (!preserveInputs) toast(data.error || '讀取報表失敗', true); return; }
+
+    const shifts = data.availableShifts || [];
+    if (!isAll && data.shiftFilter) state.repShift = data.shiftFilter;
+    $('rep-shift').innerHTML = shifts.map((s) =>
+      `<option value="${esc(s)}"${s === state.repShift ? ' selected' : ''}>班別：${esc(s)}</option>`
+    ).join('');
+
+    const terms = data.availableTerminals || [];
+    $('rep-terminal').innerHTML = `<option value=""${!state.repTerminal ? ' selected' : ''}>全部收銀台</option>` +
+      terms.map((t) => `<option value="${esc(t)}"${t === state.repTerminal ? ' selected' : ''}>收銀台：${esc(t)}</option>`).join('');
 
     state.repCashTotal = data.cashTotal || 0;
     if (!preserveInputs || document.activeElement !== $('rep-cash-float')) {
@@ -2872,6 +2997,14 @@ dialog::backdrop {
     const emptyLi = '<li class="kv-item" style="color:var(--muted);">尚無資料</li>';
     $('rep-by-method').innerHTML = (data.byMethod || []).length
       ? data.byMethod.map((m) => `<li class="kv-item"><span>${esc(m.name)}（${m.count} 筆）</span><span class="mono"><strong>NT$ ${fmt(m.total)}</strong></span></li>`).join('')
+      : emptyLi;
+    $('rep-by-terminal').innerHTML = (data.byTerminal || []).length
+      ? data.byTerminal.map((t) => `<li class="kv-item"><span><strong>${esc(t.name)}</strong>（${t.count} 筆 · 現金 $${fmt(t.cash)}）</span><span class="mono"><strong>NT$ ${fmt(t.total)}</strong></span></li>`).join('')
+      : emptyLi;
+    const byShiftArr = data.byShift || [];
+    $('rep-by-shift-card').classList.toggle('hidden', byShiftArr.length <= 1);
+    $('rep-by-shift').innerHTML = byShiftArr.length
+      ? byShiftArr.map((s) => `<li class="kv-item"><span><strong>${esc(s.name)}</strong>（${s.count} 筆 · 現金 $${fmt(s.cash)}）</span><span class="mono"><strong>NT$ ${fmt(s.total)}</strong></span></li>`).join('')
       : emptyLi;
     $('rep-by-coupon').innerHTML = (data.byCoupon || []).length
       ? data.byCoupon.map((c) => `<li class="kv-item"><span class="mono"><strong>${esc(c.code)}</strong> × ${c.count}</span><span class="mono" style="color:var(--accent);">- NT$ ${fmt(c.discount)}</span></li>`).join('')
@@ -2897,6 +3030,40 @@ dialog::backdrop {
           return `<li class="kv-item"><span><strong class="mono">${esc(v.no)}</strong>${esc(who)} ${esc(v.voidReason || '')}</span><span class="mono amt-void">$${fmt(v.total)}</span></li>`;
         }).join('')
       : '<li class="kv-item" style="color:var(--muted);">無</li>';
+
+    const sdBox = $('rep-shift-details');
+    const sdList = data.shiftDetails || [];
+    if (!sdList.length) {
+      sdBox.innerHTML = '<p class="hint" style="margin:0;">尚無有效結帳細項</p>';
+    } else {
+      sdBox.innerHTML = sdList.map((blk) => {
+        const rows = (blk.orders || []).map((o) => {
+          const extraParts = [];
+          if (o.method === '轉帳' && o.transferAccount) extraParts.push(`帳戶：${o.transferAccount}`);
+          if (o.note) extraParts.push(o.note);
+          const extra = extraParts.join(' · ') || '—';
+          return `<tr>
+            <td><strong>${esc(o.cashier)}</strong></td>
+            <td class="mono">${esc(o.timeStr)}</td>
+            <td>${esc(o.method)}${o.terminal ? ` <span class="card-sub">@${esc(o.terminal)}</span>` : ''}</td>
+            <td class="mono col-num"><strong>$${fmt(o.total)}</strong></td>
+            <td>${esc(extra)}</td>
+          </tr>`;
+        }).join('');
+        return `<div style="margin-bottom:14px;">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+            <strong>■ ${esc(blk.shift)}（${blk.count} 筆 · 現金 $${fmt(blk.cash)}）</strong>
+            <span class="mono"><strong>NT$ ${fmt(blk.total)}</strong></span>
+          </div>
+          <div class="table-wrapper">
+            <table class="orders-table">
+              <thead><tr><th>結帳人員</th><th>時間</th><th>支付方式</th><th class="col-num">金額</th><th>帳戶 / 備註</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        </div>`;
+      }).join('');
+    }
   }
 
   /* ---------- Settings Tab ---------- */
@@ -2911,6 +3078,8 @@ dialog::backdrop {
     const info = state.info;
     if (!info) return;
     setInputSafe('s-prefix', info.prefix || 'S27', fromLiveSync);
+    setInputSafe('s-nb55-terminal', info.nb55Terminal || 'NB55-主機', fromLiveSync);
+    setInputSafe('s-shifts', info.shiftsRaw || '早班\n午班\n晚班', fromLiveSync);
     setInputSafe('s-coupons', info.couponsRaw || '', fromLiveSync);
     setInputSafe('s-catalog', info.catalogRaw || '', fromLiveSync);
     setInputSafe('s-staff', info.staffRaw || '', fromLiveSync);
@@ -2962,7 +3131,7 @@ dialog::backdrop {
     applyRolePermissions();
   }
 
-  ['s-prefix', 's-coupons', 's-catalog', 's-staff', 's-footer'].forEach((id) => {
+  ['s-prefix', 's-nb55-terminal', 's-shifts', 's-coupons', 's-catalog', 's-staff', 's-footer'].forEach((id) => {
     const el = $(id);
     if (el) el.addEventListener('input', () => { state.settingsDirty = true; });
   });
@@ -2979,6 +3148,8 @@ dialog::backdrop {
       method: 'POST',
       json: {
         prefix,
+        nb55Terminal: $('s-nb55-terminal') ? $('s-nb55-terminal').value.trim() : undefined,
+        shiftsRaw: $('s-shifts') ? $('s-shifts').value : undefined,
         coupons: $('s-coupons').value,
         catalog: $('s-catalog').value,
         staffRaw: $('s-staff').value,

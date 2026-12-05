@@ -48,7 +48,7 @@ import javax.crypto.spec.SecretKeySpec;
  * 統一管理商品目錄（含庫存）、優惠券折扣碼、SQLite 訂單、結帳報表、B1 優先雙向容錯印表機與網頁主機。
  */
 public class AppCore {
-    public static final String APP_VERSION = "2.2.0";
+    public static final String APP_VERSION = "2.3.0";
     public static final String API_VERSION = "v1";
     public static final String ORG = "SITCON 2027 學生計算機年會 · 紀念品攤位";
     public static final String[] METHODS = {"現金", "LINE Pay", "轉帳", "其他"};
@@ -243,12 +243,16 @@ public class AppCore {
     public static class Report {
         public String title, period;
         public boolean allTime;
+        public String shiftFilter = "", terminalFilter = "";
         public long from, to;
         public List<Db.Order> all = new ArrayList<Db.Order>();
         public List<Db.Order> valid = new ArrayList<Db.Order>();
         public List<Db.Order> voided = new ArrayList<Db.Order>();
         public int total, cashTotal, totalDiscount, totalQty, voidTotal;
         public Map<String, int[]> byMethod = new LinkedHashMap<String, int[]>(); // {筆數, 金額}
+        public Map<String, int[]> byTerminal = new LinkedHashMap<String, int[]>(); // {筆數, 金額, 現金}
+        public Map<String, int[]> byShift = new LinkedHashMap<String, int[]>();    // {筆數, 金額, 現金}
+        public Map<String, List<Db.Order>> shiftDetails = new LinkedHashMap<String, List<Db.Order>>(); // 班別 -> 依人員+時間排序之有效訂單
         public Map<String, Map<String, int[]>> byCategory = new LinkedHashMap<String, Map<String, int[]>>(); // {售出數, 金額, 剩餘庫存(-1不限)}
         public Map<String, int[]> byCoupon = new LinkedHashMap<String, int[]>(); // {次數, 折抵總額}
         public Map<String, int[]> byHour = new TreeMap<String, int[]>();         // HH:00 -> {筆數, 金額}
@@ -1113,6 +1117,85 @@ public class AppCore {
         notifyDataChanged(REV_SETTINGS);
     }
 
+    // ---------- 班別與收銀台分帳設定 ----------
+
+    public static String defaultShifts() {
+        return "早班\n午班\n晚班";
+    }
+
+    public String shiftsRaw() {
+        String s = sp.getString("shifts", defaultShifts());
+        return (s == null || s.trim().length() == 0) ? defaultShifts() : s;
+    }
+
+    public List<String> shiftList() {
+        LinkedHashSet<String> set = new LinkedHashSet<String>();
+        for (String line : shiftsRaw().split("[\r\n,，、]+")) {
+            String t = line.trim();
+            if (t.length() > 24) t = t.substring(0, 24);
+            if (t.length() > 0) set.add(t);
+        }
+        if (set.isEmpty()) {
+            set.add("早班");
+            set.add("午班");
+            set.add("晚班");
+        }
+        return new ArrayList<String>(set);
+    }
+
+    public String currentShift() {
+        String s = sp.getString("current_shift", "");
+        if (s != null && s.trim().length() > 0) return s.trim();
+        return shiftList().get(0);
+    }
+
+    public void setCurrentShift(String shiftRaw, String actor, String source) {
+        String s = shiftRaw == null ? "" : shiftRaw.trim();
+        if (s.length() == 0) throw new IllegalArgumentException("請輸入班別名稱");
+        if (s.length() > 24) s = s.substring(0, 24);
+        if (containsForbiddenControl(s)) throw new IllegalArgumentException("班別名稱包含不允許的控制字元");
+        String prev = currentShift();
+        sp.edit().putString("current_shift", s).apply();
+        if (!s.equals(prev)) {
+            audit(actor, source, "SHIFT_CHANGE", prev + " → " + s);
+        }
+        notifyDataChanged(REV_SETTINGS);
+    }
+
+    public String nb55TerminalName() {
+        String s = sp.getString("nb55_terminal", "NB55-主機");
+        if (s == null || s.trim().length() == 0) return "NB55-主機";
+        return s.trim();
+    }
+
+    public void setNb55TerminalName(String nameRaw) {
+        String s = nameRaw == null ? "" : nameRaw.trim();
+        if (s.length() == 0) s = "NB55-主機";
+        if (s.length() > 32) s = s.substring(0, 32);
+        sp.edit().putString("nb55_terminal", s).apply();
+        notifyDataChanged(REV_SETTINGS);
+    }
+
+    /** 回傳所有可用班別（依序合併設定清單、目前班別與資料庫已有訂單之班別）。 */
+    public List<String> availableShifts() {
+        LinkedHashSet<String> set = new LinkedHashSet<String>(shiftList());
+        set.add(currentShift());
+        for (String s : db.distinctShifts()) {
+            if (s != null && s.trim().length() > 0) set.add(s.trim());
+        }
+        return new ArrayList<String>(set);
+    }
+
+    /** 回傳所有可用收銀台（本機收銀台 + 資料庫已有訂單之收銀台）。 */
+    public List<String> availableTerminals() {
+        LinkedHashSet<String> set = new LinkedHashSet<String>();
+        set.add(nb55TerminalName());
+        for (String t : db.distinctTerminals()) {
+            if (t != null && t.trim().length() > 0) set.add(t.trim());
+        }
+        return new ArrayList<String>(set);
+    }
+
     public void audit(String actor, String source, String action, String detail) {
         db.addAudit(actor, source, action, detail);
     }
@@ -1185,18 +1268,27 @@ public class AppCore {
         notifyDataChanged(REV_STAFF);
     }
 
-    /** 原子化結帳建立訂單（含冪等鍵防重複入帳、目錄價格強制校驗、合併庫存、每人限領名牌控管與金額溢位防護）。 */
+    /** 原子化結帳建立訂單（含冪等鍵防重複入帳、目錄價格強制校驗、合併庫存、每人限領名牌控管、班別/收銀台分帳、轉帳帳戶與金額溢位防護）。 */
     public CheckoutOutcome createOrderAtomic(List<Db.Line> rawLines, String methodRaw, String couponRaw,
                                              int paidInput, String noteRaw, String cashierName,
                                              boolean enforceCatalogPrice, String clientOrderId) throws Exception {
         return createOrderAtomic(rawLines, methodRaw, couponRaw, paidInput, noteRaw, cashierName,
-                enforceCatalogPrice, clientOrderId, "");
+                enforceCatalogPrice, clientOrderId, "", "", "", "");
     }
 
     public CheckoutOutcome createOrderAtomic(List<Db.Line> rawLines, String methodRaw, String couponRaw,
                                              int paidInput, String noteRaw, String cashierName,
                                              boolean enforceCatalogPrice, String clientOrderId,
                                              String attendeeBadgeUid) throws Exception {
+        return createOrderAtomic(rawLines, methodRaw, couponRaw, paidInput, noteRaw, cashierName,
+                enforceCatalogPrice, clientOrderId, attendeeBadgeUid, "", "", "");
+    }
+
+    public CheckoutOutcome createOrderAtomic(List<Db.Line> rawLines, String methodRaw, String couponRaw,
+                                             int paidInput, String noteRaw, String cashierName,
+                                             boolean enforceCatalogPrice, String clientOrderId,
+                                             String attendeeBadgeUid, String shiftRaw,
+                                             String terminalRaw, String transferAccountRaw) throws Exception {
         if (rawLines == null || rawLines.isEmpty()) throw new CheckoutException("請選擇商品", "EMPTY_CART");
         if (rawLines.size() > MAX_ORDER_LINES) throw new CheckoutException("單筆商品列數過多", "TOO_MANY_LINES");
 
@@ -1212,6 +1304,13 @@ public class AppCore {
         String couponCode = couponRaw == null ? "" : couponRaw.trim().toUpperCase(Locale.US);
         String idemp = clientOrderId == null ? "" : clientOrderId.trim();
         if (idemp.length() > 80) idemp = idemp.substring(0, 80);
+
+        String shift = (shiftRaw == null || shiftRaw.trim().length() == 0) ? currentShift() : shiftRaw.trim();
+        if (shift.length() > 24) shift = shift.substring(0, 24);
+        String terminal = (terminalRaw == null || terminalRaw.trim().length() == 0) ? nb55TerminalName() : terminalRaw.trim();
+        if (terminal.length() > 32) terminal = terminal.substring(0, 32);
+        String transferAccount = "轉帳".equals(validMethod) && transferAccountRaw != null ? transferAccountRaw.trim() : "";
+        if (transferAccount.length() > 64) transferAccount = transferAccount.substring(0, 64);
 
         String rawBadge = attendeeBadgeUid == null ? "" : attendeeBadgeUid.trim();
         String normBadgeUid = "";
@@ -1372,6 +1471,9 @@ public class AppCore {
             order.lines = cleanLines;
             order.badgeHash = badgeHash;
             order.clientOrderId = idemp;
+            order.shift = shift;
+            order.terminal = terminal;
+            order.transferAccount = transferAccount;
 
             SQLiteDatabase w = db.getWritableDatabase();
             w.beginTransaction();
@@ -1431,6 +1533,14 @@ public class AppCore {
     public String saveSettingsAtomic(String rawPrefix, String catalog, String coupons, String footer,
                                      boolean stubOn, boolean watermarkOn, String staffRaw,
                                      Collection<String> mustKeepStaffIds, String actor, String source) {
+        return saveSettingsAtomic(rawPrefix, catalog, coupons, footer, stubOn, watermarkOn,
+                staffRaw, null, null, mustKeepStaffIds, actor, source);
+    }
+
+    public String saveSettingsAtomic(String rawPrefix, String catalog, String coupons, String footer,
+                                     boolean stubOn, boolean watermarkOn, String staffRaw,
+                                     String shiftsRawInput, String nb55TerminalInput,
+                                     Collection<String> mustKeepStaffIds, String actor, String source) {
         String rawP = rawPrefix == null ? "" : rawPrefix.trim();
         if (rawP.length() == 0) throw new IllegalArgumentException("請輸入單號前綴");
         String pref = Db.sanitizePrefix(rawP);
@@ -1448,6 +1558,12 @@ public class AppCore {
                 || containsForbiddenControl(ftStr) || containsForbiddenControl(stStr)) {
             throw new IllegalArgumentException("設定內容包含不允許的控制字元");
         }
+        if (shiftsRawInput != null && (shiftsRawInput.length() > 1000 || containsForbiddenControl(shiftsRawInput))) {
+            throw new IllegalArgumentException("班別清單格式無效");
+        }
+        if (nb55TerminalInput != null && (nb55TerminalInput.length() > 64 || containsForbiddenControl(nb55TerminalInput))) {
+            throw new IllegalArgumentException("收銀台名稱格式無效");
+        }
         validateCatalogText(catStr);
         validateCouponsText(cpStr);
         synchronized (checkoutLock) {
@@ -1461,14 +1577,23 @@ public class AppCore {
                 }
             }
             saveStaffList(stSet);
-            sp.edit()
+            SharedPreferences.Editor ed = sp.edit()
                     .putString("prefix", pref)
                     .putString("catalog", catStr)
                     .putString("coupons", cpStr)
                     .putBoolean("stub", stubOn)
                     .putBoolean("watermark_test", watermarkOn)
-                    .putString("footer", ftStr)
-                    .apply();
+                    .putString("footer", ftStr);
+            if (shiftsRawInput != null) {
+                String cleanedShifts = shiftsRawInput.trim();
+                ed.putString("shifts", cleanedShifts.length() > 0 ? cleanedShifts : defaultShifts());
+            }
+            if (nb55TerminalInput != null) {
+                String cleanedTerm = nb55TerminalInput.trim();
+                if (cleanedTerm.length() > 32) cleanedTerm = cleanedTerm.substring(0, 32);
+                ed.putString("nb55_terminal", cleanedTerm.length() > 0 ? cleanedTerm : "NB55-主機");
+            }
+            ed.apply();
             List<Category> cats = loadCatalog();
             int itemCnt = 0;
             for (Category c : cats) itemCnt += c.items.size();
@@ -1816,6 +1941,25 @@ public class AppCore {
 
     // ---------- 結帳對帳報表與列印 ----------
 
+    /** 依班別與收銀台篩選產生對帳報表（shiftFilter 為空代表全場總報表；terminalFilter 為空代表全部收銀台）。 */
+    public Report buildShiftReport(String shiftFilter, String terminalFilter) {
+        String sf = shiftFilter == null ? "" : shiftFilter.trim();
+        String tf = terminalFilter == null ? "" : terminalFilter.trim();
+        Report r = new Report();
+        r.allTime = sf.length() == 0;
+        r.shiftFilter = sf;
+        r.terminalFilter = tf;
+        r.from = 0;
+        r.to = Long.MAX_VALUE;
+        r.title = r.allTime ? "全場結帳總報表" : (sf + " 結帳報表");
+        String termLbl = tf.length() == 0 ? "全部收銀台" : ("收銀台：" + tf);
+        String shiftLbl = r.allTime ? "全場各班累計" : ("班別：" + sf);
+        r.period = shiftLbl + " · " + termLbl;
+        List<Db.Order> orders = db.queryByShiftTerminal(sf, tf);
+        populateReport(r, orders);
+        return r;
+    }
+
     public Report buildReport(Calendar dayStart, boolean allTime) {
         Report r = new Report();
         r.allTime = allTime;
@@ -1823,7 +1967,7 @@ public class AppCore {
             r.from = 0;
             r.to = Long.MAX_VALUE;
             r.title = "全場結帳總報表";
-            r.period = "SITCON 2027 全場累計";
+            r.period = "SITCON 2027 全場累計 · 全部收銀台";
         } else {
             Calendar s = (Calendar) dayStart.clone();
             s.set(Calendar.HOUR_OF_DAY, 0); s.set(Calendar.MINUTE, 0);
@@ -1835,8 +1979,14 @@ public class AppCore {
             r.title = "當日結帳報表";
             r.period = new SimpleDateFormat("yyyy/MM/dd（E）", Locale.TAIWAN).format(s.getTime());
         }
-        r.all = db.query(null, r.from, r.to, 0);
-        Collections.reverse(r.all);
+        List<Db.Order> orders = db.query(null, r.from, r.to, 0);
+        Collections.reverse(orders);
+        populateReport(r, orders);
+        return r;
+    }
+
+    private void populateReport(Report r, List<Db.Order> orders) {
+        r.all = orders;
         for (String m : METHODS) r.byMethod.put(m, new int[2]);
         Map<String, Integer> remMap = remainingStockMap();
         for (Category cat : loadCatalog()) r.byCategory.put(cat.name, new LinkedHashMap<String, int[]>());
@@ -1853,11 +2003,29 @@ public class AppCore {
             r.valid.add(x);
             r.total += x.total;
             r.totalDiscount += x.discount;
-            if ("現金".equals(x.method)) r.cashTotal += x.total;
+            boolean isCash = "現金".equals(x.method);
+            if (isCash) r.cashTotal += x.total;
 
             int[] m = r.byMethod.get(x.method);
             if (m == null) { m = new int[2]; r.byMethod.put(x.method, m); }
             m[0]++; m[1] += x.total;
+
+            String termKey = (x.terminal == null || x.terminal.trim().length() == 0) ? "未指定收銀台" : x.terminal.trim();
+            int[] tm = r.byTerminal.get(termKey);
+            if (tm == null) { tm = new int[3]; r.byTerminal.put(termKey, tm); }
+            tm[0]++; tm[1] += x.total; if (isCash) tm[2] += x.total;
+
+            String shiftKey = (x.shift == null || x.shift.trim().length() == 0) ? "未分班" : x.shift.trim();
+            int[] sm = r.byShift.get(shiftKey);
+            if (sm == null) { sm = new int[3]; r.byShift.put(shiftKey, sm); }
+            sm[0]++; sm[1] += x.total; if (isCash) sm[2] += x.total;
+
+            List<Db.Order> sdList = r.shiftDetails.get(shiftKey);
+            if (sdList == null) {
+                sdList = new ArrayList<Db.Order>();
+                r.shiftDetails.put(shiftKey, sdList);
+            }
+            sdList.add(x);
 
             if (x.couponCode != null && x.couponCode.length() > 0) {
                 int[] cp = r.byCoupon.get(x.couponCode);
@@ -1885,7 +2053,21 @@ public class AppCore {
                 it[1] += l.amount();
             }
         }
-        return r;
+        // 各班別結帳細項嚴格依：1. 結帳人員 → 2. 結帳時間 排序
+        java.util.Comparator<Db.Order> detailSort = new java.util.Comparator<Db.Order>() {
+            @Override public int compare(Db.Order a, Db.Order b) {
+                String ca = (a.cashier == null || a.cashier.trim().length() == 0) ? "未指定" : a.cashier.trim();
+                String cb = (b.cashier == null || b.cashier.trim().length() == 0) ? "未指定" : b.cashier.trim();
+                int cmp = ca.compareTo(cb);
+                if (cmp != 0) return cmp;
+                cmp = Long.compare(a.ts, b.ts);
+                if (cmp != 0) return cmp;
+                return Long.compare(a.id, b.id);
+            }
+        };
+        for (List<Db.Order> list : r.shiftDetails.values()) {
+            Collections.sort(list, detailSort);
+        }
     }
 
     public static int sumCategory(Map<String, int[]> cm) {
@@ -1929,6 +2111,22 @@ public class AppCore {
                 ops.add(new Object[]{"kv", "  " + e.getKey() + "（" + e.getValue()[0] + " 筆）", "$" + ReceiptRenderer.fmt(e.getValue()[1]), 21, false});
             }
         }
+        if (!r.byTerminal.isEmpty()) {
+            ops.add(new Object[]{"dash"});
+            ops.add(new Object[]{"left", "【各收銀台彙總】", 21});
+            for (Map.Entry<String, int[]> e : r.byTerminal.entrySet()) {
+                ops.add(new Object[]{"kv", "  " + e.getKey() + "（" + e.getValue()[0] + " 筆）", "$" + ReceiptRenderer.fmt(e.getValue()[1]), 20, false});
+                ops.add(new Object[]{"kv", "    現金應收", "$" + ReceiptRenderer.fmt(e.getValue()[2]), 18, false});
+            }
+        }
+        if (r.byShift.size() > 1) {
+            ops.add(new Object[]{"dash"});
+            ops.add(new Object[]{"left", "【各班別彙總】", 21});
+            for (Map.Entry<String, int[]> e : r.byShift.entrySet()) {
+                ops.add(new Object[]{"kv", "  " + e.getKey() + "（" + e.getValue()[0] + " 筆）", "$" + ReceiptRenderer.fmt(e.getValue()[1]), 20, false});
+                ops.add(new Object[]{"kv", "    現金應收", "$" + ReceiptRenderer.fmt(e.getValue()[2]), 18, false});
+            }
+        }
         if (!r.byCoupon.isEmpty()) {
             ops.add(new Object[]{"dash"});
             ops.add(new Object[]{"left", "【優惠券使用統計】", 21});
@@ -1951,6 +2149,40 @@ public class AppCore {
             ops.add(new Object[]{"left", "【每小時銷售】", 21});
             for (Map.Entry<String, int[]> e : r.byHour.entrySet()) {
                 ops.add(new Object[]{"kv", "  " + e.getKey() + "（" + e.getValue()[0] + " 筆）", "$" + ReceiptRenderer.fmt(e.getValue()[1]), 19, false});
+            }
+        }
+        if (!r.shiftDetails.isEmpty()) {
+            ops.add(new Object[]{"dash"});
+            ops.add(new Object[]{"left", "【各班別結帳細項】", 21});
+            ops.add(new Object[]{"left", "  (依結帳人員 → 結帳時間排序)", 17});
+            SimpleDateFormat dtf = new SimpleDateFormat("HH:mm", Locale.TAIWAN);
+            boolean showTermTag = (r.terminalFilter == null || r.terminalFilter.length() == 0) && r.byTerminal.size() > 1;
+            for (Map.Entry<String, List<Db.Order>> se : r.shiftDetails.entrySet()) {
+                List<Db.Order> sOrders = se.getValue();
+                if (sOrders == null || sOrders.isEmpty()) continue;
+                int[] st = r.byShift.get(se.getKey());
+                String sSum = st != null ? ("$" + ReceiptRenderer.fmt(st[1])) : "";
+                ops.add(new Object[]{"kv", "■ " + se.getKey() + "（" + sOrders.size() + " 筆）", sSum, 20, true});
+                String lastCashier = null;
+                for (Db.Order o : sOrders) {
+                    String cName = (o.cashier == null || o.cashier.trim().length() == 0) ? "未指定" : o.cashier.trim();
+                    if (!cName.equals(lastCashier)) {
+                        ops.add(new Object[]{"left", "  ▸ 人員：" + cName, 19});
+                        lastCashier = cName;
+                    }
+                    String tm = dtf.format(new Date(o.ts));
+                    String termTag = (showTermTag && o.terminal != null && o.terminal.length() > 0) ? ("@" + o.terminal) : "";
+                    ops.add(new Object[]{"kv", "  " + tm + " " + o.method + termTag, "$" + ReceiptRenderer.fmt(o.total), 18, false});
+                    boolean hasAcct = "轉帳".equals(o.method) && o.transferAccount != null && o.transferAccount.length() > 0;
+                    boolean hasNote = o.note != null && o.note.length() > 0;
+                    if (hasAcct || hasNote) {
+                        StringBuilder ex = new StringBuilder("    ");
+                        if (hasAcct) ex.append("帳戶:").append(o.transferAccount);
+                        if (hasAcct && hasNote) ex.append(" / ");
+                        if (hasNote) ex.append("備註:").append(o.note);
+                        ops.add(new Object[]{"wrap", ex.toString(), 17});
+                    }
+                }
             }
         }
         if (!r.voided.isEmpty()) {
@@ -2099,7 +2331,7 @@ public class AppCore {
 
     public String buildAllOrdersCsv() {
         List<Db.Order> all = db.query(null, 0, 0);
-        StringBuilder sb = new StringBuilder("\uFEFF單號,日期時間,付款方式,商品明細,小計,折扣碼,折抵金額,合計,現金實收,找零,攤位人員,備註,狀態,作廢人員,作廢原因\n");
+        StringBuilder sb = new StringBuilder("\uFEFF單號,日期時間,班別,收銀台,付款方式,轉帳帳戶,商品明細,小計,折扣碼,折抵金額,合計,現金實收,找零,攤位人員,備註,狀態,作廢人員,作廢原因\n");
         SimpleDateFormat f = new SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.TAIWAN);
         for (int i = all.size() - 1; i >= 0; i--) {
             Db.Order o = all.get(i);
@@ -2109,7 +2341,8 @@ public class AppCore {
                 it.append(l.name).append(" $").append(l.price).append("×").append(l.qty);
             }
             sb.append(csv(o.no)).append(',').append(csv(f.format(new Date(o.ts)))).append(',')
-                    .append(csv(o.method)).append(',').append(csv(it.toString())).append(',')
+                    .append(csv(o.shift)).append(',').append(csv(o.terminal)).append(',')
+                    .append(csv(o.method)).append(',').append(csv(o.transferAccount)).append(',').append(csv(it.toString())).append(',')
                     .append(o.subtotal).append(',').append(csv(o.couponCode)).append(',').append(o.discount).append(',')
                     .append(o.total).append(',').append(o.paid).append(',').append(o.changeAmt).append(',')
                     .append(csv(o.cashier)).append(',').append(csv(o.note)).append(',')
@@ -2120,17 +2353,19 @@ public class AppCore {
     }
 
     public String buildDetailCsv(List<Db.Order> list) {
-        StringBuilder sb = new StringBuilder("\uFEFF單號,日期,時間,分類,品名,單價,數量,品項小計,折扣碼,整單折抵,整單實付,付款方式,攤位人員,狀態,作廢人員,作廢原因\n");
+        StringBuilder sb = new StringBuilder("\uFEFF單號,日期,時間,班別,收銀台,分類,品名,單價,數量,品項小計,折扣碼,整單折抵,整單實付,付款方式,轉帳帳戶,攤位人員,備註,狀態,作廢人員,作廢原因\n");
         SimpleDateFormat d = new SimpleDateFormat("yyyy/MM/dd", Locale.TAIWAN);
         SimpleDateFormat t = new SimpleDateFormat("HH:mm:ss", Locale.TAIWAN);
         for (Db.Order o : list) {
             for (Db.Line l : o.lines) {
                 Date dt = new Date(o.ts);
                 sb.append(csv(o.no)).append(',').append(d.format(dt)).append(',').append(t.format(dt)).append(',')
+                        .append(csv(o.shift)).append(',').append(csv(o.terminal)).append(',')
                         .append(csv(l.cat)).append(',').append(csv(l.name)).append(',').append(l.price).append(',')
                         .append(l.qty).append(',').append(l.amount()).append(',').append(csv(o.couponCode)).append(',')
                         .append(o.discount).append(',').append(o.total).append(',').append(csv(o.method)).append(',')
-                        .append(csv(o.cashier)).append(',').append(o.voided ? "作廢" : "有效").append(',')
+                        .append(csv(o.transferAccount)).append(',').append(csv(o.cashier)).append(',').append(csv(o.note)).append(',')
+                        .append(o.voided ? "作廢" : "有效").append(',')
                         .append(csv(o.voidBy)).append(',').append(csv(o.voidReason)).append('\n');
             }
         }
@@ -2171,6 +2406,9 @@ public class AppCore {
             cfg.put("testWatermark", testWatermarkEnabled());
             cfg.put("cashFloat", cashFloat());
             cfg.put("staffRaw", sp.getString("staff_list", ""));
+            cfg.put("shiftsRaw", shiftsRaw());
+            cfg.put("currentShift", currentShift());
+            cfg.put("nb55Terminal", nb55TerminalName());
             root.put("settings", cfg);
 
             JSONArray stArr = new JSONArray();
@@ -2201,6 +2439,9 @@ public class AppCore {
                         .put("voidBy", o.voidBy).put("voidAt", o.voidAt)
                         .put("badgeHash", o.badgeHash == null ? "" : o.badgeHash)
                         .put("clientOrderId", o.clientOrderId == null ? "" : o.clientOrderId)
+                        .put("shift", o.shift == null ? "" : o.shift)
+                        .put("terminal", o.terminal == null ? "" : o.terminal)
+                        .put("transferAccount", o.transferAccount == null ? "" : o.transferAccount)
                         .put("lines", ls));
             }
             root.put("orders", ordArr);
@@ -2390,6 +2631,9 @@ public class AppCore {
                         o.voidAt = Math.max(0L, oj.optLong("voidAt", 0L));
                         o.badgeHash = clipStr(oj.optString("badgeHash", ""), 80);
                         o.clientOrderId = clipStr(oj.optString("clientOrderId", ""), 80);
+                        o.shift = clipStr(oj.optString("shift", ""), 24);
+                        o.terminal = clipStr(oj.optString("terminal", ""), 32);
+                        o.transferAccount = clipStr(oj.optString("transferAccount", ""), 64);
                         JSONArray ls = oj.optJSONArray("lines");
                         if (ls != null) {
                             int lnCap = Math.min(ls.length(), MAX_ORDER_LINES);
@@ -2420,6 +2664,9 @@ public class AppCore {
                         .putBoolean("stub", cfg.optBoolean("stub", false))
                         .putBoolean("watermark_test", cfg.optBoolean("testWatermark", false))
                         .putInt("cash_float", Math.max(0, Math.min(1000000, cfg.optInt("cashFloat", 0))))
+                        .putString("shifts", cfg.optString("shiftsRaw", defaultShifts()))
+                        .putString("current_shift", clipStr(cfg.optString("currentShift", ""), 24))
+                        .putString("nb55_terminal", clipStr(cfg.optString("nb55Terminal", "NB55-主機"), 32))
                         .apply();
                 recentIdempKeys.clear();
             } finally {

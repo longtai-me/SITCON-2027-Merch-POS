@@ -87,6 +87,8 @@ public class ReceiptRenderer {
             if ("現金".equals(o.method) && o.paid > 0) {
                 x.kvAt(M, "實收金額", "$" + fmt(o.paid), 21, false);
                 x.kvAt(M, "找零", "$" + fmt(o.changeAmt), 23, true);
+            } else if ("轉帳".equals(o.method) && o.transferAccount != null && o.transferAccount.length() > 0) {
+                x.kvAt(M, "轉帳帳戶", o.transferAccount, 20, false);
             }
             if (o.cashier.length() > 0) x.kvAt(M, "攤位人員", o.cashier, 20, false);
             if (o.note.length() > 0) x.wrap("備註：" + o.note, 20);
@@ -114,7 +116,7 @@ public class ReceiptRenderer {
     }
 
     public static Bitmap renderDoc(java.util.List<Object[]> ops, Bitmap logo, boolean testWatermark, int density) {
-        ReceiptRenderer x = new ReceiptRenderer(Math.min(16000, Math.max(900, ops.size() * 64 + 600)));
+        ReceiptRenderer x = new ReceiptRenderer(Math.min(24000, Math.max(900, ops.size() * 64 + 600)));
         try {
             x.y = 0;
             if (logo != null) { x.c.drawBitmap(logo, (W - logo.getWidth()) / 2f, x.y, null); x.y += logo.getHeight() + 6; }

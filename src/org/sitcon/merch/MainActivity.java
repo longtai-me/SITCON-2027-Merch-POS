@@ -110,10 +110,10 @@ public class MainActivity extends Activity {
     int appliedDiscount = 0;
     String pendingAttendeeBadgeUid = "";
 
-    LinearLayout chipRow, itemList, cashBox;
-    EditText etCoupon, etPaid, etNote;
+    LinearLayout chipRow, itemList, cashBox, transferBox;
+    EditText etCoupon, etPaid, etTransferAcct, etNote;
     TextView tvSelected, tvCouponStatus, tvChange, tvTotal, tvSubHint, tvAttendeeBadge;
-    Button btnCheckout, btnClearBadge;
+    Button btnCheckout, btnClearBadge, btnShiftPill;
 
     // 工作人員登入與網頁驗證
     Db.Staff currentStaff;
@@ -157,6 +157,8 @@ public class MainActivity extends Activity {
 
     // 報表
     boolean repAllTime = false;
+    String repShift = "";
+    String repTerminal = "";
     Calendar repDay;
 
     // 快速綁卡
@@ -319,6 +321,9 @@ public class MainActivity extends Activity {
     /** 即時套用來自網頁端、外部 API 或印表機服務的資料異動，且絕不覆蓋正在輸入的欄位。 */
     void applyLiveDataChange(int flags) {
         if (isFinishing() || currentStaff == null) return;
+        if (curTab == 0 && (flags & AppCore.REV_SETTINGS) != 0 && btnShiftPill != null) {
+            btnShiftPill.setText("班別：" + core.currentShift());
+        }
         if (curTab == 0 && (flags & (AppCore.REV_ORDERS | AppCore.REV_CATALOG | AppCore.REV_COUPONS)) != 0) {
             reloadCatalogAndStock();
             StringBuilder clamped = new StringBuilder();
@@ -848,6 +853,19 @@ public class MainActivity extends Activity {
         LinearLayout c1Head = new LinearLayout(this);
         c1Head.setGravity(Gravity.CENTER_VERTICAL);
         c1Head.addView(text("紀念品", 15, INK, true), new LinearLayout.LayoutParams(0, -2, 1));
+        btnShiftPill = flatButton("班別：" + core.currentShift());
+        btnShiftPill.setTextSize(12.5f);
+        btnShiftPill.setTextColor(ACCENT);
+        btnShiftPill.setBackground(round(ACCENT_BG, 8, ACCENT_BORDER));
+        btnShiftPill.setPadding(dp(10), 0, dp(10), 0);
+        btnShiftPill.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            if (!isAdminStaff()) {
+                toast("目前班別：" + core.currentShift() + "（切換班別須由管理員操作）");
+                return;
+            }
+            showSwitchShiftDialog();
+        }});
+        c1Head.addView(btnShiftPill, mlp(-2, dp(34), 0, 0, dp(6), 0));
         Button addOther = flatButton("＋ 其他");
         addOther.setTextSize(13f);
         addOther.setTextColor(INK2);
@@ -956,6 +974,12 @@ public class MainActivity extends Activity {
         cashBox.addView(tvChange);
         c3.addView(cashBox, mlp(-1, -2, 0, dp(10), 0, 0));
 
+        // 轉帳帳戶欄：選擇「轉帳」時顯示
+        transferBox = new LinearLayout(this);
+        transferBox.setOrientation(LinearLayout.VERTICAL);
+        etTransferAcct = field(transferBox, "轉帳帳戶／後五碼", "例：王小明 12345（選填）", InputType.TYPE_CLASS_TEXT);
+        c3.addView(transferBox, mlp(-1, -2, 0, dp(10), 0, 0));
+
         etNote = field(c3, "備註", "選填", InputType.TYPE_CLASS_TEXT);
 
         // 底部純白高質感結帳列（與純白頁籤列自然銜接）
@@ -998,7 +1022,36 @@ public class MainActivity extends Activity {
 
     void updateCashBox() {
         if (cashBox != null) cashBox.setVisibility("現金".equals(method) ? View.VISIBLE : View.GONE);
+        if (transferBox != null) transferBox.setVisibility("轉帳".equals(method) ? View.VISIBLE : View.GONE);
         updateChangeDisplay();
+    }
+
+    void showSwitchShiftDialog() {
+        final List<String> shifts = core.availableShifts();
+        final String cur = core.currentShift();
+        String[] items = new String[shifts.size()];
+        int checked = 0;
+        for (int i = 0; i < shifts.size(); i++) {
+            items[i] = shifts.get(i);
+            if (shifts.get(i).equals(cur)) checked = i;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("切換目前班別（同步所有收銀台）")
+                .setSingleChoiceItems(items, checked, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int which) {
+                        String chosen = shifts.get(which);
+                        try {
+                            core.setCurrentShift(chosen, staffName(), "NB55");
+                            if (btnShiftPill != null) btnShiftPill.setText("班別：" + core.currentShift());
+                            toast("已切換班別為：" + core.currentShift());
+                        } catch (Exception e) {
+                            toast(e.getMessage() != null ? e.getMessage() : "切換班別失敗");
+                        }
+                        d.dismiss();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     String curCatName() { return categories.isEmpty() ? "紀念品" : categories.get(curCat).name; }
@@ -1284,9 +1337,15 @@ public class MainActivity extends Activity {
         if ("現金".equals(method)) {
             sb.append("\n實收 $").append(ReceiptRenderer.fmt(finalPaid)).append("　找零 $").append(ReceiptRenderer.fmt(finalChange));
         }
+        final String transferAcct = ("轉帳".equals(method) && etTransferAcct != null)
+                ? etTransferAcct.getText().toString().trim() : "";
+        if (transferAcct.length() > 0) {
+            sb.append("\n轉帳帳戶：").append(transferAcct);
+        }
         if (pendingAttendeeBadgeUid != null && pendingAttendeeBadgeUid.length() == 14) {
             sb.append("\n會眾名牌：NTAG ****").append(pendingAttendeeBadgeUid.substring(10));
         }
+        sb.append("\n班別：").append(core.currentShift()).append(" · 收銀台：").append(core.nb55TerminalName());
 
         final String orderKey = "nb55-" + core.randomHex(8);
         final String badgeUidSnap = pendingAttendeeBadgeUid;
@@ -1300,7 +1359,8 @@ public class MainActivity extends Activity {
                         try {
                             int paidArg = "現金".equals(method) && etPaid.getText().toString().trim().length() > 0 ? finalPaid : 0;
                             outcome = core.createOrderAtomic(lines, method, appliedCouponCode, paidArg,
-                                    etNote.getText().toString().trim(), staffName(), false, orderKey, badgeUidSnap);
+                                    etNote.getText().toString().trim(), staffName(), false, orderKey, badgeUidSnap,
+                                    core.currentShift(), core.nb55TerminalName(), transferAcct);
                         } catch (Exception e) {
                             submitted[0] = false;
                             toast(e.getMessage() != null ? e.getMessage() : "結帳失敗");
@@ -1325,6 +1385,7 @@ public class MainActivity extends Activity {
         if (etCoupon != null) etCoupon.setText("");
         if (tvCouponStatus != null) tvCouponStatus.setVisibility(View.GONE);
         if (etPaid != null) etPaid.setText("");
+        if (etTransferAcct != null) etTransferAcct.setText("");
         if (etNote != null) etNote.setText("");
         rebuildChips();
         rebuildItems();
@@ -1480,13 +1541,13 @@ public class MainActivity extends Activity {
         col.addView(stats, mlp(-1, -2, 0, 0, 0, dp(10)));
 
         LinearLayout rr = new LinearLayout(this);
-        Button bd = primaryButton("當日報表");
-        Button ba = secondaryButton("全場報表");
+        Button bd = primaryButton("班別報表");
+        Button ba = secondaryButton("全場總表");
         rr.addView(bd, mlp(0, dp(44), 0, 0, dp(5), 0, 1));
         rr.addView(ba, mlp(0, dp(44), dp(5), 0, 0, 0, 1));
         col.addView(rr, mlp(-1, -2, 0, 0, 0, dp(12)));
-        bd.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { repAllTime = false; repDay = null; showReport(); } });
-        ba.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { repAllTime = true; repDay = null; showReport(); } });
+        bd.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { repAllTime = false; repShift = core.currentShift(); repTerminal = ""; showReport(); } });
+        ba.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { repAllTime = true; repTerminal = ""; showReport(); } });
 
         LinearLayout c = card(col, null);
         final EditText search = field(c, null, "搜尋單號、品名、折扣碼、備註", InputType.TYPE_CLASS_TEXT);
@@ -1531,7 +1592,11 @@ public class MainActivity extends Activity {
             }
             left.addView(topLine);
             left.addView(text(it.toString(), 13, INK2, false), mlp(-1, -2, 0, dp(3), 0, 0));
-            String metaLine = f.format(new Date(o.ts)) + " · " + o.method + (o.cashier.length() > 0 ? " · " + o.cashier : "");
+            String metaLine = f.format(new Date(o.ts)) + " · " + o.method
+                    + (o.transferAccount != null && o.transferAccount.length() > 0 ? ("(" + o.transferAccount + ")") : "")
+                    + (o.cashier.length() > 0 ? " · " + o.cashier : "");
+            if (o.shift != null && o.shift.length() > 0) metaLine += " · " + o.shift;
+            if (o.terminal != null && o.terminal.length() > 0) metaLine += "@" + o.terminal;
             if (o.voided && o.voidBy != null && o.voidBy.length() > 0) metaLine += " · 作廢：" + o.voidBy;
             left.addView(text(metaLine, 12, INK3, false), mlp(-1, -2, 0, dp(2), 0, 0));
             row.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
@@ -1595,8 +1660,11 @@ public class MainActivity extends Activity {
 
     void showReport() {
         curTab = 4;
-        if (repDay == null) repDay = Calendar.getInstance();
-        final AppCore.Report r = core.buildReport(repDay, repAllTime);
+        if (!repAllTime && (repShift == null || repShift.trim().length() == 0)) {
+            repShift = core.currentShift();
+        }
+        final String activeShift = repAllTime ? "" : repShift;
+        final AppCore.Report r = core.buildShiftReport(activeShift, repTerminal);
         LinearLayout col = column();
         ScrollView sv = new ScrollView(this);
         sv.addView(col);
@@ -1604,7 +1672,7 @@ public class MainActivity extends Activity {
         LinearLayout mode = new LinearLayout(this);
         mode.setBackground(round(SOFT, 10, BORDER));
         mode.setPadding(dp(3), dp(3), dp(3), dp(3));
-        Button bD = flatButton("當日"), bA = flatButton("全場");
+        Button bD = flatButton("依班別"), bA = flatButton("全場總表");
         Button[] mb = {bD, bA};
         for (int i = 0; i < 2; i++) {
             boolean on = (i == 1) == repAllTime;
@@ -1613,23 +1681,54 @@ public class MainActivity extends Activity {
             mb[i].setTypeface(Typeface.DEFAULT, on ? Typeface.BOLD : Typeface.NORMAL);
             mode.addView(mb[i], mlp(0, dp(38), 0, 0, 0, 0, 1));
         }
-        bD.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (repAllTime) { repAllTime = false; repDay = Calendar.getInstance(); showReport(); } } });
+        bD.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (repAllTime) { repAllTime = false; if (repShift.length() == 0) repShift = core.currentShift(); showReport(); } } });
         bA.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (!repAllTime) { repAllTime = true; showReport(); } } });
         col.addView(mode, mlp(-1, -2, 0, 0, 0, dp(10)));
 
+        // 班別快速切換列（依班別模式）
         if (!repAllTime) {
-            LinearLayout nav = new LinearLayout(this);
-            nav.setGravity(Gravity.CENTER_VERTICAL);
-            Button prev = stepBtn("‹", false), next = stepBtn("›", false);
-            TextView per = text(r.period, 16, INK, true);
-            per.setGravity(Gravity.CENTER);
-            nav.addView(prev, new LinearLayout.LayoutParams(dp(40), dp(40)));
-            nav.addView(per, new LinearLayout.LayoutParams(0, -2, 1));
-            nav.addView(next, new LinearLayout.LayoutParams(dp(40), dp(40)));
-            prev.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { repDay.add(Calendar.DAY_OF_MONTH, -1); showReport(); } });
-            next.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { repDay.add(Calendar.DAY_OF_MONTH, 1); showReport(); } });
-            col.addView(nav, mlp(-1, -2, 0, 0, 0, dp(10)));
+            HorizontalScrollView shScroll = new HorizontalScrollView(this);
+            shScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout shRow = new LinearLayout(this);
+            for (final String sh : core.availableShifts()) {
+                Button sb = flatButton(sh);
+                boolean on = sh.equals(repShift);
+                sb.setBackground(round(on ? INK : SOFT, 999, on ? 0 : BORDER));
+                sb.setTextColor(on ? Color.WHITE : INK2);
+                sb.setTypeface(Typeface.DEFAULT, on ? Typeface.BOLD : Typeface.NORMAL);
+                sb.setTextSize(13f);
+                sb.setPadding(dp(14), 0, dp(14), 0);
+                sb.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { repShift = sh; showReport(); } });
+                shRow.addView(sb, mlp(-2, dp(34), 0, 0, dp(6), 0));
+            }
+            shScroll.addView(shRow);
+            col.addView(shScroll, mlp(-1, -2, 0, 0, 0, dp(8)));
         }
+
+        // 收銀台分帳篩選列（全部收銀台 / 個別收銀台）
+        HorizontalScrollView tmScroll = new HorizontalScrollView(this);
+        tmScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout tmRow = new LinearLayout(this);
+        List<String> terms = new ArrayList<String>();
+        terms.add("");
+        terms.addAll(core.availableTerminals());
+        for (final String tm : terms) {
+            String lbl = tm.length() == 0 ? "全部收銀台" : tm;
+            Button tb = flatButton(lbl);
+            boolean on = tm.equals(repTerminal == null ? "" : repTerminal);
+            tb.setBackground(round(on ? ACCENT : SOFT, 999, on ? 0 : BORDER));
+            tb.setTextColor(on ? Color.WHITE : INK2);
+            tb.setTypeface(Typeface.DEFAULT, on ? Typeface.BOLD : Typeface.NORMAL);
+            tb.setTextSize(12.5f);
+            tb.setPadding(dp(12), 0, dp(12), 0);
+            tb.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { repTerminal = tm; showReport(); } });
+            tmRow.addView(tb, mlp(-2, dp(32), 0, 0, dp(6), 0));
+        }
+        tmScroll.addView(tmRow);
+        col.addView(tmScroll, mlp(-1, -2, 0, 0, 0, dp(8)));
+
+        TextView tvPer = text(r.period, 13, INK3, true);
+        col.addView(tvPer, mlp(-1, -2, dp(2), 0, 0, dp(8)));
 
         LinearLayout stats = new LinearLayout(this);
         stats.addView(statCard("營業淨額", r.total, r.valid.size() + " 筆 · " + r.totalQty + " 件", false), mlp(0, -2, 0, 0, dp(5), 0, 1));
@@ -1696,6 +1795,18 @@ public class MainActivity extends Activity {
                 for (Map.Entry<String, int[]> e : r.byMethod.entrySet())
                     if (e.getValue()[0] > 0) cm.addView(row3(e.getKey(), e.getValue()[0] + " 筆", "$" + ReceiptRenderer.fmt(e.getValue()[1]), false));
 
+                if (!r.byTerminal.isEmpty()) {
+                    LinearLayout ct = card(col, "各收銀台彙總");
+                    for (Map.Entry<String, int[]> e : r.byTerminal.entrySet())
+                        ct.addView(row3(e.getKey(), e.getValue()[0] + " 筆 · 現金 $" + ReceiptRenderer.fmt(e.getValue()[2]), "$" + ReceiptRenderer.fmt(e.getValue()[1]), false));
+                }
+
+                if (r.byShift.size() > 1) {
+                    LinearLayout csh = card(col, "各班別彙總");
+                    for (Map.Entry<String, int[]> e : r.byShift.entrySet())
+                        csh.addView(row3(e.getKey(), e.getValue()[0] + " 筆 · 現金 $" + ReceiptRenderer.fmt(e.getValue()[2]), "$" + ReceiptRenderer.fmt(e.getValue()[1]), false));
+                }
+
                 if (!r.byCoupon.isEmpty()) {
                     LinearLayout cc = card(col, "優惠券");
                     for (Map.Entry<String, int[]> e : r.byCoupon.entrySet())
@@ -1709,6 +1820,34 @@ public class MainActivity extends Activity {
                     for (Map.Entry<String, int[]> it : e.getValue().entrySet()) {
                         String remStr = it.getValue()[2] >= 0 ? (" 剩" + it.getValue()[2]) : "";
                         ce.addView(row3("  " + it.getKey(), "×" + it.getValue()[0] + remStr, "$" + ReceiptRenderer.fmt(it.getValue()[1]), false));
+                    }
+                }
+
+                if (!r.shiftDetails.isEmpty()) {
+                    LinearLayout csd = card(col, "各班別結帳細項（依人員 → 時間）");
+                    SimpleDateFormat dtf = new SimpleDateFormat("HH:mm", Locale.TAIWAN);
+                    for (Map.Entry<String, List<Db.Order>> se : r.shiftDetails.entrySet()) {
+                        List<Db.Order> sOrders = se.getValue();
+                        if (sOrders == null || sOrders.isEmpty()) continue;
+                        int[] st = r.byShift.get(se.getKey());
+                        csd.addView(row3("■ " + se.getKey() + "（" + sOrders.size() + " 筆）", "", st != null ? ("$" + ReceiptRenderer.fmt(st[1])) : "", true));
+                        String lastCashier = null;
+                        for (Db.Order o : sOrders) {
+                            String cName = (o.cashier == null || o.cashier.trim().length() == 0) ? "未指定" : o.cashier.trim();
+                            if (!cName.equals(lastCashier)) {
+                                csd.addView(text("  ▸ " + cName, 13, ACCENT, true), mlp(-1, -2, 0, dp(4), 0, dp(2)));
+                                lastCashier = cName;
+                            }
+                            String extra = "";
+                            if ("轉帳".equals(o.method) && o.transferAccount != null && o.transferAccount.length() > 0) {
+                                extra += "帳戶:" + o.transferAccount;
+                            }
+                            if (o.note != null && o.note.length() > 0) {
+                                if (extra.length() > 0) extra += " / ";
+                                extra += o.note;
+                            }
+                            csd.addView(row3("  " + dtf.format(new Date(o.ts)) + " " + o.method, extra, "$" + ReceiptRenderer.fmt(o.total), false));
+                        }
                     }
                 }
             }
@@ -1742,7 +1881,7 @@ public class MainActivity extends Activity {
             printReport(r, fl, counted);
         }});
         bx.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            String tag = repAllTime ? "ALL" : new SimpleDateFormat("yyyyMMdd", Locale.US).format(repDay.getTime());
+            String tag = (repAllTime ? "ALL" : activeShift) + (repTerminal.length() > 0 ? ("_" + repTerminal) : "");
             String fn = "SITCON2027_紀念品明細_" + tag + ".csv";
             if (writeDownload(fn, core.buildDetailCsv(r.all))) alert("已匯出", "檔案：Download/" + fn);
         }});
@@ -2476,6 +2615,11 @@ public class MainActivity extends Activity {
         LinearLayout c1 = card(col, "基本設定");
         final EditText etPrefix = field(c1, "單號前綴", "S27", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
         etPrefix.setText(core.prefix());
+        final EditText etTerminal = field(c1, "本機收銀台名稱", "NB55-主機", InputType.TYPE_CLASS_TEXT);
+        etTerminal.setText(core.nb55TerminalName());
+        final EditText etShifts = field(c1, "班別清單（每行一個）", "早班\n午班\n晚班", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        etShifts.setMinLines(3); etShifts.setGravity(Gravity.TOP);
+        etShifts.setText(core.shiftsRaw());
 
         LinearLayout cCp = card(col, "折扣碼");
         cCp.addView(text("折扣碼,折抵值[,說明[,上限]]（如 42 或 10%）", 12, INK3, false), mlp(-1, -2, 0, 0, 0, dp(8)));
@@ -2595,6 +2739,8 @@ public class MainActivity extends Activity {
                         stub[0],
                         wmTest[0],
                         etStaff.getText().toString(),
+                        etShifts.getText().toString(),
+                        etTerminal.getText().toString(),
                         mustKeep,
                         staffName(),
                         "NB55");
@@ -2626,6 +2772,12 @@ public class MainActivity extends Activity {
             if (webHostCardRefresher != null) webHostCardRefresher.run();
             if (!etPrefix.hasFocus() && !etPrefix.getText().toString().equals(core.prefix())) {
                 etPrefix.setText(core.prefix());
+            }
+            if (!etTerminal.hasFocus() && !etTerminal.getText().toString().equals(core.nb55TerminalName())) {
+                etTerminal.setText(core.nb55TerminalName());
+            }
+            if (!etShifts.hasFocus() && !etShifts.getText().toString().equals(core.shiftsRaw())) {
+                etShifts.setText(core.shiftsRaw());
             }
             if (!etFooter.hasFocus() && !etFooter.getText().toString().equals(core.footer())) {
                 etFooter.setText(core.footer());

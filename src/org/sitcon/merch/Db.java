@@ -103,6 +103,9 @@ public class Db extends SQLiteOpenHelper {
         public long voidAt;
         public String badgeHash = "";      // 去識別化會眾 NTAG 名牌雜湊（h1:...），永不存明文 UID
         public String clientOrderId = "";  // 持久化防重複結帳冪等鍵（App 重啟不遺失）
+        public String shift = "";          // 班別（例：早班／午班／晚班）
+        public String terminal = "";       // 收銀台名稱（例：NB55-主機／網頁-A台）
+        public String transferAccount = ""; // 轉帳帳戶／後五碼（付款方式為「轉帳」時記錄）
     }
 
     public static class Staff {
@@ -137,7 +140,7 @@ public class Db extends SQLiteOpenHelper {
         public int cash;
     }
 
-    public Db(Context c) { super(c, "sitcon_merch.db", null, 6); }
+    public Db(Context c) { super(c, "sitcon_merch.db", null, 7); }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE merch_order (" +
@@ -146,10 +149,12 @@ public class Db extends SQLiteOpenHelper {
                 "subtotal INTEGER, discount INTEGER, total INTEGER, paid INTEGER, change_amt INTEGER, " +
                 "lines TEXT, voided INTEGER DEFAULT 0, void_reason TEXT, " +
                 "void_by TEXT DEFAULT '', void_at INTEGER DEFAULT 0, badge_hash TEXT DEFAULT '', " +
-                "client_order_id TEXT DEFAULT '')");
+                "client_order_id TEXT DEFAULT '', shift TEXT DEFAULT '', terminal TEXT DEFAULT '', " +
+                "transfer_account TEXT DEFAULT '')");
         db.execSQL("CREATE INDEX merch_order_vts ON merch_order(voided, ts)");
         db.execSQL("CREATE INDEX merch_order_badge ON merch_order(badge_hash, voided)");
         db.execSQL("CREATE UNIQUE INDEX merch_order_idemp ON merch_order(client_order_id) WHERE client_order_id<>''");
+        db.execSQL("CREATE INDEX merch_order_shift_term ON merch_order(shift, terminal, ts)");
         db.execSQL("CREATE TABLE staff (sid TEXT PRIMARY KEY, name TEXT, card TEXT, role TEXT DEFAULT 'admin')");
         db.execSQL("CREATE INDEX staff_card ON staff(card)");
         db.execSQL("CREATE TABLE audit_log (" +
@@ -196,6 +201,12 @@ public class Db extends SQLiteOpenHelper {
         if (o < 6) {
             try { db.execSQL("ALTER TABLE merch_order ADD COLUMN client_order_id TEXT DEFAULT ''"); } catch (Exception ignored) {}
             try { db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS merch_order_idemp ON merch_order(client_order_id) WHERE client_order_id<>''"); } catch (Exception ignored) {}
+        }
+        if (o < 7) {
+            try { db.execSQL("ALTER TABLE merch_order ADD COLUMN shift TEXT DEFAULT ''"); } catch (Exception ignored) {}
+            try { db.execSQL("ALTER TABLE merch_order ADD COLUMN terminal TEXT DEFAULT ''"); } catch (Exception ignored) {}
+            try { db.execSQL("ALTER TABLE merch_order ADD COLUMN transfer_account TEXT DEFAULT ''"); } catch (Exception ignored) {}
+            try { db.execSQL("CREATE INDEX IF NOT EXISTS merch_order_shift_term ON merch_order(shift, terminal, ts)"); } catch (Exception ignored) {}
         }
     }
 
@@ -514,6 +525,9 @@ public class Db extends SQLiteOpenHelper {
         v.put("lines", a.toString());
         v.put("badge_hash", o.badgeHash == null ? "" : o.badgeHash);
         v.put("client_order_id", o.clientOrderId == null ? "" : o.clientOrderId);
+        v.put("shift", o.shift == null ? "" : o.shift);
+        v.put("terminal", o.terminal == null ? "" : o.terminal);
+        v.put("transfer_account", o.transferAccount == null ? "" : o.transferAccount);
         if (o.voided) {
             v.put("voided", 1);
             v.put("void_reason", o.voidReason == null ? "" : o.voidReason);
@@ -585,6 +599,12 @@ public class Db extends SQLiteOpenHelper {
         if (bhIdx >= 0) o.badgeHash = nz(c.getString(bhIdx));
         int coIdx = c.getColumnIndex("client_order_id");
         if (coIdx >= 0) o.clientOrderId = nz(c.getString(coIdx));
+        int shIdx = c.getColumnIndex("shift");
+        if (shIdx >= 0) o.shift = nz(c.getString(shIdx));
+        int tmIdx = c.getColumnIndex("terminal");
+        if (tmIdx >= 0) o.terminal = nz(c.getString(tmIdx));
+        int taIdx = c.getColumnIndex("transfer_account");
+        if (taIdx >= 0) o.transferAccount = nz(c.getString(taIdx));
         try {
             JSONArray a = new JSONArray(c.getString(c.getColumnIndexOrThrow("lines")));
             for (int i = 0; i < a.length(); i++) {
@@ -606,15 +626,71 @@ public class Db extends SQLiteOpenHelper {
         args.add(String.valueOf(since));
         args.add(String.valueOf(until));
         if (q != null && q.trim().length() > 0) {
-            where += " AND (no LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\' OR cashier LIKE ? ESCAPE '\\' OR method LIKE ? ESCAPE '\\' OR coupon_code LIKE ? ESCAPE '\\' OR lines LIKE ? ESCAPE '\\')";
+            where += " AND (no LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\' OR cashier LIKE ? ESCAPE '\\' OR method LIKE ? ESCAPE '\\' OR coupon_code LIKE ? ESCAPE '\\' OR lines LIKE ? ESCAPE '\\' OR shift LIKE ? ESCAPE '\\' OR terminal LIKE ? ESCAPE '\\' OR transfer_account LIKE ? ESCAPE '\\')";
             String p = "%" + escapeLike(q.trim()) + "%";
-            for (int i = 0; i < 6; i++) args.add(p);
+            for (int i = 0; i < 9; i++) args.add(p);
         }
         Cursor c = getReadableDatabase().query("merch_order", null, where, args.toArray(new String[0]),
                 null, null, "id DESC", limit > 0 ? String.valueOf(limit) : null);
         List<Order> out = new ArrayList<Order>();
         try {
             while (c.moveToNext()) out.add(readOrder(c));
+        } finally { c.close(); }
+        return out;
+    }
+
+    /** 依班別與收銀台查詢訂單（空字串代表不篩選該維度，依時間舊至新回傳供報表使用）。 */
+    public List<Order> queryByShiftTerminal(String shift, String terminal) {
+        StringBuilder where = new StringBuilder("1=1");
+        List<String> args = new ArrayList<String>();
+        if (shift != null && shift.trim().length() > 0) {
+            if ("未分班".equals(shift.trim())) {
+                where.append(" AND (shift IS NULL OR shift='')");
+            } else {
+                where.append(" AND shift=?");
+                args.add(shift.trim());
+            }
+        }
+        if (terminal != null && terminal.trim().length() > 0) {
+            if ("未指定".equals(terminal.trim())) {
+                where.append(" AND (terminal IS NULL OR terminal='')");
+            } else {
+                where.append(" AND terminal=?");
+                args.add(terminal.trim());
+            }
+        }
+        Cursor c = getReadableDatabase().query("merch_order", null, where.toString(),
+                args.toArray(new String[0]), null, null, "ts ASC, id ASC", null);
+        List<Order> out = new ArrayList<Order>();
+        try {
+            while (c.moveToNext()) out.add(readOrder(c));
+        } finally { c.close(); }
+        return out;
+    }
+
+    public List<String> distinctShifts() {
+        List<String> out = new ArrayList<String>();
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT CASE WHEN shift IS NULL OR shift='' THEN '未分班' ELSE shift END AS s " +
+                "FROM merch_order GROUP BY s ORDER BY MIN(ts) ASC", null);
+        try {
+            while (c.moveToNext()) {
+                String s = c.getString(0);
+                if (s != null && s.trim().length() > 0) out.add(s.trim());
+            }
+        } finally { c.close(); }
+        return out;
+    }
+
+    public List<String> distinctTerminals() {
+        List<String> out = new ArrayList<String>();
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT DISTINCT CASE WHEN terminal IS NULL OR terminal='' THEN '未指定' ELSE terminal END FROM merch_order ORDER BY 1 ASC", null);
+        try {
+            while (c.moveToNext()) {
+                String s = c.getString(0);
+                if (s != null && s.trim().length() > 0) out.add(s.trim());
+            }
         } finally { c.close(); }
         return out;
     }

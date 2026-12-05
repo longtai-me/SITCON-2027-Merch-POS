@@ -98,7 +98,7 @@ public class CommercialQaRunner {
         Db.Line negPb = new Db.Line("兌換", "貼紙", 0, 1, -1, -5);
         check(negPb.perBadgeLimit == 0, "Db.Line negative perBadgeLimit must clamp to 0");
         check("12,500".equals(ReceiptRenderer.fmt(12500)), "ReceiptRenderer.fmt failed");
-        check("2.2.0".equals(AppCore.APP_VERSION) && "v1".equals(AppCore.API_VERSION), "Version constants mismatch");
+        check("2.3.0".equals(AppCore.APP_VERSION) && "v1".equals(AppCore.API_VERSION), "Version constants mismatch");
 
         // 3.5. SITCON 2027 v2.1.0 NTAG 7-byte UID, RBAC role normalization, errorCode & sha256Hex
         check("04A1B2C3D4E5F6".equals(AppCore.normalizeNtagUid("04:a1:b2:c3:d4:e5:f6")), "NTAG colon normalization failed");

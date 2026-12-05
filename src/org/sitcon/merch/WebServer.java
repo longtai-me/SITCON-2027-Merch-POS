@@ -1008,11 +1008,30 @@ public class WebServer {
                 return;
             }
 
+            if ("POST".equals(req.method) && "/api/shift".equals(req.path)) {
+                if (!requireAdmin(session, out)) return;
+                JSONObject j = bodyJson(req, in, sock, MAX_BODY_BYTES);
+                String shift = j.optString("shift", "").trim();
+                core.setCurrentShift(shift, session.name, req.clientIp);
+                JSONObject info = buildInfoJson();
+                info.put("needWebLogin", false);
+                info.put("webStaff", webStaffJson(session));
+                sendJson(out, 200, new JSONObject()
+                        .put("ok", true)
+                        .put("currentShift", core.currentShift())
+                        .put("message", "已切換班別為：" + core.currentShift())
+                        .put("info", info));
+                return;
+            }
+
             if ("GET".equals(req.method) && "/api/report".equals(req.path)) {
-                boolean allTime = "all".equals(req.query.get("mode"));
-                Calendar cal = parseDateParam(req.query.get("date"));
-                AppCore.Report rep = core.buildReport(cal, allTime);
-                sendJson(out, 200, buildReportJson(rep, cal));
+                String mode = safe(req.query.get("mode"));
+                boolean allMode = "all".equals(mode);
+                String shiftFilter = allMode ? "" : safe(req.query.get("shift"));
+                if (!allMode && shiftFilter.length() == 0) shiftFilter = core.currentShift();
+                String terminalFilter = safe(req.query.get("terminal"));
+                AppCore.Report rep = core.buildShiftReport(shiftFilter, terminalFilter);
+                sendJson(out, 200, buildReportJson(rep));
                 return;
             }
 
@@ -1027,12 +1046,15 @@ public class WebServer {
 
             if ("POST".equals(req.method) && "/api/report/print".equals(req.path)) {
                 JSONObject j = bodyJson(req, in, sock, MAX_BODY_BYTES);
-                boolean allTime = "all".equals(j.optString("mode", "day"));
-                Calendar cal = parseDateParam(j.optString("date", ""));
+                String mode = j.optString("mode", "shift").trim();
+                boolean allMode = "all".equals(mode);
+                String shiftFilter = allMode ? "" : j.optString("shift", "").trim();
+                if (!allMode && shiftFilter.length() == 0) shiftFilter = core.currentShift();
+                String terminalFilter = j.optString("terminal", "").trim();
                 int openFloat = j.has("cashFloat") ? Math.max(0, Math.min(1000000, j.optInt("cashFloat", core.cashFloat()))) : core.cashFloat();
                 int countedCash = j.has("countedCash") && !j.isNull("countedCash") ? j.optInt("countedCash", -1) : -1;
                 if (j.has("cashFloat")) core.setCashFloat(openFloat);
-                AppCore.Report rep = core.buildReport(cal, allTime);
+                AppCore.Report rep = core.buildShiftReport(shiftFilter, terminalFilter);
                 int rc = core.printReport(rep, session.name, openFloat, countedCash);
                 String note = core.printer.consumeLastPrintNote();
                 if (rc != 0) sendJson(out, 500, errJson(Printer.explain(rc)));
@@ -1048,10 +1070,13 @@ public class WebServer {
                 return;
             }
             if ("GET".equals(req.method) && "/api/export/report.csv".equals(req.path)) {
-                boolean allTime = "all".equals(req.query.get("mode"));
-                Calendar cal = parseDateParam(req.query.get("date"));
-                AppCore.Report rep = core.buildReport(cal, allTime);
-                String tag = allTime ? "ALL" : new SimpleDateFormat("yyyyMMdd", Locale.US).format(cal.getTime());
+                String mode = safe(req.query.get("mode"));
+                boolean allMode = "all".equals(mode);
+                String shiftFilter = allMode ? "" : safe(req.query.get("shift"));
+                if (!allMode && shiftFilter.length() == 0) shiftFilter = core.currentShift();
+                String terminalFilter = safe(req.query.get("terminal"));
+                AppCore.Report rep = core.buildShiftReport(shiftFilter, terminalFilter);
+                String tag = (allMode ? "ALL" : shiftFilter) + (terminalFilter.length() > 0 ? ("_" + terminalFilter) : "");
                 sendCsv(out, "SITCON2027_紀念品明細_" + tag + ".csv", core.buildDetailCsv(rep.all));
                 return;
             }
@@ -1174,6 +1199,8 @@ public class WebServer {
                 String coupons = j.optString("coupons", core.couponsRaw());
                 String footer = j.optString("footer", core.footer());
                 String staffRaw = j.optString("staffRaw", "");
+                String shiftsRaw = j.has("shiftsRaw") ? j.optString("shiftsRaw", "") : null;
+                String nb55Terminal = j.has("nb55Terminal") ? j.optString("nb55Terminal", "") : null;
                 // 防護：網頁端儲存不得移除已綁定實體 NFC 卡片的管理員或目前登入者，避免遠端鎖死 NB55
                 LinkedHashSet<String> mustKeep = new LinkedHashSet<String>(core.db.boundStaffIds());
                 if (session.sid != null && session.sid.length() > 0) mustKeep.add(session.sid);
@@ -1181,7 +1208,7 @@ public class WebServer {
                         rawPrefix, catalog, coupons, footer,
                         j.optBoolean("stub", core.stubEnabled()),
                         j.optBoolean("testWatermark", core.testWatermarkEnabled()),
-                        staffRaw, mustKeep, session.name, req.clientIp);
+                        staffRaw, shiftsRaw, nb55Terminal, mustKeep, session.name, req.clientIp);
                 JSONObject info = buildInfoJson();
                 info.put("needWebLogin", false);
                 info.put("webStaff", webStaffJson(session));
@@ -1806,6 +1833,14 @@ public class WebServer {
         String couponCode = j.optString("couponCode", "").trim().toUpperCase(Locale.US);
         String clientOrderId = j.optString("clientOrderId", "").trim();
         String badgeUid = j.optString("badgeUid", "").trim();
+        String terminal = j.optString("terminal", "").trim();
+        if (terminal.length() == 0) {
+            String ipTail = req.clientIp != null && req.clientIp.contains(".")
+                    ? req.clientIp.substring(req.clientIp.lastIndexOf('.') + 1)
+                    : req.clientIp;
+            terminal = "網頁-" + (ipTail == null || ipTail.length() == 0 ? "收銀台" : ipTail);
+        }
+        String transferAccount = j.optString("transferAccount", "").trim();
         int paid = j.optInt("paid", 0);
 
         JSONArray arr = j.optJSONArray("lines");
@@ -1824,7 +1859,8 @@ public class WebServer {
             lines.add(new Db.Line(cat, ln, price, qty, -1, 0, sku));
         }
         AppCore.CheckoutOutcome outcome = core.createOrderAtomic(
-                lines, method, couponCode, paid, note, session.name, true, clientOrderId, badgeUid);
+                lines, method, couponCode, paid, note, session.name, true, clientOrderId,
+                badgeUid, core.currentShift(), terminal, transferAccount);
         Db.Order order = outcome.order;
         if (outcome.deduplicated) {
             sendJson(out, 200, new JSONObject()
@@ -1969,6 +2005,12 @@ public class WebServer {
                 .put("stub", core.stubEnabled())
                 .put("testWatermark", core.testWatermarkEnabled())
                 .put("cashFloat", core.cashFloat())
+                .put("currentShift", core.currentShift())
+                .put("shifts", new JSONArray(core.shiftList()))
+                .put("shiftsRaw", core.shiftsRaw())
+                .put("nb55Terminal", core.nb55TerminalName())
+                .put("availableShifts", new JSONArray(core.availableShifts()))
+                .put("availableTerminals", new JSONArray(core.availableTerminals()))
                 .put("staffList", staffArr)
                 .put("staffRaw", core.sp.getString("staff_list", ""))
                 .put("staffCount", core.db.staffCount())
@@ -2018,10 +2060,43 @@ public class WebServer {
                 .put("orders", ordArr);
     }
 
-    private JSONObject buildReportJson(AppCore.Report r, Calendar cal) throws Exception {
+    private JSONObject buildReportJson(AppCore.Report r) throws Exception {
         JSONArray byMethod = new JSONArray();
         for (Map.Entry<String, int[]> e : r.byMethod.entrySet()) {
             if (e.getValue()[0] > 0) byMethod.put(new JSONObject().put("name", e.getKey()).put("count", e.getValue()[0]).put("total", e.getValue()[1]));
+        }
+        JSONArray byTerminal = new JSONArray();
+        for (Map.Entry<String, int[]> e : r.byTerminal.entrySet()) {
+            byTerminal.put(new JSONObject().put("name", e.getKey()).put("count", e.getValue()[0]).put("total", e.getValue()[1]).put("cash", e.getValue()[2]));
+        }
+        JSONArray byShift = new JSONArray();
+        for (Map.Entry<String, int[]> e : r.byShift.entrySet()) {
+            byShift.put(new JSONObject().put("name", e.getKey()).put("count", e.getValue()[0]).put("total", e.getValue()[1]).put("cash", e.getValue()[2]));
+        }
+        SimpleDateFormat dtf = new SimpleDateFormat("HH:mm", Locale.TAIWAN);
+        JSONArray shiftDetails = new JSONArray();
+        for (Map.Entry<String, List<Db.Order>> se : r.shiftDetails.entrySet()) {
+            int[] st = r.byShift.get(se.getKey());
+            JSONArray ordArr = new JSONArray();
+            for (Db.Order o : se.getValue()) {
+                ordArr.put(new JSONObject()
+                        .put("id", o.id)
+                        .put("no", o.no)
+                        .put("ts", o.ts)
+                        .put("timeStr", dtf.format(new Date(o.ts)))
+                        .put("cashier", o.cashier == null || o.cashier.trim().length() == 0 ? "未指定" : o.cashier.trim())
+                        .put("method", o.method)
+                        .put("total", o.total)
+                        .put("terminal", o.terminal == null ? "" : o.terminal)
+                        .put("transferAccount", o.transferAccount == null ? "" : o.transferAccount)
+                        .put("note", o.note == null ? "" : o.note));
+            }
+            shiftDetails.put(new JSONObject()
+                    .put("shift", se.getKey())
+                    .put("count", st != null ? st[0] : se.getValue().size())
+                    .put("total", st != null ? st[1] : 0)
+                    .put("cash", st != null ? st[2] : 0)
+                    .put("orders", ordArr));
         }
         JSONArray byCat = new JSONArray();
         for (Map.Entry<String, Map<String, int[]>> e : r.byCategory.entrySet()) {
@@ -2045,8 +2120,11 @@ public class WebServer {
 
         return new JSONObject()
                 .put("ok", true)
-                .put("mode", r.allTime ? "all" : "day")
-                .put("date", new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.getTime()))
+                .put("mode", r.allTime ? "all" : "shift")
+                .put("shiftFilter", r.shiftFilter == null ? "" : r.shiftFilter)
+                .put("terminalFilter", r.terminalFilter == null ? "" : r.terminalFilter)
+                .put("availableShifts", new JSONArray(core.availableShifts()))
+                .put("availableTerminals", new JSONArray(core.availableTerminals()))
                 .put("title", r.title)
                 .put("period", r.period)
                 .put("total", r.total)
@@ -2060,6 +2138,9 @@ public class WebServer {
                 .put("firstNo", r.firstNo)
                 .put("lastNo", r.lastNo)
                 .put("byMethod", byMethod)
+                .put("byTerminal", byTerminal)
+                .put("byShift", byShift)
+                .put("shiftDetails", shiftDetails)
                 .put("byCategory", byCat)
                 .put("byCoupon", byCoupon)
                 .put("byHour", byHour)
@@ -2079,6 +2160,9 @@ public class WebServer {
         return new JSONObject()
                 .put("id", o.id).put("no", o.no).put("ts", o.ts).put("timeStr", f.format(new Date(o.ts)))
                 .put("method", o.method).put("cashier", o.cashier).put("note", o.note)
+                .put("shift", o.shift == null ? "" : o.shift)
+                .put("terminal", o.terminal == null ? "" : o.terminal)
+                .put("transferAccount", o.transferAccount == null ? "" : o.transferAccount)
                 .put("couponCode", o.couponCode).put("subtotal", o.subtotal).put("discount", o.discount)
                 .put("total", o.total).put("paid", o.paid).put("changeAmt", o.changeAmt)
                 .put("voided", o.voided).put("voidReason", o.voidReason)
