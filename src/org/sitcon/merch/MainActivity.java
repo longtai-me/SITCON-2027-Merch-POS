@@ -1901,7 +1901,7 @@ public class MainActivity extends Activity {
             String lbl = tm.length() == 0 ? "全部收銀台" : tm;
             Button tb = flatButton(lbl);
             boolean on = tm.equals(repTerminal == null ? "" : repTerminal);
-            tb.setBackground(round(on ? ACCENT : SOFT, 999, on ? 0 : BORDER));
+            tb.setBackground(round(on ? INK : SOFT, 999, on ? 0 : BORDER));
             tb.setTextColor(on ? Color.WHITE : INK2);
             tb.setTypeface(Typeface.DEFAULT, on ? Typeface.BOLD : Typeface.NORMAL);
             tb.setTextSize(12.5f);
@@ -1923,7 +1923,7 @@ public class MainActivity extends Activity {
         int cashCnt = cashBucket != null ? cashBucket[0] : 0;
         LinearLayout stats = new LinearLayout(this);
         stats.addView(statCard("營業淨額", r.total, r.valid.size() + " 筆 · " + r.totalQty + " 件", false), mlp(0, -2, 0, 0, dp(5), 0, 1));
-        stats.addView(statCard("現金應收", r.cashTotal, "現金 " + cashCnt + " 筆", true), mlp(0, -2, dp(5), 0, 0, 0, 1));
+        stats.addView(statCard("現金應收", r.cashTotal, "現金 " + cashCnt + " 筆", false), mlp(0, -2, dp(5), 0, 0, 0, 1));
         col.addView(stats, mlp(-1, -2, 0, 0, 0, dp(12)));
 
         // 交班錢箱實盤對帳卡片
@@ -2045,7 +2045,7 @@ public class MainActivity extends Activity {
                         for (Db.Order o : sOrders) {
                             String cName = (o.cashier == null || o.cashier.trim().length() == 0) ? "未指定" : o.cashier.trim();
                             if (!cName.equals(lastCashier)) {
-                                csd.addView(text("  ▸ " + cName, 13, ACCENT, true), mlp(-1, -2, 0, dp(4), 0, dp(2)));
+                                csd.addView(text("  ▸ " + cName, 13, INK, true), mlp(-1, -2, 0, dp(4), 0, dp(2)));
                                 lastCashier = cName;
                             }
                             String extra = "";
