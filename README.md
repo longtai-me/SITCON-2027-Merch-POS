@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Android](https://img.shields.io/badge/Android-10%2B%20(API%2029%E2%80%9333)-3DDC84.svg)](./AndroidManifest.xml)
 
-零外部第三方依賴、可完全離線運作於會場現場的商用級 **NB55 手持 POS 主機 ＋ 內嵌 HTTPS 網頁 POS ＋ 原生 iOS／通用 Android 副收銀 App ＋ 外部庫存／折扣碼整合 API（`/api/v1`）** 全平台系統。
+零外部第三方依賴、可完全離線運作於會場現場的商用級 **NB55 手持 POS 主機端 ＋ 內嵌 HTTPS 網頁收銀端 ＋ 原生 iOS／通用 Android 收銀端 App ＋ 外部庫存／折扣碼整合 API（`/api/v1`）** 全平台系統。
 
 ---
 
@@ -16,13 +16,13 @@
 - **對齊 SITCON 2027 會眾名牌與大地遊戲流程**：內建唯讀 **7-byte NTAG213/215/216** 名牌感應、`operatorSelfScan` 防呆、商品每人限領（`perBadgeLimit`）、以及零依賴 `examples/game_bridge.mjs`（可選開啟橋接 `sitcon-tw/2027-game` 自動發放卡包與完成攤位任務）。
 - **管理員／收銀員最小權限分級（RBAC）**：NB55 可依身分核准網頁為 `admin` 或 `cashier`，受限操作強制回傳 `403 ROLE_ADMIN_REQUIRED`，並相容 `2027-staff-reg` Google Sheet 人員 CSV 智慧匯入。
 - **筆電全鍵盤極速免滑鼠結帳**：`⌘/Ctrl + Enter` 開啟確認、`Enter` 直接結帳列印／印存根聯／失敗重試，內建連點防護與單次冪等鍵。
-- **雙印表機智慧分流與各收銀台獨立出單路由**：支援「B1 / ESC/POS 經典藍牙出單機印收執聯 ＋ NB55 內建機同步印存根聯」免等撕紙；每台副收銀機（iPhone／iPad／Android 手機／網頁瀏覽器）皆可獨立指定印至 NB55 內建、主機預設藍牙、特定已配對藍牙出單機（`bt:<MAC>`）或不出單（僅記帳），互不干擾。
-- **原生 iOS（`ios/`）與通用 Android（`android-client/`）副收銀 App**：支援三層並行極速區網偵測（< 0.5 秒找到 NB55）、TLS SHA-256 指紋綁定（免裝 CA 描述檔）、原生 NFC 7-byte NTAG 名牌感應、3 秒智慧心跳離線鎖定與各台獨立出單。
-- **共用 Wi-Fi 企業級資安防護（通過兩輪白箱深度審查）**：
+- **雙印表機智慧分流與各收銀台獨立出單路由**：支援「B1 / ESC/POS 經典藍牙出單機印收執聯 ＋ NB55 內建機同步印存根聯」免等撕紙；每台收銀端（iPhone／iPad／Android 手機／網頁瀏覽器）皆可獨立指定印至 NB55 內建、主機預設藍牙、特定已配對藍牙出單機（`bt:<MAC>`）或不出單（僅記帳），互不干擾。
+- **原生 iOS（`ios/`）與通用 Android（`android-client/`）收銀端 App（功能 100% 齊平）**：NB55 定位為 **主機端**（黑色系）、其他裝置定位為 **收銀端**（Android 綠色系），全面統一 `結帳 | 紀錄 | 報表 | 設定` 四分頁與一致操作體驗（兩欄商品卡＋內嵌結帳卡片、訂單明細含熱感收據預覽圖、班別／全場報表、完整管理員後台與表格化商品目錄編輯器）；內建三層極速區網偵測（< 0.5 秒找到 NB55）、TLS SHA-256 指紋綁定、原生 NFC 7-byte NTAG 名牌感應與 3 秒心跳離線鎖定。
+- **共用 Wi-Fi 企業級資安防護（通過三輪白箱深度審查）**：
   - 雙層本機臨時 Root CA（簽發後即銷毀 CA 私鑰）＋ 純伺服器葉憑證（ECDSA P-256、`cA=FALSE`、`digitalSignature`、`serverAuth`、IP SAN）＋ 6 組純 AEAD 加密套件白名單。
   - 強制 `AndroidKeyStore` AES-256-GCM 硬體保護與用途 AAD 隔離（`tls_privkey` / `card_hmac_key` / `ext_api_key`），零明文降級。
-  - 實體 NFC 卡片管理員登入鎖、NB55 實體核准網頁登入（支援多筆待核准清單）、PBKDF2 100,000 次、`__Host-` HttpOnly SameSite=Strict Cookie、全 `/api/*` 強制 `X-Requested-With: fetch`。
-  - 抗 Slowloris 5 秒精準逾時、TLS 前置 IPv4/IPv6 CIDR 白名單攔截、單飛 TOCTOU 鎖、`Semaphore(2)` PBKDF2 保護、以及獨立節流 `security_log`（絕不洗掉核心業務 `audit_log`）。
+  - 實體 NFC 卡片管理員登入鎖、NB55 實體核准收銀端登入（支援多筆待核准清單）、PBKDF2 100,000 次、`__Host-` HttpOnly SameSite=Strict Cookie、全 `/api/*` 強制 `X-Requested-With: fetch`。
+  - 抗 Slowloris 5 秒精準逾時、早期 401/403 300ms 牆鐘排空殘留 POST Body（防 TCP RST 截斷回應與防慢速滴流）、TLS 前置 IPv4/IPv6 CIDR 白名單攔截、單飛 TOCTOU 鎖、`Semaphore(2)` PBKDF2 保護、以及獨立節流 `security_log`（絕不洗掉核心業務 `audit_log`）。
 - **商業外部系統整合接口（`/api/v1/*`）**：
   - 強制 **HTTPS + HMAC-SHA256 + Timestamp（±60s）+ Nonce 防重放**，支援樂觀鎖（`409 CONFLICT_STOCK_MISMATCH`）、寫入冪等鍵（`409 IDEMPOTENCY_CONFLICT`）、結構化 `errorCode`、庫存與目錄同步、折扣碼 CRUD、唯讀營收摘要與增量事件流（`/api/v1/events`）。
   - 已預留 `/api/v1/webhooks` 與 `/api/v1/payments` 商業擴充接口（標準 `501 RESERVED_INTERFACE`），附完整 **OpenAPI 3.1 規格**與零依賴 Python／Node.js SDK。
@@ -33,8 +33,8 @@
 
 ```text
 ┌─────────────────────────────┐         HTTPS (TLS 1.3 AEAD)        ┌────────────────────────────┐
-│  筆電 / 平板 網頁 POS 端     │ ◀──── __Host- HttpOnly Cookie ────▶ │   NB55 手持 POS（主機）     │
-│  (assets/web/index.html)    │ ◀────── Long-Poll /api/sync ─────── │  ・Android App + NFC 讀卡   │
+│  收銀端（網頁 / iOS / Android）│ ◀──── __Host- HttpOnly Cookie ────▶ │   NB55 手持 POS（主機端）   │
+│  index.html / ios / android │ ◀────── Long-Poll /api/sync ─────── │  ・Android App + NFC 讀卡   │
 └─────────────────────────────┘                                     │  ・內建 58mm 熱感印表機     │
                                                                     │  ・SQLite (audit + sec log) │
 ┌─────────────────────────────┐   HTTPS + CA Pin + HMAC-SHA256      │  ・AndroidKeyStore Vault    │
@@ -53,12 +53,12 @@
 
 ### 1. 下載正式版安裝（推薦）
 
-直接前往 [Releases](https://github.com/longtai-me/SITCON-2027-Merch-POS/releases) 下載最新 `SITCON-Merch-POS-v2.5.2.zip`（含正式簽章 `sitcon-merch-release.apk`、通用 Android 副收銀端 `sitcon-pos-client-release.apk`、`SHA256SUMS.txt`、使用手冊、API 文件與參考 SDK）：
+直接前往 [Releases](https://github.com/longtai-me/SITCON-2027-Merch-POS/releases) 下載最新 `SITCON-Merch-POS-v2.5.2.zip`（含正式簽章 NB55 主機端 `sitcon-merch-release.apk`、通用 Android 收銀端 `sitcon-pos-client-release.apk`、`SHA256SUMS.txt`、使用手冊、API 文件與參考 SDK）：
 
 ```bash
 shasum -a 256 -c SHA256SUMS.txt
-adb -d install sitcon-merch-release.apk         # NB55 主機
-adb -d install sitcon-pos-client-release.apk    # 任意 Android 10+ 副收銀手機／平板
+adb -d install -r sitcon-merch-release.apk         # NB55 主機端
+adb -d install -r sitcon-pos-client-release.apk    # 任意 Android 10+ 收銀端手機／平板
 ```
 
 ### 2. 從原始碼編譯與執行標準化商業 QA
@@ -72,7 +72,7 @@ adb -d install sitcon-pos-client-release.apk    # 任意 Android 10+ 副收銀�
 # 產生獨立 RSA-4096 正式簽章金鑰（絕勿提交至 Git）
 ./gen-release-key.sh
 
-# 一鍵編譯正式版（含 NB55 主機與通用 Android 副收銀端）+ 執行 27 項商業 QA 測試 + 打包 dist/ 發行壓縮包
+# 一鍵編譯正式版（含 NB55 主機端與通用 Android 收銀端）+ 執行 27 項商業 QA 測試 + 打包 dist/ 發行壓縮包
 ./package-release.sh
 ```
 
@@ -87,8 +87,8 @@ adb -d install sitcon-pos-client-release.apk    # 任意 Android 10+ 副收銀�
 | [OpenAPI 3.1 機器規格](./docs/openapi-v1.yaml) | 可直接匯入 Postman / Swagger / API Gateway 之完整規格檔 |
 | [標準化商業測試報告](./docs/QA_REPORT.md) | 打包簽章、TLS 1.3、SDK Pinning、HMAC、NTAG、RBAC 與資安矩陣測試紀錄 |
 | [版本發行說明](./RELEASE_NOTES.md) | v2.5.2 商業交付清單與安全基線 |
-| [iOS 原生副收銀端（SwiftUI）](./ios/README.md) | iPhone／iPad 原生副收銀 App（XcodeGen、TLS 指紋綁定、CoreNFC、Bonjour 極速探索） |
-| [通用 Android 副收銀端](./android-client/README.md) | 任意 Android 10+ 手機／平板副收銀 App（原生 NFC 名牌感應、TLS 指紋綁定、分台出單） |
+| [iOS 原生收銀端（SwiftUI）](./ios/README.md) | iPhone／iPad 原生收銀端 App（XcodeGen、TLS 指紋綁定、CoreNFC、Bonjour 極速探索、獨立出單） |
+| [通用 Android 收銀端](./android-client/README.md) | 任意 Android 10+ 手機／平板收銀端 App（全功能齊平、原生 NFC 名牌感應、TLS 指紋綁定、分台出單） |
 | [協作指南（AGENTS.md）](./AGENTS.md) | 對齊 `sitcon-tw` 組織規範的架構索引與不變量 |
 | [安全政策](./SECURITY.md) | 威脅模型、金鑰保管架構與漏洞通報方式 |
 | [Python 參考 SDK](./examples/pos_client.py) | 零依賴 Python 3 客戶端（CA + Leaf Pinning + HMAC-SHA256） |

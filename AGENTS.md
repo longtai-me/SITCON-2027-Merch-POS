@@ -4,19 +4,21 @@
 
 ## 專案總覽
 
-- **Android 套件**：`org.sitcon.merch`（minSdk 29 / targetSdk 33，零第三方依賴純 Java + Android SDK 建置）
-- **核心目標**：NB55 手持收銀機（內建熱感出單機＋NFC 讀卡）＋內嵌 HTTPS/1.1 雙向即時同步網頁 POS＋HMAC 簽章外部整合 API（`/api/v1/*`）
+- **Android 套件**：NB55 主機端 `org.sitcon.merch` ＋ 通用 Android 收銀端 `org.sitcon.merch.client`（minSdk 29 / targetSdk 33，零第三方依賴純 Java + Android SDK 建置）
+- **核心目標**：NB55 手持收銀機（**主機端**，內建熱感出單機＋NFC 讀卡）＋內嵌 HTTPS/1.1 雙向即時同步網頁／iOS／通用 Android **收銀端**＋各台獨立出單路由＋HMAC 簽章外部整合 API（`/api/v1/*`）
 
 ## 關鍵檔案索引
 
 | 檔案 | 職責 |
 | --- | --- |
-| `src/org/sitcon/merch/Db.java` | SQLite Schema v5（`merch_order` 含 `badge_hash`、`staff` 含 `role`、`audit_log`、`security_log`、`sync_event`） |
-| `src/org/sitcon/merch/AppCore.java` | 共享業務核心：原子結帳鎖（`checkoutLock`）、7-byte NTAG 驗證與 `operatorSelfScan` 防呆、每人限領（`perBadgeLimit`）、RBAC、智慧 CSV、樂觀鎖與冪等快取、雙向即時同步匯流排 |
-| `src/org/sitcon/merch/WebServer.java` | 內嵌 HTTPS/1.1 伺服器、前置 IP 白名單、抗 Slowloris、HttpOnly `__Host-` Cookie、RBAC `403 ROLE_ADMIN_REQUIRED`、`/api/v1/*` HMAC 簽章與 `409 Conflict` |
+| `src/org/sitcon/merch/Db.java` | SQLite Schema v8（`merch_order` 含 `badge_hash` / `client_order_id` / `shift` / `terminal` / `transfer_account`、`staff` 含 `role`、`audit_log`、`security_log`、`sync_event`、`ext_idempotency`） |
+| `src/org/sitcon/merch/AppCore.java` | 共享業務核心：原子結帳鎖（`checkoutLock`）、7-byte NTAG 驗證與 `operatorSelfScan` 防呆、每人限領（`perBadgeLimit`）、RBAC、智慧 CSV、樂觀鎖與持久化冪等、庫存快取、自動滾動備份、雙向即時同步匯流排 |
+| `src/org/sitcon/merch/WebServer.java` | 內嵌 HTTPS/1.1 伺服器、前置 IP 白名單、抗 Slowloris、早期 401/403 300ms 牆鐘排空 POST Body、HttpOnly `__Host-` Cookie、RBAC `403 ROLE_ADMIN_REQUIRED`、分台出單路由、`/api/v1/*` HMAC 簽章與 `409 Conflict` |
 | `src/org/sitcon/merch/LocalTls.java` | 雙層 ECDSA P-256 X.509 v3（臨時 Root CA → `cA=FALSE` Leaf）、AEAD 加密套件白名單、強制 AndroidKeyStore AES-256-GCM + AAD 隔離 |
-| `src/org/sitcon/merch/MainActivity.java` | NB55 原生介面：NFC 登入與會眾名牌感應、管理員／收銀員核准與管理、雙機分流印表機與 5 段濃度、外部 API 與大地遊戲橋接開關 |
-| `assets/web/index.html` | 單頁網頁 POS：長輪詢 `/api/sync`、離線狀態明確提示與結帳鎖定、角色權限收斂、全鍵盤結帳流（`⌘↵` + `Enter`） |
+| `src/org/sitcon/merch/MainActivity.java` | NB55 主機端原生介面（黑色系）：`結帳 | 紀錄 | 報表 | 設定` 四分頁、NFC 登入與會眾名牌感應、管理員／收銀員核准、兩欄商品卡＋內嵌結帳、訂單收據預覽、表格目錄編輯器、雙機分流印表機與藍牙管理 |
+| `android-client/` | 通用 Android 收銀端 App（`org.sitcon.merch.client`，綠色系）：與 NB55 統一四分頁與介面、100% Web POS 功能齊平、三層極速區網探索、強制 HTTPS + TLS SHA-256 指紋綁定、原生 NFC 7-byte NTAG 感應、分台出單、Android SAF CSV/JSON 匯出 |
+| `ios/` | 原生 iOS/iPadOS 收銀端 App（SwiftUI / XcodeGen）：Bonjour + 快速 `/24` 區網探索、TLS SHA-256 指紋綁定、CoreNFC、分台出單 |
+| `assets/web/index.html` | 單頁網頁收銀端：3 秒心跳 `/api/ping` + 長輪詢 `/api/sync`、離線狀態明確提示與結帳鎖定、角色權限收斂、全鍵盤結帳流（`⌘↵` + `Enter`）、表格化商品目錄編輯器 |
 | `examples/pos_client.py` / `pos_client.mjs` | 官方零依賴 Python / Node.js `/api/v1` 參考 SDK（強制 TLS CA + Leaf Pinning + HMAC-SHA256） |
 | `examples/game_bridge.mjs` | 串接 POS `/api/v1/events` 與 `sitcon-tw/2027-game`（`remotePacks` / `boothComplete`）的零依賴橋接器 |
 | `qa/run_commercial_qa.py` & `qa/CommercialQaRunner.java` | 標準化商業 QA 測試套件（支援 `--ci` 模式），自動驗證 APK、TLS 1.3、SDK Pinning、HMAC、NTAG、RBAC 與 OpenAPI |
@@ -27,7 +29,7 @@
 2. **禁止靜默降級**：網頁端與 NB55 連線中斷時必須明確顯示「已斷線」並鎖定結帳送出，不得靜默吞掉錯誤。
 3. **最小權限 RBAC**：`admin`（管理員）與 `cashier`（收銀員）嚴格分離；禁止降級、解綁或刪除最後一位已綁 NFC 卡的管理員；受限網頁端點一律強制回傳 `403 ROLE_ADMIN_REQUIRED`。
 4. **預設安全關閉**：網頁主機預設關閉、外部 API 預設關閉、HTTPS 預設開啟、HMAC 強制簽章預設開啟、完整備份還原僅限 NB55 實體機操作（網頁端永遠回傳 `403 PHYSICAL_DEVICE_ONLY`）。
-5. **結帳互動不回退**：現金實收僅維持單一輸入欄（**不加** `$1000/$500/$100` 快捷鍵）；網頁端保持 `⌘↵` 開啟確認框、`Enter` 直接送出。
+5. **角色定位與結帳互動一致**：NB55 App 定位為 **主機端**（黑色系），其餘 Android／iOS／網頁端定位為 **收銀端**（Android 綠色系）；全平台提供現金實收快捷鍵（`剛好 / +$100 / +$500 / +$1000`）與即時找零，網頁端保持 `⌘↵` 開啟確認框、`Enter` 直接送出。
 6. **絕不提交敏感檔案**：`*.keystore`、`.release.pass`、`*.pem`、`*.apk`、`out/`、`dist/`、`qa/out/` 均由 `.gitignore` 排除，任何 commit 前務必確認零機敏資料。
 
 ## 建置與測試指令
