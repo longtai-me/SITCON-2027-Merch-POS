@@ -34,33 +34,53 @@ public class Db extends SQLiteOpenHelper {
         return ROLE_CASHIER.equalsIgnoreCase(fallback) ? ROLE_CASHIER : ROLE_ADMIN;
     }
 
+    public static String sanitizeSku(String raw) {
+        if (raw == null) return "";
+        StringBuilder sb = new StringBuilder();
+        String up = raw.trim().toUpperCase(Locale.US);
+        for (int i = 0; i < up.length() && sb.length() < 32; i++) {
+            char ch = up.charAt(i);
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+                sb.append(ch);
+            }
+        }
+        return sb.toString();
+    }
+
     public static class Line {
         public String cat;
         public String name;
+        public String sku = "";         // 選填固定商品代碼（例：T27-M），改名不影響庫存與報表歸戶
         public int price;
         public int qty;
         public int stockLimit = -1;     // -1 = 不限庫存（僅於商品目錄使用）
         public int perBadgeLimit = 0;   // 0 = 不限每人領取數；>0 = 每張 NTAG 名牌限領／限購數量
 
         public Line(String c, String n, int p, int q) {
-            this(c, n, p, q, -1, 0);
+            this(c, n, p, q, -1, 0, "");
         }
 
         public Line(String c, String n, int p, int q, int stock) {
-            this(c, n, p, q, stock, 0);
+            this(c, n, p, q, stock, 0, "");
         }
 
         public Line(String c, String n, int p, int q, int stock, int perBadge) {
+            this(c, n, p, q, stock, perBadge, "");
+        }
+
+        public Line(String c, String n, int p, int q, int stock, int perBadge, String skuRaw) {
             cat = c == null ? "" : c;
             name = n;
             price = p;
             qty = q;
             stockLimit = stock;
             perBadgeLimit = Math.max(0, perBadge);
+            sku = sanitizeSku(skuRaw);
         }
 
         public int amount() { return price * qty; }
-        public String key() { return cat + "\u0001" + name; }
+        public String legacyKey() { return cat + "\u0001" + name; }
+        public String key() { return (sku != null && sku.length() > 0) ? ("sku:" + sku) : legacyKey(); }
     }
 
     public static class Order {
@@ -81,7 +101,8 @@ public class Db extends SQLiteOpenHelper {
         public String voidReason = "";
         public String voidBy = "";
         public long voidAt;
-        public String badgeHash = ""; // 去識別化會眾 NTAG 名牌雜湊（h1:...），永不存明文 UID
+        public String badgeHash = "";      // 去識別化會眾 NTAG 名牌雜湊（h1:...），永不存明文 UID
+        public String clientOrderId = "";  // 持久化防重複結帳冪等鍵（App 重啟不遺失）
     }
 
     public static class Staff {
@@ -116,7 +137,7 @@ public class Db extends SQLiteOpenHelper {
         public int cash;
     }
 
-    public Db(Context c) { super(c, "sitcon_merch.db", null, 5); }
+    public Db(Context c) { super(c, "sitcon_merch.db", null, 6); }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE merch_order (" +
@@ -124,9 +145,11 @@ public class Db extends SQLiteOpenHelper {
                 "no TEXT UNIQUE, ts INTEGER, method TEXT, cashier TEXT, note TEXT, coupon_code TEXT, " +
                 "subtotal INTEGER, discount INTEGER, total INTEGER, paid INTEGER, change_amt INTEGER, " +
                 "lines TEXT, voided INTEGER DEFAULT 0, void_reason TEXT, " +
-                "void_by TEXT DEFAULT '', void_at INTEGER DEFAULT 0, badge_hash TEXT DEFAULT '')");
+                "void_by TEXT DEFAULT '', void_at INTEGER DEFAULT 0, badge_hash TEXT DEFAULT '', " +
+                "client_order_id TEXT DEFAULT '')");
         db.execSQL("CREATE INDEX merch_order_vts ON merch_order(voided, ts)");
         db.execSQL("CREATE INDEX merch_order_badge ON merch_order(badge_hash, voided)");
+        db.execSQL("CREATE UNIQUE INDEX merch_order_idemp ON merch_order(client_order_id) WHERE client_order_id<>''");
         db.execSQL("CREATE TABLE staff (sid TEXT PRIMARY KEY, name TEXT, card TEXT, role TEXT DEFAULT 'admin')");
         db.execSQL("CREATE INDEX staff_card ON staff(card)");
         db.execSQL("CREATE TABLE audit_log (" +
@@ -169,6 +192,10 @@ public class Db extends SQLiteOpenHelper {
             try { db.execSQL("ALTER TABLE staff ADD COLUMN role TEXT DEFAULT 'admin'"); } catch (Exception ignored) {}
             try { db.execSQL("ALTER TABLE merch_order ADD COLUMN badge_hash TEXT DEFAULT ''"); } catch (Exception ignored) {}
             db.execSQL("CREATE INDEX IF NOT EXISTS merch_order_badge ON merch_order(badge_hash, voided)");
+        }
+        if (o < 6) {
+            try { db.execSQL("ALTER TABLE merch_order ADD COLUMN client_order_id TEXT DEFAULT ''"); } catch (Exception ignored) {}
+            try { db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS merch_order_idemp ON merch_order(client_order_id) WHERE client_order_id<>''"); } catch (Exception ignored) {}
         }
     }
 
@@ -468,7 +495,9 @@ public class Db extends SQLiteOpenHelper {
     public synchronized long insert(Order o) throws Exception {
         JSONArray a = new JSONArray();
         for (Line l : o.lines) {
-            a.put(new JSONObject().put("c", l.cat).put("n", l.name).put("p", l.price).put("q", l.qty));
+            JSONObject obj = new JSONObject().put("c", l.cat).put("n", l.name).put("p", l.price).put("q", l.qty);
+            if (l.sku != null && l.sku.length() > 0) obj.put("s", l.sku);
+            a.put(obj);
         }
         ContentValues v = new ContentValues();
         v.put("no", o.no);
@@ -484,6 +513,7 @@ public class Db extends SQLiteOpenHelper {
         v.put("change_amt", o.changeAmt);
         v.put("lines", a.toString());
         v.put("badge_hash", o.badgeHash == null ? "" : o.badgeHash);
+        v.put("client_order_id", o.clientOrderId == null ? "" : o.clientOrderId);
         if (o.voided) {
             v.put("voided", 1);
             v.put("void_reason", o.voidReason == null ? "" : o.voidReason);
@@ -518,6 +548,17 @@ public class Db extends SQLiteOpenHelper {
         } finally { c.close(); }
     }
 
+    /** 以持久化冪等鍵（client_order_id）查詢既有訂單，跨重啟防止重複結帳入帳。 */
+    public Order getOrderByClientOrderId(String clientOrderId) {
+        if (clientOrderId == null || clientOrderId.trim().length() == 0) return null;
+        Cursor c = getReadableDatabase().query("merch_order", null, "client_order_id=?",
+                new String[]{clientOrderId.trim()}, null, null, null, "1");
+        try {
+            if (!c.moveToFirst()) return null;
+            return readOrder(c);
+        } finally { c.close(); }
+    }
+
     private static Order readOrder(Cursor c) {
         Order o = new Order();
         o.id = c.getLong(c.getColumnIndexOrThrow("id"));
@@ -542,11 +583,14 @@ public class Db extends SQLiteOpenHelper {
         if (vaIdx >= 0) o.voidAt = c.getLong(vaIdx);
         int bhIdx = c.getColumnIndex("badge_hash");
         if (bhIdx >= 0) o.badgeHash = nz(c.getString(bhIdx));
+        int coIdx = c.getColumnIndex("client_order_id");
+        if (coIdx >= 0) o.clientOrderId = nz(c.getString(coIdx));
         try {
             JSONArray a = new JSONArray(c.getString(c.getColumnIndexOrThrow("lines")));
             for (int i = 0; i < a.length(); i++) {
                 JSONObject j = a.getJSONObject(i);
-                o.lines.add(new Line(j.optString("c", ""), j.getString("n"), j.getInt("p"), j.getInt("q")));
+                o.lines.add(new Line(j.optString("c", ""), j.getString("n"), j.getInt("p"), j.getInt("q"),
+                        -1, 0, j.optString("s", "")));
             }
         } catch (Exception ignored) {}
         return o;
@@ -604,7 +648,8 @@ public class Db extends SQLiteOpenHelper {
                     JSONArray a = new JSONArray(c.getString(0));
                     for (int i = 0; i < a.length(); i++) {
                         JSONObject j = a.getJSONObject(i);
-                        String key = j.optString("c", "") + "\u0001" + j.optString("n", "");
+                        String sku = sanitizeSku(j.optString("s", ""));
+                        String key = sku.length() > 0 ? ("sku:" + sku) : (j.optString("c", "") + "\u0001" + j.optString("n", ""));
                         int q = j.optInt("q", 0);
                         if (q > 0) {
                             Integer prev = counts.get(key);
@@ -627,7 +672,8 @@ public class Db extends SQLiteOpenHelper {
                     JSONArray a = new JSONArray(c.getString(0));
                     for (int i = 0; i < a.length(); i++) {
                         JSONObject j = a.getJSONObject(i);
-                        String key = j.optString("c", "") + "\u0001" + j.optString("n", "");
+                        String sku = sanitizeSku(j.optString("s", ""));
+                        String key = sku.length() > 0 ? ("sku:" + sku) : (j.optString("c", "") + "\u0001" + j.optString("n", ""));
                         int q = j.optInt("q", 0);
                         if (q > 0) {
                             Integer prev = sold.get(key);

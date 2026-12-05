@@ -67,12 +67,38 @@ public class CommercialQaRunner {
         check("存根聯".equals(AppCore.normalizeReceiptLabel("存根聯", "收執聯")), "Valid stub label failed");
         check("收執聯".equals(AppCore.normalizeReceiptLabel("偽造免費兌換券", "收執聯")), "Spoofed receipt label MUST fall back");
         check(AppCore.isStubLabel("存根聯") && !AppCore.isStubLabel("收執聯"), "isStubLabel failed");
-        Db.Line line = new Db.Line("服飾", "紀念T", 500, 3, 50, 2);
-        check(line.amount() == 1500 && "服飾\u0001紀念T".equals(line.key()) && line.perBadgeLimit == 2, "Db.Line calculation failed");
+        Db.Line line = new Db.Line("服飾", "紀念T", 500, 3, 50, 2, "t27-m");
+        check(line.amount() == 1500 && "sku:T27-M".equals(line.key()) && "服飾\u0001紀念T".equals(line.legacyKey()) && line.perBadgeLimit == 2,
+                "Db.Line SKU/key calculation failed");
+        Db.Line noSkuLine = new Db.Line("服飾", "紀念T", 500, 1, 50, 0, "");
+        check("服飾\u0001紀念T".equals(noSkuLine.key()), "Db.Line legacy key fallback failed");
+        check("T27-M_1".equals(Db.sanitizeSku("t27-m_1;!")), "Db.sanitizeSku failed");
+        Map<String, Integer> soldSample = new HashMap<String, Integer>();
+        soldSample.put("sku:T27-M", 4);
+        soldSample.put("服飾\u0001紀念T", 2);
+        check(AppCore.soldForItem(soldSample, line) == 6, "AppCore.soldForItem must merge SKU + legacy counts");
+        check(AppCore.soldForItem(soldSample, noSkuLine) == 2, "AppCore.soldForItem non-SKU count failed");
+
+        java.io.File tmpBk = java.nio.file.Files.createTempDirectory("sitcon-bk-qa").toFile();
+        try {
+            for (int i = 1; i <= 13; i++) {
+                new java.io.File(tmpBk, String.format(Locale.US, "auto_backup_20270313_10%02d00.json", i)).createNewFile();
+            }
+            AppCore.pruneAutoBackups(tmpBk, 10);
+            String[] left = tmpBk.list();
+            check(left != null && left.length == 10, "pruneAutoBackups must retain exactly 10 snapshots");
+            check(!new java.io.File(tmpBk, "auto_backup_20270313_100100.json").exists(), "Oldest backup must be pruned");
+            check(new java.io.File(tmpBk, "auto_backup_20270313_101300.json").exists(), "Newest backup must be retained");
+        } finally {
+            java.io.File[] fs = tmpBk.listFiles();
+            if (fs != null) for (java.io.File f : fs) f.delete();
+            tmpBk.delete();
+        }
+
         Db.Line negPb = new Db.Line("兌換", "貼紙", 0, 1, -1, -5);
         check(negPb.perBadgeLimit == 0, "Db.Line negative perBadgeLimit must clamp to 0");
         check("12,500".equals(ReceiptRenderer.fmt(12500)), "ReceiptRenderer.fmt failed");
-        check("2.1.0".equals(AppCore.APP_VERSION) && "v1".equals(AppCore.API_VERSION), "Version constants mismatch");
+        check("2.2.0".equals(AppCore.APP_VERSION) && "v1".equals(AppCore.API_VERSION), "Version constants mismatch");
 
         // 3.5. SITCON 2027 v2.1.0 NTAG 7-byte UID, RBAC role normalization, errorCode & sha256Hex
         check("04A1B2C3D4E5F6".equals(AppCore.normalizeNtagUid("04:a1:b2:c3:d4:e5:f6")), "NTAG colon normalization failed");

@@ -1380,7 +1380,7 @@ dialog::backdrop {
             <div class="field">
               <label for="s-catalog">商品目錄與庫存</label>
               <textarea id="s-catalog" class="textarea mono" rows="10"></textarea>
-              <div class="hint"><code>[分類]</code> 與 <code>品名,單價[,庫存[,每人限領]]</code>（支援 <code>0</code> 元）</div>
+              <div class="hint"><code>[分類]</code> 與 <code>品名,單價[,庫存[,每人限領[,SKU]]]</code>（固定 SKU 可防止改名錯帳，支援 <code>0</code> 元）</div>
             </div>
 
             <div class="field">
@@ -1586,7 +1586,7 @@ dialog::backdrop {
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   const fmt = (n) => Number(n || 0).toLocaleString('zh-TW');
-  const itemKey = (cat, name) => `${cat || ''}||${name || ''}`;
+  const itemKey = (cat, name, sku) => (sku ? `sku:${String(sku).trim().toUpperCase()}` : `${cat || ''}||${name || ''}`);
   const todayStr = () => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -1761,13 +1761,25 @@ dialog::backdrop {
       headers['Content-Type'] = 'application/json; charset=utf-8';
       body = JSON.stringify(opts.json);
     }
-    const res = await fetch(path, {
-      method: opts.method || (opts.json !== undefined ? 'POST' : 'GET'),
-      credentials: 'same-origin',
-      headers,
-      body,
-      signal: opts.signal
-    });
+    let timer = null;
+    let signal = opts.signal;
+    if (!signal && typeof AbortController === 'function' && opts.timeoutMs !== 0) {
+      const ctrl = new AbortController();
+      signal = ctrl.signal;
+      timer = setTimeout(() => ctrl.abort(), opts.timeoutMs || 15000);
+    }
+    let res;
+    try {
+      res = await fetch(path, {
+        method: opts.method || (opts.json !== undefined ? 'POST' : 'GET'),
+        credentials: 'same-origin',
+        headers,
+        body,
+        signal
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
     if (res.status === 401) {
       if (data.needPin) {
@@ -1925,14 +1937,20 @@ dialog::backdrop {
     applyRolePermissions();
 
     const stockMap = buildStockMap();
-    const priceMap = new Map();
+    const itemMap = new Map();
     for (const cat of (info.catalog || [])) {
-      for (const it of (cat.items || [])) priceMap.set(itemKey(it.cat, it.name), it.price);
+      for (const it of (cat.items || [])) itemMap.set(itemKey(it.cat, it.name, it.sku), it);
     }
     const clampedNames = [];
     for (const [k, line] of state.cart.entries()) {
       if (line.custom) continue;
-      if (priceMap.has(k)) line.price = priceMap.get(k);
+      const latest = itemMap.get(k);
+      if (latest) {
+        line.price = latest.price;
+        line.name = latest.name;
+        line.cat = latest.cat;
+        line.sku = latest.sku || '';
+      }
       const rem = stockMap.get(k);
       if (rem !== undefined && rem >= 0) {
         if (rem === 0) { state.cart.delete(k); clampedNames.push(`${line.name}（已售完）`); }
@@ -1975,7 +1993,7 @@ dialog::backdrop {
     const m = new Map();
     if (!state.info || !state.info.catalog) return m;
     for (const cat of state.info.catalog) {
-      for (const it of cat.items) m.set(itemKey(it.cat, it.name), it.remaining);
+      for (const it of cat.items) m.set(itemKey(it.cat, it.name, it.sku), it.remaining);
     }
     return m;
   }
@@ -2109,7 +2127,7 @@ dialog::backdrop {
       return;
     }
     grid.innerHTML = cat.items.map((it, idx) => {
-      const k = itemKey(it.cat, it.name);
+      const k = itemKey(it.cat, it.name, it.sku);
       const cur = state.cart.get(k);
       const qty = cur ? cur.qty : 0;
       const hasStock = it.stockLimit >= 0;
@@ -2155,7 +2173,7 @@ dialog::backdrop {
   }
 
   function adjustItem(it, delta) {
-    const k = itemKey(it.cat, it.name);
+    const k = itemKey(it.cat, it.name, it.sku);
     const cur = state.cart.get(k);
     const nextQty = (cur ? cur.qty : 0) + delta;
     if (nextQty <= 0) {
@@ -2165,7 +2183,7 @@ dialog::backdrop {
         toast(`${it.name} 庫存僅剩 ${it.remaining}`, true);
         return;
       }
-      state.cart.set(k, { cat: it.cat, name: it.name, price: it.price, qty: nextQty, custom: false });
+      state.cart.set(k, { cat: it.cat, name: it.name, sku: it.sku || '', price: it.price, qty: nextQty, custom: false });
     }
     onCartChanged();
   }
@@ -2201,6 +2219,7 @@ dialog::backdrop {
   function calcTotal() { const sub = calcSubtotal(); return Math.max(0, sub - calcDiscount(sub)); }
 
   async function onCartChanged() {
+    state.pendingOrderKey = '';
     renderCategories();
     renderMerchGrid();
     renderCart();
@@ -2452,7 +2471,7 @@ dialog::backdrop {
       return;
     }
 
-    state.pendingOrderKey = makeOrderKey();
+    if (!state.pendingOrderKey) state.pendingOrderKey = makeOrderKey();
     const note = $('order-note').value.trim();
     let html = '<ul class="kv-list" style="margin-bottom:12px;">';
     for (const l of state.cart.values()) {
@@ -2502,6 +2521,8 @@ dialog::backdrop {
         $('dlg-print-retry').close();
         toast(data.message || `已補印 ${job.no}`);
       }
+    } catch (err) {
+      $('retry-desc').textContent = `連線 NB55 失敗（${err && err.name === 'AbortError' ? '逾時' : '網路中斷'}），請確認 Wi-Fi 後再點重試。`;
     } finally {
       $('btn-retry-print').disabled = false;
     }
@@ -2516,13 +2537,14 @@ dialog::backdrop {
     $('btn-confirm-submit').disabled = true;
     try {
       const lines = Array.from(state.cart.values()).map((l) => ({
-        cat: l.cat, name: l.name, price: l.price, qty: l.qty
+        cat: l.cat, name: l.name, sku: l.sku || '', price: l.price, qty: l.qty
       }));
       const rawPaid = $('cash-paid').value.trim();
       const paid = state.method === '現金' && rawPaid ? parseInt(rawPaid, 10) : 0;
       const badgeUid = $('attendee-badge') ? normalizeNtagUid($('attendee-badge').value) : '';
+      if (!state.pendingOrderKey) state.pendingOrderKey = makeOrderKey();
       const payload = {
-        clientOrderId: state.pendingOrderKey || makeOrderKey(),
+        clientOrderId: state.pendingOrderKey,
         method: state.method,
         note: $('order-note').value.trim(),
         couponCode: state.coupon ? state.coupon.code : '',
@@ -2555,16 +2577,25 @@ dialog::backdrop {
         toast(`已完成 ${ord.no}${chMsg}${data.failoverNote || ''}`);
         if (data.stub) {
           openStubDialog(ord.no, async () => {
-            const r = await api('/api/order/print', { method: 'POST', json: { id: ord.id, label: '存根聯' } });
-            if (r.data.printer) updatePrinterUI(r.data.printer);
-            if (!r.data.ok) openPrintRetryDialog(ord.id, ord.no, '存根聯', r.data.error || '存根聯失敗');
-            else toast(r.data.message || '存根聯已印出');
+            try {
+              const r = await api('/api/order/print', { method: 'POST', json: { id: ord.id, label: '存根聯' } });
+              if (r.data.printer) updatePrinterUI(r.data.printer);
+              if (!r.data.ok) openPrintRetryDialog(ord.id, ord.no, '存根聯', r.data.error || '存根聯失敗');
+              else toast(r.data.message || '存根聯已印出');
+            } catch (e) {
+              openPrintRetryDialog(ord.id, ord.no, '存根聯', e && e.name === 'AbortError' ? '連線逾時' : '網路中斷');
+            }
           });
         }
       }
+    } catch (err) {
+      if ($('dlg-confirm').open) $('dlg-confirm').close();
+      setSyncStatus('retrying');
+      const reason = err && err.name === 'AbortError' ? '連線逾時' : '網路中斷';
+      toast(`⚠ ${reason}，無法確認結帳結果；連線恢復後可安全重試（已啟用防重複扣款保護）`, true);
     } finally {
       state.submitting = false;
-      $('btn-confirm-submit').disabled = false;
+      $('btn-confirm-submit').disabled = state.offline;
       renderCart();
     }
   });

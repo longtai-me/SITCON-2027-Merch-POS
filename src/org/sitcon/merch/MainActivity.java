@@ -1140,7 +1140,7 @@ public class MainActivity extends Activity {
     List<Db.Line> currentLines() {
         List<Db.Line> out = new ArrayList<Db.Line>();
         for (AppCore.Category c : categories) {
-            for (Db.Line it : c.items) { int n = getQty(it); if (n > 0) out.add(new Db.Line(c.name, it.name, it.price, n)); }
+            for (Db.Line it : c.items) { int n = getQty(it); if (n > 0) out.add(new Db.Line(c.name, it.name, it.price, n, -1, 0, it.sku)); }
             for (Db.Line l : extras) if (l.qty > 0 && l.cat.equals(c.name)) out.add(new Db.Line(l.cat, l.name, l.price, l.qty));
         }
         return out;
@@ -2494,7 +2494,7 @@ public class MainActivity extends Activity {
         bRestock.setPadding(dp(10), 0, dp(10), 0);
         cCatHead.addView(bRestock, new LinearLayout.LayoutParams(-2, dp(32)));
         cCat.addView(cCatHead, mlp(-1, -2, 0, 0, 0, dp(6)));
-        cCat.addView(text("[分類] 與 品名,單價[,庫存[,每人限領]]（支援 0 元）", 12, INK3, false), mlp(-1, -2, 0, 0, 0, dp(8)));
+        cCat.addView(text("[分類] 與 品名,單價[,庫存[,每人限領[,SKU]]]（固定 SKU 防改名錯帳）", 12, INK3, false), mlp(-1, -2, 0, 0, 0, dp(8)));
         final EditText etCatalog = field(cCat, null, "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         etCatalog.setMinLines(7); etCatalog.setGravity(Gravity.TOP); etCatalog.setTypeface(Typeface.MONOSPACE);
         etCatalog.setText(core.catalogRaw());
@@ -2532,6 +2532,27 @@ public class MainActivity extends Activity {
 
         // 5. 備份還原與稽核紀錄卡片
         LinearLayout cBk = card(col, "備份與稽核");
+        final TextView tvAutoBk = text(core.autoBackupStatusSummary(), 12.5f, INK2, false);
+        tvAutoBk.setPadding(0, 0, 0, dp(8));
+        cBk.addView(tvAutoBk);
+        final Button bAutoBk = secondaryButton("");
+        bAutoBk.setTextSize(13f);
+        final Runnable refreshAutoBk = new Runnable() { public void run() {
+            boolean on = core.autoBackupEnabled();
+            bAutoBk.setText(on ? "自動滾動備份：開啟（每 10 筆／15 分鐘）" : "自動滾動備份：關閉");
+            bAutoBk.setTextColor(on ? ACCENT : INK2);
+            bAutoBk.setBackground(round(on ? ACCENT_BG : SOFT, 10, on ? ACCENT_BORDER : BORDER));
+            tvAutoBk.setText(core.autoBackupStatusSummary());
+        }};
+        refreshAutoBk.run();
+        bAutoBk.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            boolean next = !core.autoBackupEnabled();
+            core.setAutoBackupEnabled(next, staffName(), "NB55");
+            if (next) core.maybeTriggerAutoBackup(true);
+            refreshAutoBk.run();
+            toast(next ? "已開啟自動滾動備份" : "已關閉自動滾動備份");
+        }});
+        cBk.addView(bAutoBk, mlp(-1, dp(40), 0, 0, 0, dp(8)));
         LinearLayout bkBtns = new LinearLayout(this);
         Button bBkExp = secondaryButton("匯出備份");
         Button bBkImp = secondaryButton("還原備份");

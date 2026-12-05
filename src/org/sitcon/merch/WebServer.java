@@ -1394,17 +1394,20 @@ public class WebServer {
 
         if ("GET".equals(req.method) && "/api/v1/inventory/item".equals(req.path)) {
             if (!requireExtScope(out, "inventory:read")) return;
+            String wantSku = Db.sanitizeSku(req.query.get("sku"));
             String wantName = safe(req.query.get("name"));
             String wantCat = safe(req.query.get("cat"));
-            if (wantName.length() == 0) {
-                sendJson(out, 400, errJson("請提供查詢參數 name"));
+            if (wantSku.length() == 0 && wantName.length() == 0) {
+                sendJson(out, 400, errJson("請提供查詢參數 name 或 sku", "BAD_REQUEST"));
                 return;
             }
             Map<String, Integer> soldMap = core.db.soldCountsByKey();
             for (AppCore.Category cat : core.loadCatalog()) {
-                if (wantCat.length() > 0 && !cat.name.equals(wantCat)) continue;
+                if (wantSku.length() == 0 && wantCat.length() > 0 && !cat.name.equals(wantCat)) continue;
                 for (Db.Line it : cat.items) {
-                    if (it.name.equals(wantName)) {
+                    boolean match = (wantSku.length() > 0 && wantSku.equals(it.sku))
+                            || (wantSku.length() == 0 && it.name.equals(wantName));
+                    if (match) {
                         sendJson(out, 200, new JSONObject()
                                 .put("ok", true)
                                 .put("latestEventId", core.db.latestSyncEventId())
@@ -1413,7 +1416,7 @@ public class WebServer {
                     }
                 }
             }
-            sendJson(out, 404, errJson("找不到商品：" + wantName));
+            sendJson(out, 404, errJson("找不到商品：" + (wantSku.length() > 0 ? wantSku : wantName), "NOT_FOUND"));
             return;
         }
 
@@ -1442,7 +1445,8 @@ public class WebServer {
                     Integer expLim = o.has("expectedStockLimit") && !o.isNull("expectedStockLimit")
                             ? Integer.valueOf(o.getInt("expectedStockLimit")) : null;
                     adjs.add(new AppCore.StockAdjustment(
-                            o.optString("cat", ""), o.optString("name", ""), o.getInt("delta"), expRem, expLim));
+                            o.optString("cat", ""), o.optString("name", ""), o.optString("sku", ""),
+                            o.getInt("delta"), expRem, expLim));
                 }
             } else {
                 Integer expRem = j.has("expectedRemaining") && !j.isNull("expectedRemaining")
@@ -1450,7 +1454,8 @@ public class WebServer {
                 Integer expLim = j.has("expectedStockLimit") && !j.isNull("expectedStockLimit")
                         ? Integer.valueOf(j.getInt("expectedStockLimit")) : null;
                 adjs.add(new AppCore.StockAdjustment(
-                        j.optString("cat", ""), j.optString("name", ""), j.getInt("delta"), expRem, expLim));
+                        j.optString("cat", ""), j.optString("name", ""), j.optString("sku", ""),
+                        j.getInt("delta"), expRem, expLim));
             }
             List<Db.Line> updated = core.extAdjustInventoryBatch(adjs, reason, req.clientIp);
             Map<String, Integer> soldMap = core.db.soldCountsByKey();
@@ -1489,6 +1494,7 @@ public class WebServer {
             boolean createIfMissing = j.optBoolean("createIfMissing", false);
             Db.Line updated = core.extUpsertInventoryItem(
                     j.optString("cat", ""), j.optString("name", ""),
+                    j.has("sku") ? j.optString("sku", "") : null,
                     priceOpt, stockLimitOpt, remainingOpt, unlimited, createIfMissing,
                     perBadgeOpt, expRemOpt, expLimOpt, req.clientIp);
             Map<String, Integer> soldMap = core.db.soldCountsByKey();
@@ -1528,7 +1534,8 @@ public class WebServer {
                             ? itObj.getInt("stockLimit") : -1;
                     int perBadge = itObj.has("perBadgeLimit") && !itObj.isNull("perBadgeLimit")
                             ? itObj.getInt("perBadgeLimit") : 0;
-                    c.items.add(new Db.Line(c.name, itObj.optString("name", ""), itObj.getInt("price"), 0, stockLimit, perBadge));
+                    String sku = itObj.optString("sku", "");
+                    c.items.add(new Db.Line(c.name, itObj.optString("name", ""), itObj.getInt("price"), 0, stockLimit, perBadge, sku));
                 }
                 cats.add(c);
             }
@@ -1728,13 +1735,13 @@ public class WebServer {
     }
 
     private static JSONObject extInventoryItemJson(Db.Line it, Map<String, Integer> soldMap) throws Exception {
-        Integer sObj = soldMap.get(it.key());
-        int sold = sObj == null ? 0 : sObj.intValue();
+        int sold = AppCore.soldForItem(soldMap, it);
         boolean unlimited = it.stockLimit < 0;
         int remaining = unlimited ? -1 : Math.max(0, it.stockLimit - sold);
         return new JSONObject()
                 .put("cat", it.cat)
                 .put("name", it.name)
+                .put("sku", it.sku == null ? "" : it.sku)
                 .put("price", it.price)
                 .put("stockLimit", it.stockLimit)
                 .put("sold", sold)
@@ -1810,10 +1817,11 @@ public class WebServer {
             JSONObject o = arr.getJSONObject(i);
             String cat = o.optString("cat", "").trim();
             String ln = o.optString("name", "").trim();
+            String sku = o.optString("sku", "").trim();
             int price = o.optInt("price", -1);
             int qty = o.optInt("qty", 0);
-            if (ln.length() == 0 || price < 0 || qty <= 0) continue;
-            lines.add(new Db.Line(cat, ln, price, qty));
+            if ((ln.length() == 0 && sku.length() == 0) || price < 0 || qty <= 0) continue;
+            lines.add(new Db.Line(cat, ln, price, qty, -1, 0, sku));
         }
         AppCore.CheckoutOutcome outcome = core.createOrderAtomic(
                 lines, method, couponCode, paid, note, session.name, true, clientOrderId, badgeUid);
@@ -1901,7 +1909,7 @@ public class WebServer {
             for (Db.Line l : cat.items) {
                 Integer rem = remMap.get(l.key());
                 items.put(new JSONObject()
-                        .put("cat", l.cat).put("name", l.name).put("price", l.price)
+                        .put("cat", l.cat).put("name", l.name).put("sku", l.sku == null ? "" : l.sku).put("price", l.price)
                         .put("stockLimit", l.stockLimit)
                         .put("perBadgeLimit", l.perBadgeLimit)
                         .put("remaining", rem == null ? -1 : rem.intValue()));
@@ -2065,7 +2073,7 @@ public class WebServer {
     private static JSONObject orderToJson(Db.Order o) throws Exception {
         JSONArray lines = new JSONArray();
         for (Db.Line l : o.lines) {
-            lines.put(new JSONObject().put("cat", l.cat).put("name", l.name).put("price", l.price).put("qty", l.qty).put("amount", l.amount()));
+            lines.put(new JSONObject().put("cat", l.cat).put("name", l.name).put("sku", l.sku == null ? "" : l.sku).put("price", l.price).put("qty", l.qty).put("amount", l.amount()));
         }
         SimpleDateFormat f = new SimpleDateFormat("MM/dd HH:mm", Locale.TAIWAN);
         return new JSONObject()
@@ -2146,7 +2154,7 @@ public class WebServer {
             for (Db.Line l : cat.items) {
                 Integer rem = remMap.get(l.key());
                 arr.put(new JSONObject()
-                        .put("cat", l.cat).put("name", l.name).put("price", l.price)
+                        .put("cat", l.cat).put("name", l.name).put("sku", l.sku == null ? "" : l.sku).put("price", l.price)
                         .put("stockLimit", l.stockLimit)
                         .put("perBadgeLimit", l.perBadgeLimit)
                         .put("remaining", rem == null ? -1 : rem.intValue()));

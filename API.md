@@ -95,7 +95,7 @@
 {
   "ok": true,
   "service": "sitcon-merch-pos",
-  "appVersion": "2.1.0",
+  "appVersion": "2.2.0",
   "apiVersion": "v1",
   "org": "SITCON 2027 學生計算機年會 · 紀念品攤位",
   "tls": true,
@@ -119,7 +119,7 @@
 ```json
 {
   "ok": true,
-  "appVersion": "2.1.0",
+  "appVersion": "2.2.0",
   "latestEventId": 42,
   "todayStats": { "total": 12500, "cash": 8500, "count": 21 },
   "allStats": { "total": 28400, "cash": 19200, "count": 49 },
@@ -132,7 +132,7 @@
 
 ### 5.2 查詢所有商品或單一 SKU 即時庫存
 - 全部商品：`GET /api/v1/inventory`（需要 `inventory:read`）
-- 單一 SKU：`GET /api/v1/inventory/item?name=<品名>[&cat=<分類>]`（需要 `inventory:read`）
+- 單一 SKU：`GET /api/v1/inventory/item?name=<品名>[&cat=<分類>]` 或 `GET /api/v1/inventory/item?sku=<SKU>`（需要 `inventory:read`）
 
 ```json
 {
@@ -142,7 +142,8 @@
     {
       "cat": "服飾",
       "name": "SITCON 2027 紀念 T (M)",
-      "price": 500,
+      "sku": "T27-M",
+      "price": 350,
       "stockLimit": 50,
       "sold": 12,
       "remaining": 38,

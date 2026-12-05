@@ -51,7 +51,7 @@
 
 ### 1. 下載正式版安裝（推薦）
 
-直接前往 [Releases](https://github.com/longtai-me/SITCON-2027-Merch-POS/releases) 下載最新 `SITCON-Merch-POS-v2.1.0.zip`（含正式簽章 `sitcon-merch-release.apk`、`SHA256SUMS.txt`、使用手冊、API 文件與參考 SDK）：
+直接前往 [Releases](https://github.com/longtai-me/SITCON-2027-Merch-POS/releases) 下載最新 `SITCON-Merch-POS-v2.2.0.zip`（含正式簽章 `sitcon-merch-release.apk`、`SHA256SUMS.txt`、使用手冊、API 文件與參考 SDK）：
 
 ```bash
 shasum -a 256 -c SHA256SUMS.txt
@@ -83,7 +83,7 @@ adb -d install sitcon-merch-release.apk
 | [外部系統整合 API 文件](./API.md) | `/api/v1/*` HMAC-SHA256 簽章規範、端點範例、權限 Scope 與預留接口契約 |
 | [OpenAPI 3.1 機器規格](./docs/openapi-v1.yaml) | 可直接匯入 Postman / Swagger / API Gateway 之完整規格檔 |
 | [標準化商業測試報告](./docs/QA_REPORT.md) | 打包簽章、TLS 1.3、SDK Pinning、HMAC、NTAG、RBAC 與資安矩陣測試紀錄 |
-| [版本發行說明](./RELEASE_NOTES.md) | v2.1.0 商業交付清單與安全基線 |
+| [版本發行說明](./RELEASE_NOTES.md) | v2.2.0 商業交付清單與安全基線 |
 | [協作指南（AGENTS.md）](./AGENTS.md) | 對齊 `sitcon-tw` 組織規範的架構索引與不變量 |
 | [安全政策](./SECURITY.md) | 威脅模型、金鑰保管架構與漏洞通報方式 |
 | [Python 參考 SDK](./examples/pos_client.py) | 零依賴 Python 3 客戶端（CA + Leaf Pinning + HMAC-SHA256） |

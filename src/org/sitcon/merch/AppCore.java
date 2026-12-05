@@ -10,6 +10,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -46,7 +48,7 @@ import javax.crypto.spec.SecretKeySpec;
  * 統一管理商品目錄（含庫存）、優惠券折扣碼、SQLite 訂單、結帳報表、B1 優先雙向容錯印表機與網頁主機。
  */
 public class AppCore {
-    public static final String APP_VERSION = "2.1.0";
+    public static final String APP_VERSION = "2.2.0";
     public static final String API_VERSION = "v1";
     public static final String ORG = "SITCON 2027 學生計算機年會 · 紀念品攤位";
     public static final String[] METHODS = {"現金", "LINE Pay", "轉帳", "其他"};
@@ -289,6 +291,11 @@ public class AppCore {
     private final Map<String, IdempEntry> recentIdempKeys = new LinkedHashMap<String, IdempEntry>();
     private final Map<String, ExtIdempRecord> extIdempCache = new LinkedHashMap<String, ExtIdempRecord>();
     private final Object extIdempLock = new Object();
+    private final java.util.concurrent.ExecutorService autoBackupExec = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private int ordersSinceAutoBackup = 0;
+    private static final int AUTO_BACKUP_ORDER_INTERVAL = 10;
+    private static final long AUTO_BACKUP_TIME_INTERVAL_MS = 15 * 60 * 1000L;
+    private static final int AUTO_BACKUP_MAX_FILES = 10;
     private volatile String latestPendingReqId = "";
     private volatile WebLoginListener webLoginListener;
     private volatile DataChangeListener dataChangeListener;
@@ -1117,16 +1124,16 @@ public class AppCore {
 
     public static String defaultCatalog() {
         return "[服飾]\n" +
-                "SITCON 2027 紀念 T (S),350\n" +
-                "SITCON 2027 紀念 T (M),350\n" +
-                "SITCON 2027 紀念 T (L),350\n" +
-                "SITCON 2027 紀念 T (XL),350\n" +
-                "SITCON 2027 紀念 T (2XL),350\n\n" +
+                "SITCON 2027 紀念 T (S),350,,,T27-S\n" +
+                "SITCON 2027 紀念 T (M),350,,,T27-M\n" +
+                "SITCON 2027 紀念 T (L),350,,,T27-L\n" +
+                "SITCON 2027 紀念 T (XL),350,,,T27-XL\n" +
+                "SITCON 2027 紀念 T (2XL),350,,,T27-2XL\n\n" +
                 "[包袋]\n" +
-                "SITCON 2027 帆布袋,250,400\n\n" +
+                "SITCON 2027 帆布袋,250,400,,BAG27\n\n" +
                 "[免費索取]\n" +
-                "SITCON 2027 年會貼紙,0,,1\n" +
-                "SITCON 2027 明信片,0,,1";
+                "SITCON 2027 年會貼紙,0,,1,STK27\n" +
+                "SITCON 2027 明信片,0,,1,PC27";
     }
 
     public static String defaultCoupons() {
@@ -1232,13 +1239,21 @@ public class AppCore {
                     Db.Order existing = db.getOrder(prev.orderId);
                     if (existing != null) return new CheckoutOutcome(existing, true);
                 }
+                // 持久化檢查：即使 NB55 重啟或背景清除記憶體，仍能防止同筆訂單重複入帳
+                Db.Order persisted = db.getOrderByClientOrderId(idemp);
+                if (persisted != null) {
+                    recentIdempKeys.put(idemp, new IdempEntry(persisted.id, now));
+                    return new CheckoutOutcome(persisted, true);
+                }
             }
 
             Map<String, Db.Line> catalogByKey = new HashMap<String, Db.Line>();
+            Map<String, Db.Line> catalogByLegacy = new HashMap<String, Db.Line>();
             Set<String> catalogNormNames = new HashSet<String>();
             for (Category c : loadCatalog()) {
                 for (Db.Line it : c.items) {
                     catalogByKey.put(it.key(), it);
+                    catalogByLegacy.put(it.legacyKey(), it);
                     catalogNormNames.add(normalizeItemName(it.name));
                 }
             }
@@ -1253,20 +1268,29 @@ public class AppCore {
                 if (inLine == null) continue;
                 String cat = inLine.cat == null ? "" : inLine.cat.trim();
                 String nm = inLine.name == null ? "" : inLine.name.trim();
+                String inSku = Db.sanitizeSku(inLine.sku);
                 if (cat.length() > 40) cat = cat.substring(0, 40);
                 if (nm.length() > 80) nm = nm.substring(0, 80);
-                if (nm.length() == 0) continue;
+                if (nm.length() == 0 && inSku.length() == 0) continue;
 
                 int qty = inLine.qty;
                 if (qty <= 0 || qty > MAX_ITEM_QTY) throw new CheckoutException(nm + " 數量超出合理範圍", "INVALID_QTY");
 
-                Db.Line catDef = catalogByKey.get(cat + "\u0001" + nm);
+                Db.Line catDef = null;
+                if (inSku.length() > 0) catDef = catalogByKey.get("sku:" + inSku);
+                if (catDef == null) catDef = catalogByLegacy.get(cat + "\u0001" + nm);
                 int price;
+                String finalCat = cat;
+                String finalNm = nm;
+                String finalSku = "";
                 if (catDef != null) {
                     if (enforceCatalogPrice && inLine.price != catDef.price) {
-                        throw new CheckoutException(nm + " 價格與商品目錄不符，請重新整理後再結帳", "PRICE_MISMATCH");
+                        throw new CheckoutException(catDef.name + " 價格與商品目錄不符，請重新整理後再結帳", "PRICE_MISMATCH");
                     }
                     price = catDef.price;
+                    finalCat = catDef.cat;
+                    finalNm = catDef.name;
+                    finalSku = catDef.sku;
                 } else {
                     if (enforceCatalogPrice && catalogNormNames.contains(normalizeItemName(nm))) {
                         throw new CheckoutException("「" + nm + "」為目錄商品，請從目錄點選（禁止以自訂品項繞過定價與庫存）", "CUSTOM_BYPASS_BLOCKED");
@@ -1279,27 +1303,26 @@ public class AppCore {
                     customAuditItems.append(nm).append(" $").append(price).append("×").append(qty);
                 }
 
-                Db.Line clean = new Db.Line(cat, nm, price, qty);
+                Db.Line clean = new Db.Line(finalCat, finalNm, price, qty, -1, 0, finalSku);
                 String k = clean.key();
                 Integer prevQ = aggQty.get(k);
                 int nextAgg = (prevQ == null ? 0 : prevQ.intValue()) + qty;
-                if (nextAgg > MAX_ITEM_QTY) throw new CheckoutException(nm + " 累計數量過多", "INVALID_QTY");
+                if (nextAgg > MAX_ITEM_QTY) throw new CheckoutException(finalNm + " 累計數量過多", "INVALID_QTY");
                 aggQty.put(k, Integer.valueOf(nextAgg));
 
                 Integer rem = remStock.get(k);
                 if (rem != null && rem.intValue() >= 0 && nextAgg > rem.intValue()) {
-                    throw new CheckoutException(nm + " 庫存不足（目前剩餘 " + rem + "）", "STOCK_INSUFFICIENT");
+                    throw new CheckoutException(finalNm + " 庫存不足（目前剩餘 " + rem + "）", "STOCK_INSUFFICIENT");
                 }
 
                 if (catDef != null && catDef.perBadgeLimit > 0) {
                     if (badgeHash.length() == 0) {
-                        throw new CheckoutException("「" + nm + "」為每人限領 " + catDef.perBadgeLimit + " 件商品，結帳前請先感應會眾 NTAG 名牌", "BADGE_REQUIRED");
+                        throw new CheckoutException("「" + finalNm + "」為每人限領 " + catDef.perBadgeLimit + " 件商品，結帳前請先感應會眾 NTAG 名牌", "BADGE_REQUIRED");
                     }
                     if (badgeClaimed == null) badgeClaimed = db.badgeItemCounts(badgeHash);
-                    Integer claimedObj = badgeClaimed.get(k);
-                    int already = claimedObj == null ? 0 : claimedObj.intValue();
+                    int already = soldForItem(badgeClaimed, catDef);
                     if (already + nextAgg > catDef.perBadgeLimit) {
-                        throw new CheckoutException("此名牌已領取／購買「" + nm + "」" + already + " 件（每人限領 " + catDef.perBadgeLimit + " 件）", "BADGE_LIMIT_EXCEEDED");
+                        throw new CheckoutException("此名牌已領取／購買「" + finalNm + "」" + already + " 件（每人限領 " + catDef.perBadgeLimit + " 件）", "BADGE_LIMIT_EXCEEDED");
                     }
                 }
 
@@ -1348,6 +1371,7 @@ public class AppCore {
             order.changeAmt = changeAmt;
             order.lines = cleanLines;
             order.badgeHash = badgeHash;
+            order.clientOrderId = idemp;
 
             SQLiteDatabase w = db.getWritableDatabase();
             w.beginTransaction();
@@ -1371,6 +1395,7 @@ public class AppCore {
             }
             emitOrderEvent("ORDER_CREATED", order, normBadgeUid);
             notifyDataChanged(REV_ORDERS | REV_CATALOG | REV_COUPONS);
+            maybeTriggerAutoBackup(false);
             return new CheckoutOutcome(order, false);
         }
     }
@@ -1397,6 +1422,7 @@ public class AppCore {
             o.voidAt = System.currentTimeMillis();
             audit(who, source, "ORDER_VOID", o.no + " $" + o.total + (reason.length() > 0 ? "（" + reason + "）" : ""));
             emitOrderVoidedEvent(o);
+            maybeTriggerAutoBackup(false);
             return o;
         }
     }
@@ -1477,15 +1503,16 @@ public class AppCore {
                     if (curCat.length() == 0) curCat = "紀念品";
                     continue;
                 }
-                String[] parts = s.split(",");
+                String[] parts = s.split(",", -1);
                 if (parts.length < 2) continue;
                 String nm = parts[0].trim();
                 String ps = parts[1].trim();
-                if (!nm.equals(wantName)) continue;
+                String rowSku = parts.length >= 5 ? Db.sanitizeSku(parts[4]) : "";
+                if (!nm.equals(wantName) && (rowSku.length() == 0 || !rowSku.equalsIgnoreCase(wantName))) continue;
                 if (wantCat.length() > 0 && !curCat.equals(wantCat)) continue;
 
-                Integer sObj = soldMap.get(curCat + "\u0001" + nm);
-                soldCnt = sObj == null ? 0 : sObj.intValue();
+                Db.Line probe = new Db.Line(curCat, nm, 0, 0, -1, 0, rowSku);
+                soldCnt = soldForItem(soldMap, probe);
                 int oldLimit = -1;
                 if (parts.length >= 3 && parts[2].trim().length() > 0) {
                     try { oldLimit = Integer.parseInt(parts[2].trim()); } catch (Exception ignored) {}
@@ -1495,8 +1522,14 @@ public class AppCore {
                 } else {
                     newLimit = Math.max(soldCnt, oldLimit + delta);
                 }
-                String perBadgeSuffix = (parts.length >= 4 && parts[3].trim().length() > 0) ? ("," + parts[3].trim()) : "";
-                lines[i] = nm + "," + ps + "," + newLimit + perBadgeSuffix;
+                String perBadgeCol = parts.length >= 4 ? parts[3].trim() : "";
+                if (rowSku.length() > 0) {
+                    lines[i] = nm + "," + ps + "," + newLimit + "," + perBadgeCol + "," + rowSku;
+                } else if (perBadgeCol.length() > 0) {
+                    lines[i] = nm + "," + ps + "," + newLimit + "," + perBadgeCol;
+                } else {
+                    lines[i] = nm + "," + ps + "," + newLimit;
+                }
                 found = true;
                 break;
             }
@@ -1538,6 +1571,7 @@ public class AppCore {
 
     private static void validateCatalogText(String raw) {
         int itemCount = 0;
+        Set<String> seenSkus = new HashSet<String>();
         for (String ln : raw.split("\n")) {
             String s = ln.trim().replace('，', ',').replace('［', '[').replace('］', ']');
             if (s.length() == 0) continue;
@@ -1546,7 +1580,7 @@ public class AppCore {
                 if (catName.length() > 40) throw new IllegalArgumentException("分類名稱過長（上限 40 字）：" + catName);
                 continue;
             }
-            String[] parts = s.split(",");
+            String[] parts = s.split(",", -1);
             if (parts.length < 2) continue;
             String name = parts[0].trim();
             String ps = parts[1].trim();
@@ -1575,6 +1609,16 @@ public class AppCore {
                 }
                 if (pbl < 0 || pbl > 99) {
                     throw new IllegalArgumentException("商品「" + name + "」每人限領須介於 0～99");
+                }
+            }
+            if (parts.length >= 5 && parts[4].trim().length() > 0) {
+                String rawSku = parts[4].trim();
+                String cleanSku = Db.sanitizeSku(rawSku);
+                if (cleanSku.length() == 0 || !cleanSku.equalsIgnoreCase(rawSku)) {
+                    throw new IllegalArgumentException("商品「" + name + "」SKU 僅支援 1～32 字英數、- 與 _");
+                }
+                if (!seenSkus.add(cleanSku)) {
+                    throw new IllegalArgumentException("商品目錄中存在重複的 SKU：" + cleanSku);
                 }
             }
             if (++itemCount > 200) throw new IllegalArgumentException("商品項目數量超出上限（最多 200 項）");
@@ -1621,7 +1665,7 @@ public class AppCore {
         }
     }
 
-    /** 解析商品目錄：支援 [分類] 與「名稱,金額[,庫存[,每人限領]]」（支援 0 元品項與名牌限領）。 */
+    /** 解析商品目錄：支援 [分類] 與「名稱,金額[,庫存[,每人限領[,SKU]]]」（支援 0 元品項、名牌限領與固定 SKU）。 */
     public List<Category> loadCatalog() {
         List<Category> cats = new ArrayList<Category>();
         Category cur = null;
@@ -1637,7 +1681,7 @@ public class AppCore {
                 cats.add(cur);
                 continue;
             }
-            String[] parts = s.split(",");
+            String[] parts = s.split(",", -1);
             if (parts.length < 2) continue;
             String name = parts[0].trim();
             String ps = parts[1].trim();
@@ -1660,9 +1704,10 @@ public class AppCore {
                     if (pb >= 0 && pb <= 99) perBadge = pb;
                 } catch (Exception ignored) {}
             }
+            String sku = parts.length >= 5 ? Db.sanitizeSku(parts[4]) : "";
             if (cur == null) { cur = new Category(); cur.name = "紀念品"; cats.add(cur); }
             if (++totalItems > 200) break;
-            cur.items.add(new Db.Line(cur.name, name, price, 0, stock, perBadge));
+            cur.items.add(new Db.Line(cur.name, name, price, 0, stock, perBadge, sku));
         }
         return cats;
     }
@@ -1739,6 +1784,19 @@ public class AppCore {
         return res;
     }
 
+    /** 計算單一商品已售出數量：若商品含 SKU 則同時歸戶新版 SKU 與舊版分類+品名紀錄（兩者互斥絕不重複加總）。 */
+    public static int soldForItem(Map<String, Integer> soldMap, Db.Line it) {
+        if (soldMap == null || it == null) return 0;
+        int total = 0;
+        Integer byKey = soldMap.get(it.key());
+        if (byKey != null) total += byKey.intValue();
+        if (it.sku != null && it.sku.length() > 0) {
+            Integer legacy = soldMap.get(it.legacyKey());
+            if (legacy != null) total += legacy.intValue();
+        }
+        return total;
+    }
+
     /** 計算商品目錄各項目的剩餘庫存（key -> remaining，-1 代表不限庫存）。 */
     public Map<String, Integer> remainingStockMap() {
         Map<String, Integer> sold = db.soldCountsByKey();
@@ -1748,8 +1806,8 @@ public class AppCore {
                 if (it.stockLimit < 0) {
                     rem.put(it.key(), -1);
                 } else {
-                    Integer s = sold.get(it.key());
-                    rem.put(it.key(), Math.max(0, it.stockLimit - (s == null ? 0 : s.intValue())));
+                    int s = soldForItem(sold, it);
+                    rem.put(it.key(), Math.max(0, it.stockLimit - s));
                 }
             }
         }
@@ -2094,6 +2152,10 @@ public class AppCore {
     // ---------- 完整系統備份 / 還原（JSON 快照，不含任何明文 PIN 或實體卡號金鑰） ----------
 
     public String exportFullBackupJson(String actor, String source) throws Exception {
+        return exportFullBackupJsonInternal(actor, source, true);
+    }
+
+    private String exportFullBackupJsonInternal(String actor, String source, boolean recordAudit) throws Exception {
         synchronized (checkoutLock) {
             JSONObject root = new JSONObject();
             root.put("schema", "sitcon-merch-backup-v1");
@@ -2126,7 +2188,9 @@ public class AppCore {
                 Db.Order o = all.get(i);
                 JSONArray ls = new JSONArray();
                 for (Db.Line l : o.lines) {
-                    ls.put(new JSONObject().put("c", l.cat).put("n", l.name).put("p", l.price).put("q", l.qty));
+                    JSONObject lo = new JSONObject().put("c", l.cat).put("n", l.name).put("p", l.price).put("q", l.qty);
+                    if (l.sku != null && l.sku.length() > 0) lo.put("s", l.sku);
+                    ls.put(lo);
                 }
                 ordArr.put(new JSONObject()
                         .put("no", o.no).put("ts", o.ts).put("method", o.method)
@@ -2136,12 +2200,120 @@ public class AppCore {
                         .put("voided", o.voided).put("voidReason", o.voidReason)
                         .put("voidBy", o.voidBy).put("voidAt", o.voidAt)
                         .put("badgeHash", o.badgeHash == null ? "" : o.badgeHash)
+                        .put("clientOrderId", o.clientOrderId == null ? "" : o.clientOrderId)
                         .put("lines", ls));
             }
             root.put("orders", ordArr);
 
-            audit(actor, source, "BACKUP_EXPORT", "匯出完整備份（" + all.size() + " 筆訂單）");
+            if (recordAudit) {
+                audit(actor, source, "BACKUP_EXPORT", "匯出完整備份（" + all.size() + " 筆訂單）");
+            }
             return root.toString(2);
+        }
+    }
+
+    // ---------- 自動滾動備份（每 10 筆訂單或每 15 分鐘背景寫入，保留最新 10 份快照） ----------
+
+    public boolean autoBackupEnabled() {
+        return sp.getBoolean("auto_backup_enabled", true);
+    }
+
+    public void setAutoBackupEnabled(boolean enabled, String actor, String source) {
+        sp.edit().putBoolean("auto_backup_enabled", enabled).apply();
+        audit(actor, source, "AUTO_BACKUP_TOGGLE", enabled ? "開啟自動滾動備份" : "關閉自動滾動備份");
+        notifyDataChanged(REV_SETTINGS);
+    }
+
+    public long lastAutoBackupAt() {
+        return sp.getLong("auto_backup_last_ts", 0L);
+    }
+
+    public int autoBackupCount() {
+        return sp.getInt("auto_backup_count", 0);
+    }
+
+    public File getAutoBackupDir() {
+        File ext = ctx.getExternalFilesDir("backups");
+        File dir = ext != null ? ext : new File(ctx.getFilesDir(), "backups");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    public String autoBackupStatusSummary() {
+        if (!autoBackupEnabled()) return "已關閉";
+        long ts = lastAutoBackupAt();
+        int cnt = autoBackupCount();
+        if (ts <= 0L) return "已啟用（每 " + AUTO_BACKUP_ORDER_INTERVAL + " 筆訂單或 15 分鐘自動快照）";
+        String tStr = new SimpleDateFormat("MM/dd HH:mm", Locale.TAIWAN).format(new Date(ts));
+        return "已啟用 · 上次 " + tStr + "（已保留最多 " + AUTO_BACKUP_MAX_FILES + " 份，累計 " + cnt + " 次）";
+    }
+
+    public void maybeTriggerAutoBackup(boolean force) {
+        if (!force && !autoBackupEnabled()) return;
+        long now = System.currentTimeMillis();
+        boolean due;
+        synchronized (this) {
+            ordersSinceAutoBackup++;
+            long elapsed = now - lastAutoBackupAt();
+            due = force || ordersSinceAutoBackup >= AUTO_BACKUP_ORDER_INTERVAL || elapsed >= AUTO_BACKUP_TIME_INTERVAL_MS;
+            if (due) ordersSinceAutoBackup = 0;
+        }
+        if (!due) return;
+        autoBackupExec.submit(new Runnable() {
+            @Override public void run() {
+                runAutoBackupNow();
+            }
+        });
+    }
+
+    public File runAutoBackupNow() {
+        try {
+            String json = exportFullBackupJsonInternal("AUTO_BACKUP", "NB55", false);
+            File dir = getAutoBackupDir();
+            String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            File tmp = new File(dir, "auto_backup_" + stamp + ".tmp");
+            File target = new File(dir, "auto_backup_" + stamp + ".json");
+            FileOutputStream fos = new FileOutputStream(tmp);
+            try {
+                fos.write(json.getBytes("UTF-8"));
+                fos.getFD().sync();
+            } finally {
+                fos.close();
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.delete();
+                return null;
+            }
+            pruneAutoBackups(dir, AUTO_BACKUP_MAX_FILES);
+            sp.edit()
+                    .putLong("auto_backup_last_ts", System.currentTimeMillis())
+                    .putInt("auto_backup_count", autoBackupCount() + 1)
+                    .apply();
+            return target;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    public static void pruneAutoBackups(File dir, int maxKeep) {
+        if (dir == null || !dir.isDirectory() || maxKeep < 1) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        List<File> backups = new ArrayList<File>();
+        for (File f : files) {
+            if (f.isFile() && f.getName().startsWith("auto_backup_") && f.getName().endsWith(".json")) {
+                backups.add(f);
+            }
+        }
+        if (backups.size() <= maxKeep) return;
+        Collections.sort(backups, new java.util.Comparator<File>() {
+            @Override public int compare(File a, File b) {
+                return a.getName().compareTo(b.getName());
+            }
+        });
+        int toDelete = backups.size() - maxKeep;
+        for (int i = 0; i < toDelete; i++) {
+            backups.get(i).delete();
         }
     }
 
@@ -2217,6 +2389,7 @@ public class AppCore {
                         o.voidBy = clipStr(oj.optString("voidBy", ""), 40);
                         o.voidAt = Math.max(0L, oj.optLong("voidAt", 0L));
                         o.badgeHash = clipStr(oj.optString("badgeHash", ""), 80);
+                        o.clientOrderId = clipStr(oj.optString("clientOrderId", ""), 80);
                         JSONArray ls = oj.optJSONArray("lines");
                         if (ls != null) {
                             int lnCap = Math.min(ls.length(), MAX_ORDER_LINES);
@@ -2228,7 +2401,8 @@ public class AppCore {
                                 if (ln.length() == 0) continue;
                                 int lp = clampInt(lj.optInt("p", 0), 0, MAX_ITEM_PRICE);
                                 int lq = clampInt(lj.optInt("q", 1), 1, MAX_ITEM_QTY);
-                                o.lines.add(new Db.Line(lc, ln, lp, lq));
+                                String lsSku = Db.sanitizeSku(lj.optString("s", ""));
+                                o.lines.add(new Db.Line(lc, ln, lp, lq, -1, 0, lsSku));
                             }
                         }
                         db.insert(o);
@@ -2270,17 +2444,23 @@ public class AppCore {
     public static class StockAdjustment {
         public String cat;
         public String name;
+        public String sku;
         public int delta;
         public Integer expectedRemaining;
         public Integer expectedStockLimit;
 
         public StockAdjustment(String cat, String name, int delta) {
-            this(cat, name, delta, null, null);
+            this(cat, name, "", delta, null, null);
         }
 
         public StockAdjustment(String cat, String name, int delta, Integer expectedRemaining, Integer expectedStockLimit) {
+            this(cat, name, "", delta, expectedRemaining, expectedStockLimit);
+        }
+
+        public StockAdjustment(String cat, String name, String sku, int delta, Integer expectedRemaining, Integer expectedStockLimit) {
             this.cat = cat == null ? "" : cat.trim();
             this.name = name == null ? "" : name.trim();
+            this.sku = Db.sanitizeSku(sku);
             this.delta = delta;
             this.expectedRemaining = expectedRemaining;
             this.expectedStockLimit = expectedStockLimit;
@@ -2647,7 +2827,12 @@ public class AppCore {
             sb.append('[').append(c.name).append(']');
             for (Db.Line it : c.items) {
                 sb.append('\n').append(it.name).append(',').append(it.price);
-                if (it.perBadgeLimit > 0) {
+                boolean hasSku = it.sku != null && it.sku.length() > 0;
+                if (hasSku) {
+                    sb.append(',').append(it.stockLimit >= 0 ? String.valueOf(it.stockLimit) : "")
+                            .append(',').append(it.perBadgeLimit > 0 ? String.valueOf(it.perBadgeLimit) : "")
+                            .append(',').append(it.sku);
+                } else if (it.perBadgeLimit > 0) {
                     sb.append(',').append(it.stockLimit >= 0 ? String.valueOf(it.stockLimit) : "")
                             .append(',').append(it.perBadgeLimit);
                 } else if (it.stockLimit >= 0) {
@@ -2686,30 +2871,44 @@ public class AppCore {
 
             // 第一階段：驗證所有項目與樂觀鎖，確保發生 409/400 時不會產生部分寫入
             for (StockAdjustment adj : adjs) {
-                String nm = validateSafeField(adj.name, "商品名稱", 80);
+                String skuWant = Db.sanitizeSku(adj.sku);
+                String nm = (adj.name != null && adj.name.trim().length() > 0) ? validateSafeField(adj.name, "商品名稱", 80) : "";
+                if (skuWant.length() == 0 && nm.length() == 0) {
+                    throw new IllegalArgumentException("請提供商品名稱（name）或固定代碼（sku）");
+                }
+                String label = nm.length() > 0 ? nm : skuWant;
                 if (adj.delta == 0 || Math.abs(adj.delta) > 9999) {
-                    throw new IllegalArgumentException(nm + " delta 須為非零且 ±9999 以內");
+                    throw new IllegalArgumentException(label + " delta 須為非零且 ±9999 以內");
                 }
                 Db.Line target = null;
-                for (Category c : cats) {
-                    if (adj.cat.length() > 0 && !c.name.equals(adj.cat)) continue;
-                    for (Db.Line it : c.items) {
-                        if (it.name.equals(nm)) { target = it; break; }
+                if (skuWant.length() > 0) {
+                    for (Category c : cats) {
+                        for (Db.Line it : c.items) {
+                            if (skuWant.equals(it.sku)) { target = it; break; }
+                        }
+                        if (target != null) break;
                     }
-                    if (target != null) break;
                 }
-                if (target == null) throw new IllegalArgumentException("找不到商品：" + nm);
-                Integer sObj = soldMap.get(target.key());
-                int sold = sObj == null ? 0 : sObj.intValue();
+                if (target == null && nm.length() > 0) {
+                    for (Category c : cats) {
+                        if (adj.cat.length() > 0 && !c.name.equals(adj.cat)) continue;
+                        for (Db.Line it : c.items) {
+                            if (it.name.equals(nm)) { target = it; break; }
+                        }
+                        if (target != null) break;
+                    }
+                }
+                if (target == null) throw new IllegalArgumentException("找不到商品：" + label);
+                int sold = soldForItem(soldMap, target);
                 int curRem = target.stockLimit < 0 ? -1 : Math.max(0, target.stockLimit - sold);
                 if (adj.expectedRemaining != null && curRem != adj.expectedRemaining.intValue()) {
                     throw new ApiConflictException(
-                            nm + " 剩餘庫存已異動（預期 " + adj.expectedRemaining + "，目前為 " + curRem + "），請重新查詢後再試",
+                            target.name + " 剩餘庫存已異動（預期 " + adj.expectedRemaining + "，目前為 " + curRem + "），請重新查詢後再試",
                             "CONFLICT_STOCK_MISMATCH", target);
                 }
                 if (adj.expectedStockLimit != null && target.stockLimit != adj.expectedStockLimit.intValue()) {
                     throw new ApiConflictException(
-                            nm + " 庫存上限已異動（預期 " + adj.expectedStockLimit + "，目前為 " + target.stockLimit + "），請重新查詢後再試",
+                            target.name + " 庫存上限已異動（預期 " + adj.expectedStockLimit + "，目前為 " + target.stockLimit + "），請重新查詢後再試",
                             "CONFLICT_STOCK_MISMATCH", target);
                 }
                 int nextLimit = (target.stockLimit < 0) ? Math.max(sold, sold + adj.delta) : Math.max(sold, target.stockLimit + adj.delta);
@@ -2748,7 +2947,20 @@ public class AppCore {
                                           boolean setUnlimited, boolean createIfMissing,
                                           Integer perBadgeLimitOpt, Integer expectedRemainingOpt,
                                           Integer expectedStockLimitOpt, String source) throws Exception {
-        String nm = validateSafeField(nameRaw, "商品名稱", 80);
+        return extUpsertInventoryItem(catRaw, nameRaw, null, priceOpt, stockLimitOpt, remainingOpt,
+                setUnlimited, createIfMissing, perBadgeLimitOpt, expectedRemainingOpt, expectedStockLimitOpt, source);
+    }
+
+    public Db.Line extUpsertInventoryItem(String catRaw, String nameRaw, String skuRaw, Integer priceOpt,
+                                          Integer stockLimitOpt, Integer remainingOpt,
+                                          boolean setUnlimited, boolean createIfMissing,
+                                          Integer perBadgeLimitOpt, Integer expectedRemainingOpt,
+                                          Integer expectedStockLimitOpt, String source) throws Exception {
+        String skuWant = skuRaw != null ? Db.sanitizeSku(skuRaw) : "";
+        String nm = (nameRaw != null && nameRaw.trim().length() > 0) ? validateSafeField(nameRaw, "商品名稱", 80) : "";
+        if (skuWant.length() == 0 && nm.length() == 0) {
+            throw new IllegalArgumentException("請提供商品名稱（name）或固定代碼（sku）");
+        }
         String catWant = (catRaw != null && catRaw.trim().length() > 0) ? validateSafeField(catRaw, "分類名稱", 40) : "";
         if (perBadgeLimitOpt != null && (perBadgeLimitOpt.intValue() < 0 || perBadgeLimitOpt.intValue() > 99)) {
             throw new IllegalArgumentException("perBadgeLimit 須為 0..99");
@@ -2759,15 +2971,26 @@ public class AppCore {
             Map<String, Integer> soldMap = db.soldCountsByKey();
             Db.Line target = null;
             Category targetCat = null;
-            for (Category c : cats) {
-                if (catWant.length() > 0 && !c.name.equals(catWant)) continue;
-                for (Db.Line it : c.items) {
-                    if (it.name.equals(nm)) { target = it; targetCat = c; break; }
+            if (skuWant.length() > 0) {
+                for (Category c : cats) {
+                    for (Db.Line it : c.items) {
+                        if (skuWant.equals(it.sku)) { target = it; targetCat = c; break; }
+                    }
+                    if (target != null) break;
                 }
-                if (target != null) break;
+            }
+            if (target == null && nm.length() > 0) {
+                for (Category c : cats) {
+                    if (catWant.length() > 0 && !c.name.equals(catWant)) continue;
+                    for (Db.Line it : c.items) {
+                        if (it.name.equals(nm)) { target = it; targetCat = c; break; }
+                    }
+                    if (target != null) break;
+                }
             }
             if (target == null) {
-                if (!createIfMissing) throw new IllegalArgumentException("找不到商品：" + nm);
+                if (!createIfMissing) throw new IllegalArgumentException("找不到商品：" + (nm.length() > 0 ? nm : skuWant));
+                if (nm.length() == 0) throw new IllegalArgumentException("新增商品時必須提供 name");
                 if (priceOpt == null) throw new IllegalArgumentException("新增商品時必須提供 price");
                 int p = priceOpt.intValue();
                 if (p < 0 || p > MAX_ITEM_PRICE) throw new IllegalArgumentException("單價超出範圍（0.." + MAX_ITEM_PRICE + "）");
@@ -2778,22 +3001,23 @@ public class AppCore {
                     targetCat.name = useCat;
                     cats.add(targetCat);
                 }
-                target = new Db.Line(targetCat.name, nm, p, 0, -1, 0);
+                target = new Db.Line(targetCat.name, nm, p, 0, -1, 0, skuWant);
                 targetCat.items.add(target);
             } else {
-                Integer sObj0 = soldMap.get(target.key());
-                int sold0 = sObj0 == null ? 0 : sObj0.intValue();
+                int sold0 = soldForItem(soldMap, target);
                 int curRem = target.stockLimit < 0 ? -1 : Math.max(0, target.stockLimit - sold0);
                 if (expectedRemainingOpt != null && curRem != expectedRemainingOpt.intValue()) {
                     throw new ApiConflictException(
-                            nm + " 剩餘庫存已異動（預期 " + expectedRemainingOpt + "，目前為 " + curRem + "），請重新查詢後再試",
+                            target.name + " 剩餘庫存已異動（預期 " + expectedRemainingOpt + "，目前為 " + curRem + "），請重新查詢後再試",
                             "CONFLICT_STOCK_MISMATCH", target);
                 }
                 if (expectedStockLimitOpt != null && target.stockLimit != expectedStockLimitOpt.intValue()) {
                     throw new ApiConflictException(
-                            nm + " 庫存上限已異動（預期 " + expectedStockLimitOpt + "，目前為 " + target.stockLimit + "），請重新查詢後再試",
+                            target.name + " 庫存上限已異動（預期 " + expectedStockLimitOpt + "，目前為 " + target.stockLimit + "），請重新查詢後再試",
                             "CONFLICT_STOCK_MISMATCH", target);
                 }
+                if (nm.length() > 0) target.name = nm;
+                if (skuWant.length() > 0) target.sku = skuWant;
                 if (priceOpt != null) {
                     int p = priceOpt.intValue();
                     if (p < 0 || p > MAX_ITEM_PRICE) throw new IllegalArgumentException("單價超出範圍（0.." + MAX_ITEM_PRICE + "）");
@@ -2801,8 +3025,7 @@ public class AppCore {
                 }
             }
 
-            Integer sObj = soldMap.get(target.key());
-            int sold = sObj == null ? 0 : sObj.intValue();
+            int sold = soldForItem(soldMap, target);
             if (setUnlimited) {
                 target.stockLimit = -1;
             } else if (remainingOpt != null) {
@@ -2832,6 +3055,7 @@ public class AppCore {
     public int extReplaceCatalog(List<Category> newCats, String source) throws Exception {
         if (newCats == null || newCats.isEmpty()) throw new IllegalArgumentException("商品目錄不可為空");
         int totalItems = 0;
+        Set<String> seenSkus = new HashSet<String>();
         List<Category> cleanCats = new ArrayList<Category>();
         for (Category c : newCats) {
             if (c == null || c.items == null || c.items.isEmpty()) continue;
@@ -2843,7 +3067,9 @@ public class AppCore {
                 if (it.price < 0 || it.price > MAX_ITEM_PRICE) throw new IllegalArgumentException(nm + " 單價超出範圍");
                 if (it.stockLimit < -1 || it.stockLimit > 1000000) throw new IllegalArgumentException(nm + " 庫存上限無效");
                 if (it.perBadgeLimit < 0 || it.perBadgeLimit > 99) throw new IllegalArgumentException(nm + " 每人限領上限須為 0..99");
-                cc.items.add(new Db.Line(cc.name, nm, it.price, 0, it.stockLimit, it.perBadgeLimit));
+                String sku = Db.sanitizeSku(it.sku);
+                if (sku.length() > 0 && !seenSkus.add(sku)) throw new IllegalArgumentException("商品目錄存在重複 SKU：" + sku);
+                cc.items.add(new Db.Line(cc.name, nm, it.price, 0, it.stockLimit, it.perBadgeLimit, sku));
                 totalItems++;
                 if (totalItems > 200) throw new IllegalArgumentException("商品數量上限 200 項");
             }
