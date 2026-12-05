@@ -483,7 +483,7 @@ public class AppCore {
             }
             if (stateRev == sinceRev) return new StateChangeSnapshot(stateRev, 0);
             int merged = 0;
-            if (sinceRev <= 0L || stateRev - sinceRev >= 64L) {
+            if (sinceRev <= 0L || stateRev < sinceRev || stateRev - sinceRev >= 64L) {
                 merged = REV_ALL;
             } else {
                 for (long r = sinceRev + 1L; r <= stateRev; r++) {

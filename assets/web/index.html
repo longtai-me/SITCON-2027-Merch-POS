@@ -2259,12 +2259,12 @@ dialog::backdrop {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 
-  async function refreshInfoOnly() {
+  async function refreshInfoOnly(fromLiveSync = true) {
     const { data } = await api('/api/info');
     if (!data) return;
     if (data.needPin) { showPinGate(); return; }
     if (data.needWebLogin) { clearSession(true); return; }
-    if (data.ok) applyInfo(data);
+    if (data.ok) applyInfo(data, fromLiveSync);
   }
 
   /* ---------- POS: Categories & Merch ---------- */
@@ -2765,7 +2765,16 @@ dialog::backdrop {
       const badgeUid = $('attendee-badge') ? normalizeNtagUid($('attendee-badge').value) : '';
       const transferAccount = (state.method === '轉帳' || state.method === 'LINE Pay') && $('transfer-account')
         ? $('transfer-account').value.trim() : '';
-      if (!state.pendingOrderKey) state.pendingOrderKey = makeOrderKey();
+      const orderSig = JSON.stringify({
+        method: state.method,
+        couponCode: state.coupon ? state.coupon.code : '',
+        paid: isNaN(paid) ? 0 : paid,
+        lines
+      });
+      if (!state.pendingOrderKey || state.pendingOrderSig !== orderSig) {
+        state.pendingOrderKey = makeOrderKey();
+        state.pendingOrderSig = orderSig;
+      }
       const payload = {
         clientOrderId: state.pendingOrderKey,
         method: state.method,
@@ -2785,8 +2794,9 @@ dialog::backdrop {
       $('dlg-confirm').close();
       if (!data.ok) { toast(data.error || '結帳失敗', true); return; }
       if (data.printer) updatePrinterUI(data.printer);
+      state.pendingOrderSig = '';
       resetCart();
-      await refreshInfoOnly();
+      await refreshInfoOnly(true).catch(() => {});
 
       const ord = data.order;
       if (data.deduplicated) {
@@ -3718,6 +3728,11 @@ dialog::backdrop {
     }
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
     state.syncAbort = ctrl;
+    let syncTimedOut = false;
+    const syncWatchdog = setTimeout(() => {
+      syncTimedOut = true;
+      if (ctrl) { try { ctrl.abort(); } catch (_) {} }
+    }, 22000);
     let nextDelay = 80;
     try {
       const { status, data } = await api(
@@ -3749,11 +3764,12 @@ dialog::backdrop {
         nextDelay = 2000;
       }
     } catch (e) {
-      if (e && e.name === 'AbortError') return;
+      if (e && e.name === 'AbortError' && !syncTimedOut) return;
       state.syncErrors++;
       setSyncStatus(state.syncErrors >= 2 ? 'offline' : 'retrying');
       nextDelay = 2500;
     } finally {
+      clearTimeout(syncWatchdog);
       if (state.syncAbort === ctrl) state.syncAbort = null;
     }
     if (state.syncRunning && !document.hidden && !$('app-shell').classList.contains('hidden')) {

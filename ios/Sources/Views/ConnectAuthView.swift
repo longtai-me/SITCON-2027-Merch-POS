@@ -27,7 +27,7 @@ struct ConnectAuthView: View {
 
                     switch store.authStage {
                     case .connect:
-                        discoveredHostsCard
+                        DiscoveredHostsCardView(lanBrowser: store.lanBrowser)
                         connectCard
                     case .pinRequired:
                         pinCard
@@ -62,7 +62,71 @@ struct ConnectAuthView: View {
         }
     }
 
-    // MARK: - Bonjour Auto-Discovery Card
+    // MARK: - Bonjour Auto-Discovery Card (observes nested LANHostBrowser)
+
+    private struct DiscoveredHostsCardView: View {
+        @EnvironmentObject private var store: POSStore
+        @ObservedObject var lanBrowser: LANHostBrowser
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("自動偵測現場 NB55 主機", systemImage: "bonjour")
+                        .font(.subheadline.weight(.bold))
+                    Spacer()
+                    Button {
+                        lanBrowser.start(preferredURL: store.serverURL)
+                    } label: {
+                        Label("重新掃描", systemImage: "arrow.clockwise")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+
+                if lanBrowser.hosts.isEmpty {
+                    HStack(spacing: 8) {
+                        if lanBrowser.isSearching {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text(lanBrowser.isSearching ? "正在掃描區網 NB55 主機…" : "尚未偵測到主機，請確認與 NB55 同 Wi-Fi 或下方手動輸入 IP")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                } else {
+                    ForEach(lanBrowser.hosts) { host in
+                        Button {
+                            store.serverURL = host.baseURLString
+                            Task { await store.connect() }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(host.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(host.baseURLString)
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(10)
+                            .background(Color(.secondarySystemGroupedBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(16)
+            .background(Color(.systemBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
 
     private var discoveredHostsCard: some View {
         VStack(alignment: .leading, spacing: 10) {

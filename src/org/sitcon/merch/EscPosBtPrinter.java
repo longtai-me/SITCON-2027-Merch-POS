@@ -338,46 +338,46 @@ public class EscPosBtPrinter {
         }
     }
 
-    /** 將 384px 寬黑白圖轉成標準商業 58mm ESC/POS（ESC @ + GS v 0 + ESC d 4 + GS V 66 0）。 */
+    /** 將 384px 寬黑白圖轉成標準商業 58mm ESC/POS（逐帶處理降低記憶體占用，避免超長報表 OOM）。 */
     public static byte[] encodeEscPosBitmap(Bitmap bmp) {
         int w = bmp.getWidth();
         int h = bmp.getHeight();
-        int[] pixels = new int[w * h];
-        bmp.getPixels(pixels, 0, w, 0, 0, w, h);
         int xOff = (w - HEAD_DOTS) / 2;
 
-        byte[] raw = new byte[h * ROW_BYTES];
-        for (int y = 0; y < h; y++) {
-            int rowStart = y * w;
-            int outRow = y * ROW_BYTES;
-            for (int bx = 0; bx < ROW_BYTES; bx++) {
-                int bits = 0;
-                for (int bit = 0; bit < 8; bit++) {
-                    int sx = bx * 8 + bit + xOff;
-                    if (sx >= 0 && sx < w) {
-                        int px = pixels[rowStart + sx];
-                        int lum = (Color.red(px) * 299 + Color.green(px) * 587 + Color.blue(px) * 114) / 1000;
-                        if (lum < 128) bits |= (0x80 >> bit);
-                    }
-                }
-                raw[outRow + bx] = (byte) bits;
-            }
-        }
-
-        ByteArrayOutputStream bo = new ByteArrayOutputStream(raw.length + 64);
+        ByteArrayOutputStream bo = new ByteArrayOutputStream(h * ROW_BYTES + 128);
         // ESC @ (Init; on B1 ESC/POS firmware also selects continuous receipt mode)
         bo.write(0x1B); bo.write('@');
         // ESC a 1 (Center)
         bo.write(0x1B); bo.write('a'); bo.write(1);
 
-        // Chunk GS v 0 into <= 400-row bands for universal commercial ESC/POS compatibility
+        final int stripRows = Math.min(BAND_MAX_ROWS, 256);
+        int[] stripPixels = new int[w * stripRows];
+        byte[] bandBuf = new byte[stripRows * ROW_BYTES];
+
         int y0 = 0;
         while (y0 < h) {
-            int bh = Math.min(BAND_MAX_ROWS, h - y0);
+            int bh = Math.min(stripRows, h - y0);
+            bmp.getPixels(stripPixels, 0, w, 0, y0, w, bh);
+            for (int row = 0; row < bh; row++) {
+                int rowStart = row * w;
+                int outRow = row * ROW_BYTES;
+                for (int bx = 0; bx < ROW_BYTES; bx++) {
+                    int bits = 0;
+                    for (int bit = 0; bit < 8; bit++) {
+                        int sx = bx * 8 + bit + xOff;
+                        if (sx >= 0 && sx < w) {
+                            int px = stripPixels[rowStart + sx];
+                            int lum = (Color.red(px) * 299 + Color.green(px) * 587 + Color.blue(px) * 114) / 1000;
+                            if (lum < 128) bits |= (0x80 >> bit);
+                        }
+                    }
+                    bandBuf[outRow + bx] = (byte) bits;
+                }
+            }
             bo.write(0x1D); bo.write('v'); bo.write('0'); bo.write(0);
             bo.write(ROW_BYTES & 0xFF); bo.write((ROW_BYTES >> 8) & 0xFF);
             bo.write(bh & 0xFF); bo.write((bh >> 8) & 0xFF);
-            bo.write(raw, y0 * ROW_BYTES, bh * ROW_BYTES);
+            bo.write(bandBuf, 0, bh * ROW_BYTES);
             y0 += bh;
         }
 
@@ -399,21 +399,25 @@ public class EscPosBtPrinter {
 
         String wantAddr = savedAddress == null ? "" : savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
         for (int attempt = 0; attempt < 2; attempt++) {
+            boolean wasAlreadyConnected = false;
             try {
                 boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
                 if (!isConnected() || addrMismatch) {
                     connect(savedAddress, cb);
+                } else {
+                    wasAlreadyConnected = true;
                 }
                 sendB1HardwareDensity(density);
                 sendEscPosPayload(payload, cb);
                 return;
             } catch (IOException e) {
                 firstErr = e;
-                // Don't retry paper/cover hardware errors
-                if (e.getMessage() != null && (e.getMessage().contains("缺紙") || e.getMessage().contains("上蓋"))) {
+                // Don't retry paper/cover hardware errors or fresh connect failures (prevents 36-72s lockups)
+                if (!wasAlreadyConnected || (e.getMessage() != null && (e.getMessage().contains("缺紙") || e.getMessage().contains("上蓋")))) {
+                    disconnect();
                     throw e;
                 }
-                Log.w(TAG, "BT SPP print attempt " + (attempt + 1) + " failed: " + e.getMessage());
+                Log.w(TAG, "BT SPP print attempt " + (attempt + 1) + " failed on stale socket: " + e.getMessage());
                 disconnect();
                 if (attempt == 0) {
                     if (cb != null) cb.onStatus("連線中斷，重新連線藍牙印表機…");

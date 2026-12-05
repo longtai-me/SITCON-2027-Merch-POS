@@ -377,10 +377,10 @@ def main() -> None:
     # =========================================================================
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S %Z").strip()
     lines = [
-        "# SITCON 2027 紀念品攤位 POS — 標準化商業測試報告（v2.2.0）",
+        "# SITCON 2027 紀念品攤位 POS — 標準化商業測試報告（v2.5.2）",
         "",
         f"- **測試執行時間**：`{now_str}`",
-        "- **受測版本**：`org.sitcon.merch` v2.2.0（`versionCode: 4`）",
+        "- **受測版本**：`org.sitcon.merch` v2.5.2（`versionCode: 12`）",
         f"- **正式發行檔**：`sitcon-merch-release.apk`（`{apk_size:,}` bytes）",
         f"- **APK SHA-256**：`{apk_sha}`",
         f"- **正式簽章憑證 SHA-256**：`{cert_sha}`",

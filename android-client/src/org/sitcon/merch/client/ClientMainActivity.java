@@ -314,17 +314,17 @@ public class ClientMainActivity extends Activity {
                     final String hex = toHex(tag.getId());
                     ui.post(new Runnable() {
                         @Override public void run() {
-                            if (!authenticated) return;
+                            if (isUiDead() || !authenticated) return;
                             badgeUid = hex;
                             if (liveBadgeTextInDialog != null) {
-                                liveBadgeTextInDialog.setText("已感應名牌：" + hex);
+                                liveBadgeTextInDialog.setText("✓ 已感應／輸入名牌：" + hex);
                                 liveBadgeTextInDialog.setTextColor(C_ACCENT);
                             }
                             if (liveBadgeEditInDialog != null) {
                                 liveBadgeEditInDialog.setText(hex);
                             }
                             toast("已感應會眾名牌：" + hex);
-                            if (activeTab == TAB_CHECKOUT && liveBadgeTextInDialog == null) renderMainScreen();
+                            if (activeTab == TAB_CHECKOUT && !submittingCheckout) renderMainScreen();
                         }
                     });
                 }
@@ -495,7 +495,7 @@ public class ClientMainActivity extends Activity {
     }
 
     private void showTlsConfirmDialog(final PosApiClient.UntrustedCertException uce) {
-        if (tlsDialogShowing) return;
+        if (isUiDead() || tlsDialogShowing) return;
         tlsDialogShowing = true;
         StringBuilder msg = new StringBuilder();
         msg.append("主機：").append(uce.host).append("\n\n");
@@ -521,8 +521,10 @@ public class ClientMainActivity extends Activity {
         dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override public void onDismiss(DialogInterface d) {
                 tlsDialogShowing = false;
-                if (!trusted[0] && authenticated) {
+                if (!trusted[0] && authenticated && !isUiDead()) {
+                    offline = true;
                     toast("尚未信任主機憑證，請點上方「立即重連」重新核對");
+                    renderMainScreen();
                 }
             }
         });
@@ -766,16 +768,15 @@ public class ClientMainActivity extends Activity {
                     if (!bgRunning.get()) return;
                     if (!offline && (System.currentTimeMillis() - lastOkTs) < 3000L) continue;
                     try {
-                        JSONObject r = api.ping();
+                        api.ping();
                         lastOkTs = System.currentTimeMillis();
                         pingFails = 0;
-                        long rev = r.optLong("rev", lastSyncRev);
-                        if (rev > lastSyncRev) lastSyncRev = rev;
                         if (offline) {
                             offline = false;
                             refreshInfoBg();
                             ui.post(new Runnable() {
                                 @Override public void run() {
+                                    if (isUiDead()) return;
                                     toast("已恢復與 NB55 主機連線");
                                     renderMainScreen();
                                 }
@@ -815,24 +816,23 @@ public class ClientMainActivity extends Activity {
                         backoff = 1000L;
                         lastOkTs = System.currentTimeMillis();
                         long rev = r.optLong("rev", lastSyncRev);
-                        if (rev > lastSyncRev) lastSyncRev = rev;
+                        if (rev > 0L) lastSyncRev = rev;
                         if (r.optBoolean("changed", false) && r.has("info")) {
                             final JSONObject updated = r.optJSONObject("info");
                             final int flags = r.optInt("flags", 0);
                             ui.post(new Runnable() {
                                 @Override public void run() {
+                                    if (isUiDead()) return;
+                                    boolean typing = (getCurrentFocus() instanceof EditText);
                                     if (updated != null) {
                                         applyInfo(updated);
-                                        if (activeTab == TAB_CHECKOUT && liveBadgeTextInDialog == null) {
+                                        if (activeTab == TAB_CHECKOUT && !submittingCheckout && !typing) {
                                             renderMainScreen();
                                         }
                                     }
-                                    if ((flags & 19) != 0) {
-                                        boolean typing = (getCurrentFocus() instanceof EditText);
-                                        if (!typing) {
-                                            if (activeTab == TAB_ORDERS) loadOrdersBg();
-                                            else if (activeTab == TAB_REPORT) loadReportBg();
-                                        }
+                                    if ((flags & 19) != 0 && !typing) {
+                                        if (activeTab == TAB_ORDERS) loadOrdersBg();
+                                        else if (activeTab == TAB_REPORT) loadReportBg();
                                     }
                                 }
                             });
@@ -947,7 +947,7 @@ public class ClientMainActivity extends Activity {
     private void applyInfo(JSONObject info) {
         this.infoJson = info;
         long rev = info.optLong("rev", 0L);
-        if (rev > lastSyncRev) lastSyncRev = rev;
+        if (rev > 0L) lastSyncRev = rev;
         JSONArray cats = info.optJSONArray("catalog");
         if (cats != null && cats.length() > 0) {
             boolean found = false;
@@ -1053,7 +1053,8 @@ public class ClientMainActivity extends Activity {
                                 couponCode = ""; couponLabel = ""; couponDiscount = 0;
                             }
                             if (afterUpdate != null) afterUpdate.run();
-                            if (liveBadgeTextInDialog == null && activeTab == TAB_CHECKOUT) renderMainScreen();
+                            if (isUiDead()) return;
+                            if (activeTab == TAB_CHECKOUT && !submittingCheckout) renderMainScreen();
                         }
                     });
                 } catch (Exception ignored) {}
@@ -1184,6 +1185,7 @@ public class ClientMainActivity extends Activity {
     // ---------- Main Shell (Topbar + Active Tab + Bottom Nav) ----------
 
     private void renderMainScreen() {
+        if (isUiDead()) return;
         discoveredHostsContainer = null;
         if (activeTab == TAB_CHECKOUT && checkoutScrollView != null) {
             checkoutScrollY = checkoutScrollView.getScrollY();
@@ -1825,7 +1827,7 @@ public class ClientMainActivity extends Activity {
         }
         if (!soldOut) {
             tapArea.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { addToCart(it); }
+                @Override public void onClick(View v) { if (!submittingCheckout) addToCart(it); }
             });
         }
         card.addView(tapArea);
@@ -1843,7 +1845,7 @@ public class ClientMainActivity extends Activity {
             minus.setGravity(Gravity.CENTER);
             minus.setPadding(0, dp(6), 0, dp(6));
             minus.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { updateCartQty(key, -1); }
+                @Override public void onClick(View v) { if (!submittingCheckout) updateCartQty(key, -1); }
             });
 
             TextView qtyTv = tv(String.valueOf(inQty), 13, C_TEXT, true);
@@ -1853,7 +1855,7 @@ public class ClientMainActivity extends Activity {
             plus.setGravity(Gravity.CENTER);
             plus.setPadding(0, dp(6), 0, dp(6));
             plus.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { addToCart(it); }
+                @Override public void onClick(View v) { if (!submittingCheckout) addToCart(it); }
             });
 
             step.addView(minus, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -2266,6 +2268,14 @@ public class ClientMainActivity extends Activity {
         if (activeClientOrderId.isEmpty()) {
             activeClientOrderId = "AND-" + UUID.randomUUID().toString().substring(0, 12);
         }
+        final String snapOrderId = activeClientOrderId;
+        final String snapMethod = paymentMethod;
+        final String snapCoupon = couponCode;
+        final String snapNote = orderNote;
+        final String snapBadge = badgeUid;
+        final String snapTerminal = terminalName;
+        final String snapPrinter = printerTarget;
+        final String snapRef = paymentRef;
         final JSONArray linesArr = new JSONArray();
         try {
             for (CartLine l : cart) {
@@ -2281,8 +2291,8 @@ public class ClientMainActivity extends Activity {
             @Override public void run() {
                 try {
                     final JSONObject res = api.checkout(
-                            linesArr, paymentMethod, couponCode, paid, orderNote,
-                            activeClientOrderId, badgeUid, terminalName, printerTarget, paymentRef);
+                            linesArr, snapMethod, snapCoupon, paid, snapNote,
+                            snapOrderId, snapBadge, snapTerminal, snapPrinter, snapRef);
                     lastOkTs = System.currentTimeMillis();
                     ui.post(new Runnable() {
                         @Override public void run() {
@@ -4212,7 +4222,12 @@ public class ClientMainActivity extends Activity {
         return out;
     }
 
+    private boolean isUiDead() {
+        return isFinishing() || isDestroyed();
+    }
+
     private void toast(String msg) {
+        if (isUiDead()) return;
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
     }
 

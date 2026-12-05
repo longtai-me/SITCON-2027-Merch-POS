@@ -87,9 +87,13 @@ public class PosApiClient {
         if (!newHost.equalsIgnoreCase(this.pinnedHost) || !norm.equals(this.baseUrl)) {
             cookies.clear();
         }
+        String normFp = normalizeFingerprint(fingerprint);
+        if (fingerprint != null && !fingerprint.trim().isEmpty() && normFp.isEmpty()) {
+            throw new IllegalArgumentException("TLS 指紋格式無效（須為 64 碼 SHA-256 十六進位字元）");
+        }
         this.baseUrl = norm;
         this.pinnedHost = newHost;
-        this.pinnedFp = normalizeFingerprint(fingerprint);
+        this.pinnedFp = normFp;
     }
 
     public String getBaseUrl() {
@@ -362,7 +366,7 @@ public class PosApiClient {
                     .put("printerTarget", printerTarget)
                     .put("paymentRef", paymentRef)
                     .put("transferAccount", paymentRef);
-            return requestJson("POST", "/api/checkout", j, 6000, 18000, true);
+            return requestJson("POST", "/api/checkout", j, 6000, 18000, false);
         } catch (IOException e) { throw e; } catch (Exception e) { throw new IOException(e); }
     }
 

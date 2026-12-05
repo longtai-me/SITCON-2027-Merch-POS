@@ -548,19 +548,31 @@ public class Db extends SQLiteOpenHelper {
 
     public synchronized String nextNo(String prefix) {
         String safePrefix = sanitizePrefix(prefix);
+        String head = safePrefix + "-";
         String escaped = escapeLike(safePrefix);
         Cursor c = getReadableDatabase().rawQuery(
-                "SELECT no FROM merch_order WHERE no LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 1",
+                "SELECT no FROM merch_order WHERE no LIKE ? ESCAPE '\\'",
                 new String[]{escaped + "-%"});
-        int n = 0;
+        int maxN = 0;
         try {
-            if (c.moveToFirst()) {
+            while (c.moveToNext()) {
                 String s = c.getString(0);
-                n = Integer.parseInt(s.substring(s.lastIndexOf('-') + 1));
+                if (s == null || !s.startsWith(head)) continue;
+                String tail = s.substring(head.length());
+                if (tail.length() == 0) continue;
+                boolean allDigits = true;
+                for (int i = 0; i < tail.length(); i++) {
+                    char ch = tail.charAt(i);
+                    if (ch < '0' || ch > '9') { allDigits = false; break; }
+                }
+                if (!allDigits) continue;
+                try {
+                    int val = Integer.parseInt(tail);
+                    if (val > maxN) maxN = val;
+                } catch (Exception ignored) {}
             }
-        } catch (Exception ignored) {
         } finally { c.close(); }
-        return String.format(Locale.US, "%s-%04d", safePrefix, n + 1);
+        return String.format(Locale.US, "%s-%04d", safePrefix, maxN + 1);
     }
 
     public static String sanitizePrefix(String raw) {

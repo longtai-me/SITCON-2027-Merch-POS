@@ -33,7 +33,10 @@ final class LANHostBrowser: NSObject, ObservableObject {
         hosts = []
         isSearching = true
 
-        // 1. Start Bonjour/mDNS in parallel (provides friendly name, custom port & version)
+        // 1. Recreate NetServiceBrowser so rescanning never hits -72003
+        browser.delegate = nil
+        browser = NetServiceBrowser()
+        browser.delegate = self
         browser.searchForServices(ofType: "_sitconpos._tcp.", inDomain: "local.")
 
         // 2. Run ultra-fast parallel TCP port probe (last-known IP + gateway + /24 subnet in ~0.35s)
@@ -212,6 +215,7 @@ final class LANHostBrowser: NSObject, ObservableObject {
         var immediateHits: [(String, Int)] = []
 
         for (ip, port) in targets {
+            guard port >= 1 && port <= 65535 else { continue }
             let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
             guard fd >= 0 else { continue }
 
@@ -376,13 +380,10 @@ extension LANHostBrowser: NetServiceDelegate {
         let name = sender.name
         let port = sender.port > 0 ? sender.port : POSAPIClient.defaultPort
         let ip = sender.addresses.flatMap { LANHostBrowser.extractIPv4(from: $0) }
-        var isTLS = true
+        let isTLS = true
         var ver = ""
         if let txtData = sender.txtRecordData() {
             let dict = NetService.dictionary(fromTXTRecord: txtData)
-            if let tlsBytes = dict["tls"], let s = String(data: tlsBytes, encoding: .utf8) {
-                isTLS = (s != "0")
-            }
             if let verBytes = dict["ver"], let s = String(data: verBytes, encoding: .utf8) {
                 ver = s
             }

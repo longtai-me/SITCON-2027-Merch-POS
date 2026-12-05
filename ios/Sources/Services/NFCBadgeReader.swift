@@ -102,13 +102,13 @@ extension NFCBadgeReader: NFCTagReaderSessionDelegate {
             }
             let hex = data.map { String(format: "%02X", $0) }.joined()
             session.alertMessage = "已讀取名牌：\(hex)"
-            session.invalidate()
             Task { @MainActor in
+                let resultCallback = self.onUIDScanned
                 self.isScanning = false
                 self.session = nil
-                let resultCallback = self.onUIDScanned
                 self.onUIDScanned = nil
                 self.onScanError = nil
+                session.invalidate()
                 resultCallback?(hex)
             }
         }

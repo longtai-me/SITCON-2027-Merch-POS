@@ -95,6 +95,15 @@ public class MainActivity extends Activity {
     final ExecutorService io = Executors.newSingleThreadExecutor();
     final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     Runnable pendingBtAction;
+    AlertDialog activeDialog;
+
+    AlertDialog trackDialog(AlertDialog d) {
+        if (activeDialog != null && activeDialog.isShowing()) {
+            try { activeDialog.dismiss(); } catch (Exception ignored) {}
+        }
+        activeDialog = d;
+        return d;
+    }
 
     FrameLayout content;
     LinearLayout tabBar;
@@ -547,7 +556,13 @@ public class MainActivity extends Activity {
         curTab = 5;
         currentStaff = null;
         core.setCurrentStaff(null);
+        if (activeDialog != null && activeDialog.isShowing()) {
+            try { activeDialog.dismiss(); } catch (Exception ignored) {}
+        }
+        activeDialog = null;
         webHostCardRefresher = null;
+        settingsSyncRefresher = null;
+        pendingBtAction = null;
         uiHandler.removeCallbacks(webHostPollTick);
         uiHandler.removeCallbacks(idleLockTick);
         tabBar.setVisibility(View.GONE);
@@ -1108,10 +1123,14 @@ public class MainActivity extends Activity {
         updateChangeDisplay();
     }
 
-    String curCatName() { return categories.isEmpty() ? "紀念品" : categories.get(curCat).name; }
+    String curCatName() {
+        if (curCat == categories.size() && !extras.isEmpty()) return "其他";
+        return categories.isEmpty() ? "紀念品" : categories.get(Math.min(curCat, categories.size() - 1)).name;
+    }
 
     void rebuildChips() {
         chipRow.removeAllViews();
+        if (curCat > categories.size() || (curCat == categories.size() && extras.isEmpty())) curCat = 0;
         for (int i = 0; i < categories.size(); i++) {
             final int idx = i;
             AppCore.Category c = categories.get(i);
@@ -1127,6 +1146,20 @@ public class MainActivity extends Activity {
             b.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { curCat = idx; rebuildChips(); rebuildItems(); } });
             chipRow.addView(b, mlp(-2, dp(36), 0, 0, dp(8), 0));
         }
+        if (!extras.isEmpty()) {
+            int extraQty = 0;
+            for (Db.Line l : extras) extraQty += l.qty;
+            final int extraIdx = categories.size();
+            boolean on = curCat == extraIdx;
+            Button bEx = flatButton(extraQty > 0 ? "其他 · " + extraQty : "其他");
+            bEx.setBackground(round(on ? INK : SURFACE, 999, on ? 0 : BORDER));
+            bEx.setTextColor(on ? Color.WHITE : INK2);
+            bEx.setTypeface(Typeface.DEFAULT, on ? Typeface.BOLD : Typeface.NORMAL);
+            bEx.setTextSize(13f);
+            bEx.setPadding(dp(14), 0, dp(14), 0);
+            bEx.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { curCat = extraIdx; rebuildChips(); rebuildItems(); } });
+            chipRow.addView(bEx, mlp(-2, dp(36), 0, 0, dp(8), 0));
+        }
         Button addOther = flatButton("＋ 其他");
         addOther.setTextSize(13f);
         addOther.setTextColor(INK);
@@ -1139,18 +1172,24 @@ public class MainActivity extends Activity {
 
     void rebuildItems() {
         itemList.removeAllViews();
+        if (curCat > categories.size() || (curCat == categories.size() && extras.isEmpty())) curCat = 0;
         List<Db.Line> displayItems = new ArrayList<Db.Line>();
         List<Boolean> displayExtra = new ArrayList<Boolean>();
-        if (!categories.isEmpty()) {
+        if (curCat == categories.size() && !extras.isEmpty()) {
+            for (Db.Line it : extras) {
+                displayItems.add(it);
+                displayExtra.add(Boolean.TRUE);
+            }
+        } else if (!categories.isEmpty()) {
             for (Db.Line it : categories.get(curCat).items) {
                 displayItems.add(it);
                 displayExtra.add(Boolean.FALSE);
             }
-        }
-        for (Db.Line it : extras) {
-            if (it.cat.equals(curCatName())) {
-                displayItems.add(it);
-                displayExtra.add(Boolean.TRUE);
+            for (Db.Line it : extras) {
+                if (it.cat.equals(curCatName())) {
+                    displayItems.add(it);
+                    displayExtra.add(Boolean.TRUE);
+                }
             }
         }
         if (displayItems.isEmpty()) {
@@ -1284,7 +1323,8 @@ public class MainActivity extends Activity {
                     int price = AppCore.toInt(ps);
                     if (name.length() == 0 || ps.length() == 0 || price < 0) { toast("請輸入商品名稱與金額"); return; }
                     extras.add(new Db.Line("其他", name, price, 1));
-                    rebuildItems(); rebuildChips();
+                    curCat = categories.size();
+                    rebuildChips(); rebuildItems();
                 }}).setNegativeButton("取消", null).show();
     }
 
@@ -1461,16 +1501,19 @@ public class MainActivity extends Activity {
 
         final String orderKey = "nb55-" + core.randomHex(8);
         final String badgeUidSnap = pendingAttendeeBadgeUid;
+        final String couponSnap = appliedCouponCode;
+        final String methodSnap = method;
         final boolean[] submitted = {false};
-        new AlertDialog.Builder(this).setTitle("確認結帳").setMessage(sb)
+        trackDialog(new AlertDialog.Builder(this).setTitle("確認結帳").setMessage(sb)
                 .setPositiveButton("確認並列印", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int w) {
+                        if (currentStaff == null) { toast("已逾時鎖定，請重新感應卡片登入"); return; }
                         if (submitted[0]) return;
                         submitted[0] = true;
                         AppCore.CheckoutOutcome outcome;
                         try {
-                            int paidArg = "現金".equals(method) && etPaid.getText().toString().trim().length() > 0 ? finalPaid : 0;
-                            outcome = core.createOrderAtomic(lines, method, appliedCouponCode, paidArg,
+                            int paidArg = "現金".equals(methodSnap) && etPaid.getText().toString().trim().length() > 0 ? finalPaid : 0;
+                            outcome = core.createOrderAtomic(lines, methodSnap, couponSnap, paidArg,
                                     etNote.getText().toString().trim(), staffName(), false, orderKey, badgeUidSnap,
                                     core.currentShift(), core.nb55TerminalName(), transferAcct);
                         } catch (Exception e) {
@@ -1485,7 +1528,7 @@ public class MainActivity extends Activity {
                         if (!outcome.deduplicated) printOrder(outcome.order, false);
                     }
                 })
-                .setNegativeButton("返回修改", null).show();
+                .setNegativeButton("返回修改", null).create()).show();
     }
 
     void clearCheckoutForm() {
@@ -1548,9 +1591,10 @@ public class MainActivity extends Activity {
         io.submit(new Runnable() { public void run() {
             final String label = o.voided ? "作廢單" : (reprint ? "收執聯・補印" : "收執聯");
             try {
-                int rc = core.printOrder(o, label, core.footer());
-                final String note1 = printer.consumeLastPrintNote();
-                final String via1 = printer.getLastPrintedVia();
+                Printer.PrintResult pr1 = core.printOrderAtomic(o, label, core.footer(), null);
+                int rc = pr1.rc;
+                final String note1 = pr1.note;
+                final String via1 = pr1.via;
                 if (rc != 0) {
                     final String err = Printer.explain(rc);
                     runOnUiThread(new Runnable() { public void run() { showPrintRetryDialog(o, label, core.footer(), err, stub); } });
@@ -1560,9 +1604,10 @@ public class MainActivity extends Activity {
                     if (printer.isSplitTarget(via1, printer.effectiveStubMode())) {
                         // 收執聯與存根聯分別在不同機器印出：立刻連續印出存根聯，免等撕紙！
                         try {
-                            int rc2 = core.printOrder(o, "存根聯", "");
-                            String note2 = printer.consumeLastPrintNote();
-                            String via2 = printer.getLastPrintedVia();
+                            Printer.PrintResult pr2 = core.printOrderAtomic(o, "存根聯", "", null);
+                            int rc2 = pr2.rc;
+                            String note2 = pr2.note;
+                            String via2 = pr2.via;
                             if (rc2 == 0) {
                                 final String okMsg = "已分機列印 " + o.no + "（收執聯：" + Printer.viaLabel(via1) + "／存根聯：" + Printer.viaLabel(via2) + "）" + note1 + note2;
                                 runOnUiThread(new Runnable() { public void run() { toast(okMsg); } });
@@ -1747,19 +1792,7 @@ public class MainActivity extends Activity {
         if (!o.voided) {
             Button btnStub = secondaryButton("補印存根聯");
             btnStub.setTextSize(13f);
-            btnStub.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-                if (printer.needsBtPermission(true) && !ensureBtPerm(new Runnable() { public void run() { orderActions(o, query); } })) return;
-                toast("補印存根聯中…");
-                io.submit(new Runnable() { public void run() {
-                    try {
-                        int rc = core.printOrder(o, "存根聯", "");
-                        final String msg = rc == 0 ? ("已補印存根聯 " + o.no) : ("存根聯列印失敗：" + Printer.explain(rc));
-                        runOnUiThread(new Runnable() { public void run() { toast(msg); } });
-                    } catch (final Exception e) {
-                        runOnUiThread(new Runnable() { public void run() { toast("存根聯列印失敗：" + e.getMessage()); } });
-                    }
-                }});
-            }});
+            btnStub.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { printStubOnly(o); } });
             box.addView(btnStub, mlp(-2, dp(36), 0, dp(8), 0, dp(6)));
         }
 
@@ -1770,11 +1803,16 @@ public class MainActivity extends Activity {
         box.addView(iv, mlp(-1, -2, 0, dp(6), 0, 0));
 
         final Bitmap[] previewHolder = new Bitmap[1];
+        final boolean[] dismissed = {false};
         io.submit(new Runnable() { public void run() {
             try {
                 final Bitmap bmp = ReceiptRenderer.render(o, o.voided ? "作廢單" : "收執聯", "SITCON 2027 紀念品", core.footer(), logoBw, core.testWatermarkEnabled(), printer.getDensity());
-                previewHolder[0] = bmp;
                 runOnUiThread(new Runnable() { public void run() {
+                    if (dismissed[0] || isFinishing() || isDestroyed()) {
+                        if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+                        return;
+                    }
+                    previewHolder[0] = bmp;
                     if (bmp != null && !bmp.isRecycled()) iv.setImageBitmap(bmp);
                 }});
             } catch (Exception ignored) {}
@@ -1784,17 +1822,24 @@ public class MainActivity extends Activity {
                 .setTitle("訂單明細與收據預覽")
                 .setView(sv)
                 .setPositiveButton(o.voided ? "補印作廢單" : "補印收執聯", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface d, int w) { printOrder(o, true); }
+                    public void onClick(DialogInterface d, int w) {
+                        if (currentStaff == null) { toast("請先登入"); return; }
+                        printOrder(o, true);
+                    }
                 })
                 .setNegativeButton("關閉", null);
         if (canVoid) {
             b.setNeutralButton("作廢訂單", new DialogInterface.OnClickListener() {
-                public void onClick(DialogInterface d, int w) { voidDialog(o, query); }
+                public void onClick(DialogInterface d, int w) {
+                    if (!isAdminStaff()) { toast("權限不足"); return; }
+                    voidDialog(o, query);
+                }
             });
         }
-        AlertDialog dlg = b.create();
+        AlertDialog dlg = trackDialog(b.create());
         dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override public void onDismiss(DialogInterface dialog) {
+                dismissed[0] = true;
                 iv.setImageDrawable(null);
                 if (previewHolder[0] != null && !previewHolder[0].isRecycled()) {
                     previewHolder[0].recycle();
@@ -1805,21 +1850,41 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
+    void printStubOnly(final Db.Order o) {
+        if (currentStaff == null) { toast("請先登入"); return; }
+        String sm = printer.effectiveStubMode();
+        boolean needBt = Printer.MODE_BT.equals(sm) || Printer.MODE_AUTO.equals(sm);
+        if (needBt && !ensureBtPerm(new Runnable() { public void run() { printStubOnly(o); } })) return;
+        toast("補印存根聯中…");
+        io.submit(new Runnable() { public void run() {
+            try {
+                Printer.PrintResult pr = core.printOrderAtomic(o, "存根聯", "", null);
+                final String msg = pr.rc == 0 ? ("已補印存根聯 " + o.no + pr.note) : ("存根聯列印失敗：" + Printer.explain(pr.rc));
+                runOnUiThread(new Runnable() { public void run() { toast(msg); } });
+            } catch (final Exception e) {
+                runOnUiThread(new Runnable() { public void run() { toast("存根聯列印失敗：" + e.getMessage()); } });
+            }
+        }});
+    }
+
     void voidDialog(final Db.Order o, final String query) {
+        if (!isAdminStaff()) { toast("權限不足"); return; }
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(8), dp(20), 0);
         final EditText reason = field(box, "作廢原因", "選填", InputType.TYPE_CLASS_TEXT);
-        new AlertDialog.Builder(this).setTitle("作廢 " + o.no + "？")
+        trackDialog(new AlertDialog.Builder(this).setTitle("作廢 " + o.no + "？")
                 .setMessage("作廢後將歸還庫存與折扣碼次數。")
                 .setView(box)
                 .setPositiveButton("作廢並列印", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+                    if (!isAdminStaff()) { toast("權限不足"); return; }
                     doVoid(o, reason.getText().toString().trim(), true, query);
                 }})
                 .setNeutralButton("只作廢", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+                    if (!isAdminStaff()) { toast("權限不足"); return; }
                     doVoid(o, reason.getText().toString().trim(), false, query);
                 }})
-                .setNegativeButton("取消", null).show();
+                .setNegativeButton("取消", null).create()).show();
     }
 
     void doVoid(Db.Order o, String reason, boolean print, String query) {

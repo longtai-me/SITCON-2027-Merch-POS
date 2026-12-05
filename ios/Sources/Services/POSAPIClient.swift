@@ -45,6 +45,9 @@ final class POSAPIClient {
         guard let url = URL(string: normalized), let host = url.host, !host.isEmpty else {
             throw POSAPIError.invalidBaseURL
         }
+        guard url.scheme?.lowercased() == "https" else {
+            throw POSAPIError.networkError("本收銀端僅支援 HTTPS 加密連線，請改用 https://")
+        }
         stateLock.lock()
         self.baseURL = url
         self.currentHost = host
@@ -117,7 +120,7 @@ final class POSAPIClient {
         session = newMain
         mainDelegate = newDel
         stateLock.unlock()
-        oldMain?.invalidateAndCancel()
+        oldMain?.finishTasksAndInvalidate()
     }
 
     func resetSessions() {

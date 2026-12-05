@@ -336,8 +336,15 @@ final class POSStore: ObservableObject {
         } catch POSAPIError.untrustedCertificate(let certInfo) {
             isOffline = true
             pendingCertPrompt = certInfo
-        } catch let POSAPIError.httpError(_, _, needPin, needWebLogin, _) {
-            handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
+        } catch let POSAPIError.httpError(_, msg, needPin, needWebLogin, _) {
+            if needPin || needWebLogin {
+                handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
+            } else {
+                isOffline = true
+                startHeartbeat()
+                startSyncLoop()
+                if !silent { showToast(msg, isError: true) }
+            }
         } catch {
             isOffline = true
             if !silent {
@@ -594,9 +601,6 @@ final class POSStore: ObservableObject {
                     let pingRes = try await self.api.ping()
                     let wasOffline = self.isOffline
                     self.markRequestSucceeded()
-                    if let rev = pingRes.rev, rev > self.lastSyncRev {
-                        self.lastSyncRev = rev
-                    }
                     if wasOffline {
                         await self.refreshInfo()
                     }
@@ -669,7 +673,6 @@ final class POSStore: ObservableObject {
 
     private func handleSessionExpired(needPin: Bool, needWebLogin: Bool) {
         stopBackgroundLoops()
-        updateIdleTimer()
         if needPin {
             authStage = .pinRequired
             showToast("請重新輸入網頁存取碼", isError: true)
@@ -677,6 +680,7 @@ final class POSStore: ObservableObject {
             authStage = .connect
             showToast("連線已登出，請重新核准登入", isError: true)
         }
+        updateIdleTimer()
     }
 
     func refreshInfo() async {
@@ -691,7 +695,9 @@ final class POSStore: ObservableObject {
         } catch POSAPIError.untrustedCertificate(let certInfo) {
             pendingCertPrompt = certInfo
         } catch let POSAPIError.httpError(_, _, needPin, needWebLogin, _) {
-            handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
+            if needPin || needWebLogin {
+                handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
+            }
         } catch {
             // Silent on background refresh
         }
@@ -843,9 +849,14 @@ final class POSStore: ObservableObject {
             ))
         }
         if updatedCart != cart {
+            let orderPayloadChanged = updatedCart.count != cart.count || zip(updatedCart, cart).contains { a, b in
+                a.key != b.key || a.qty != b.qty || a.price != b.price
+            }
             cart = updatedCart
-            invalidateActiveOrderId()
-            revalidateCouponIfNeeded()
+            if orderPayloadChanged {
+                invalidateActiveOrderId()
+                revalidateCouponIfNeeded()
+            }
         }
         if !adjustedMessages.isEmpty {
             showToast(adjustedMessages.joined(separator: "；"), isError: true)
@@ -895,12 +906,20 @@ final class POSStore: ObservableObject {
         }
         couponRevalidateTask = Task { [weak self] in
             guard let self else { return }
-            if let res = try? await self.api.checkCoupon(code: code, subtotal: subtotal), !Task.isCancelled {
+            do {
+                let res = try await self.api.checkCoupon(code: code, subtotal: subtotal)
+                guard !Task.isCancelled else { return }
                 if res.ok && self.cartSubtotal == subtotal {
                     self.appliedCoupon = res
                 } else if !res.ok {
                     self.appliedCoupon = nil
                 }
+            } catch let POSAPIError.httpError(code, _, _, _, _) {
+                if !Task.isCancelled && (code == 400 || code == 404) {
+                    self.appliedCoupon = nil
+                }
+            } catch {
+                // Keep current coupon on transient network error
             }
         }
     }

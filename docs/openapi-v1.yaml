@@ -484,9 +484,9 @@ components:
   schemas:
     OrderStats:
       type: object
+      description: 唯讀營收摘要（安全隔離：不包含即時現金持有量）
       properties:
         total: { type: integer }
-        cash: { type: integer }
         count: { type: integer }
     InventoryItem:
       type: object
