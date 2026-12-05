@@ -1404,8 +1404,8 @@ dialog::backdrop {
                 <input id="s-nb55-terminal" class="input" type="text" placeholder="NB55-主機">
               </div>
               <div class="field">
-                <label for="s-shifts">班別清單（每行一個）</label>
-                <textarea id="s-shifts" class="textarea" rows="3" placeholder="早班&#10;午班&#10;晚班"></textarea>
+                <label for="s-shifts">班別清單（每行一個，交班自動無限延伸）</label>
+                <textarea id="s-shifts" class="textarea" rows="3" placeholder="班A&#10;班B&#10;班C"></textarea>
               </div>
             </div>
 
@@ -1594,6 +1594,20 @@ dialog::backdrop {
   <div class="dlg-bd"><div id="restock-list"></div></div>
   <div class="dlg-ft">
     <button type="button" class="btn btn-ghost" data-close-dlg="dlg-restock">關閉</button>
+  </div>
+</dialog>
+
+<dialog id="dlg-handover" closedby="closerequest" aria-labelledby="dlg-handover-title">
+  <div class="dlg-hd">
+    <h1 id="dlg-handover-title">報表已列印，是否交班？</h1>
+    <button type="button" class="btn btn-sm btn-ghost" data-close-dlg="dlg-handover" aria-label="關閉">✕</button>
+  </div>
+  <div class="dlg-bd">
+    <p id="handover-desc" style="margin:0;line-height:1.6;"></p>
+  </div>
+  <div class="dlg-ft">
+    <button type="button" class="btn btn-ghost" data-close-dlg="dlg-handover">先不交班</button>
+    <button id="btn-handover-confirm" type="button" class="btn btn-primary" autofocus>確認交班</button>
   </div>
 </dialog>
 
@@ -2388,7 +2402,7 @@ dialog::backdrop {
   }
 
   function updateShiftTerminalPills() {
-    const curShift = (state.info && state.info.currentShift) || '早班';
+    const curShift = (state.info && state.info.currentShift) || '班A';
     const ts = $('top-shift');
     if (ts) ts.textContent = `班別：${curShift}`;
     const tt = $('top-terminal');
@@ -2408,14 +2422,16 @@ dialog::backdrop {
   });
 
   $('top-shift').addEventListener('click', async () => {
-    const cur = (state.info && state.info.currentShift) || '早班';
+    const cur = (state.info && state.info.currentShift) || '班A';
     if (!isAdmin()) {
       toast(`目前班別：${cur}（切換班別須由管理員操作）`);
       return;
     }
+    const nextAuto = (state.info && state.info.nextShift) || '';
     const list = (state.info && Array.isArray(state.info.availableShifts) && state.info.availableShifts.length)
-      ? state.info.availableShifts : ['早班', '午班', '晚班'];
-    const next = prompt(`切換目前班別（同步所有收銀台）\n可選：${list.join(' / ')}`, cur);
+      ? state.info.availableShifts.slice() : ['班A', '班B', '班C'];
+    if (nextAuto && !list.includes(nextAuto)) list.push(nextAuto);
+    const next = prompt(`切換目前班別（同步所有收銀台，可任意自訂或往後延伸）\n建議：${list.join(' / ')}`, nextAuto || cur);
     if (next === null) return;
     const clean = next.trim().slice(0, 24);
     if (!clean || clean === cur) return;
@@ -2577,7 +2593,7 @@ dialog::backdrop {
     if (normBadge) {
       html += `<div class="sum-row"><span>會眾名牌</span><span class="mono">NTAG ****${esc(normBadge.slice(-4))}</span></div>`;
     }
-    const curShift = (state.info && state.info.currentShift) || '早班';
+    const curShift = (state.info && state.info.currentShift) || '班A';
     html += `<div class="sum-row"><span>班別 / 收銀台</span><span>${esc(curShift)} · ${esc(state.terminalName)}</span></div>`;
     if (note) html += `<div class="sum-row"><span>備註</span><span>${esc(note)}</span></div>`;
     html += '</div>';
@@ -2952,8 +2968,33 @@ dialog::backdrop {
       }
     });
     if (data.printer) updatePrinterUI(data.printer);
-    if (!data.ok) toast(data.error || '報表列印失敗', true);
-    else toast(data.message || '報表已列印');
+    if (!data.ok) { toast(data.error || '報表列印失敗', true); return; }
+    toast(data.message || '報表已列印');
+    const curSh = data.currentShift || (state.info && state.info.currentShift) || '班A';
+    const nextSh = data.nextShift || (state.info && state.info.nextShift) || '班B';
+    $('handover-desc').textContent = `目前班別為「${curSh}」。確認交班後，所有收銀台將自動切換為「${nextSh}」。`;
+    $('btn-handover-confirm').textContent = `確認交班（切至 ${nextSh}）`;
+    $('dlg-handover').showModal();
+    requestAnimationFrame(() => $('btn-handover-confirm').focus());
+  });
+
+  $('btn-handover-confirm').addEventListener('click', async () => {
+    const btn = $('btn-handover-confirm');
+    btn.disabled = true;
+    try {
+      const { data } = await api('/api/shift/handover', { method: 'POST', json: {} });
+      $('dlg-handover').close();
+      if (!data.ok) { toast(data.error || '交班切換失敗', true); return; }
+      if (data.info) applyInfo(data.info, false);
+      if (data.currentShift) state.repShift = data.currentShift;
+      toast(`✓ ${data.message || '已完成交班'}`);
+      if (state.tab === 'report') loadReport();
+    } catch (_) {
+      $('dlg-handover').close();
+      toast('交班切換失敗（連線中斷）', true);
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   async function loadReport(preserveInputs = false) {
@@ -3026,8 +3067,10 @@ dialog::backdrop {
     $('rep-by-cat').innerHTML = catHtml.length ? catHtml.join('') : emptyLi;
     $('rep-voided').innerHTML = (data.voided || []).length
       ? data.voided.map((v) => {
-          const who = v.voidBy ? `（${v.voidBy}）` : '';
-          return `<li class="kv-item"><span><strong class="mono">${esc(v.no)}</strong>${esc(who)} ${esc(v.voidReason || '')}</span><span class="mono amt-void">$${fmt(v.total)}</span></li>`;
+          const vBy = (v.voidBy && v.voidBy.trim()) ? v.voidBy.trim() : '未記錄';
+          const shTag = v.shift ? `[${v.shift}] ` : '';
+          const reasonTxt = v.voidReason ? ` · 原因：${v.voidReason}` : '';
+          return `<li class="kv-item"><div><strong class="mono">${esc(shTag + v.no)}</strong><div class="card-sub" style="color:var(--danger);">作廢人員：${esc(vBy)}${esc(reasonTxt)}</div></div><span class="mono amt-void">$${fmt(v.total)}</span></li>`;
         }).join('')
       : '<li class="kv-item" style="color:var(--muted);">無</li>';
 
@@ -3079,7 +3122,7 @@ dialog::backdrop {
     if (!info) return;
     setInputSafe('s-prefix', info.prefix || 'S27', fromLiveSync);
     setInputSafe('s-nb55-terminal', info.nb55Terminal || 'NB55-主機', fromLiveSync);
-    setInputSafe('s-shifts', info.shiftsRaw || '早班\n午班\n晚班', fromLiveSync);
+    setInputSafe('s-shifts', info.shiftsRaw || '班A\n班B\n班C', fromLiveSync);
     setInputSafe('s-coupons', info.couponsRaw || '', fromLiveSync);
     setInputSafe('s-catalog', info.catalogRaw || '', fromLiveSync);
     setInputSafe('s-staff', info.staffRaw || '', fromLiveSync);

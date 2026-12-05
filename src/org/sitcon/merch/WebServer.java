@@ -1019,7 +1019,24 @@ public class WebServer {
                 sendJson(out, 200, new JSONObject()
                         .put("ok", true)
                         .put("currentShift", core.currentShift())
+                        .put("nextShift", core.nextShiftName(core.currentShift()))
                         .put("message", "已切換班別為：" + core.currentShift())
+                        .put("info", info));
+                return;
+            }
+
+            if ("POST".equals(req.method) && "/api/shift/handover".equals(req.path)) {
+                String prev = core.currentShift();
+                String next = core.handoverShift(session.name, req.clientIp);
+                JSONObject info = buildInfoJson();
+                info.put("needWebLogin", false);
+                info.put("webStaff", webStaffJson(session));
+                sendJson(out, 200, new JSONObject()
+                        .put("ok", true)
+                        .put("prevShift", prev)
+                        .put("currentShift", next)
+                        .put("nextShift", core.nextShiftName(next))
+                        .put("message", "已交班：" + prev + " → " + next)
                         .put("info", info));
                 return;
             }
@@ -1060,6 +1077,8 @@ public class WebServer {
                 if (rc != 0) sendJson(out, 500, errJson(Printer.explain(rc)));
                 else sendJson(out, 200, new JSONObject().put("ok", true)
                         .put("message", rep.title + "已列印" + note)
+                        .put("currentShift", core.currentShift())
+                        .put("nextShift", core.nextShiftName(core.currentShift()))
                         .put("printer", buildPrinterJson()));
                 return;
             }
@@ -2006,6 +2025,7 @@ public class WebServer {
                 .put("testWatermark", core.testWatermarkEnabled())
                 .put("cashFloat", core.cashFloat())
                 .put("currentShift", core.currentShift())
+                .put("nextShift", core.nextShiftName(core.currentShift()))
                 .put("shifts", new JSONArray(core.shiftList()))
                 .put("shiftsRaw", core.shiftsRaw())
                 .put("nb55Terminal", core.nb55TerminalName())

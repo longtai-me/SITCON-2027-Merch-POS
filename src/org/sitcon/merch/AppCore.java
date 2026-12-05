@@ -48,7 +48,7 @@ import javax.crypto.spec.SecretKeySpec;
  * 統一管理商品目錄（含庫存）、優惠券折扣碼、SQLite 訂單、結帳報表、B1 優先雙向容錯印表機與網頁主機。
  */
 public class AppCore {
-    public static final String APP_VERSION = "2.3.0";
+    public static final String APP_VERSION = "2.3.1";
     public static final String API_VERSION = "v1";
     public static final String ORG = "SITCON 2027 學生計算機年會 · 紀念品攤位";
     public static final String[] METHODS = {"現金", "LINE Pay", "轉帳", "其他"};
@@ -1120,7 +1120,7 @@ public class AppCore {
     // ---------- 班別與收銀台分帳設定 ----------
 
     public static String defaultShifts() {
-        return "早班\n午班\n晚班";
+        return "班A\n班B\n班C";
     }
 
     public String shiftsRaw() {
@@ -1136,9 +1136,9 @@ public class AppCore {
             if (t.length() > 0) set.add(t);
         }
         if (set.isEmpty()) {
-            set.add("早班");
-            set.add("午班");
-            set.add("晚班");
+            set.add("班A");
+            set.add("班B");
+            set.add("班C");
         }
         return new ArrayList<String>(set);
     }
@@ -1147,6 +1147,64 @@ public class AppCore {
         String s = sp.getString("current_shift", "");
         if (s != null && s.trim().length() > 0) return s.trim();
         return shiftList().get(0);
+    }
+
+    /** 將英文字母序號遞增（A→B ... Z→AA → AB），供班A/班B/班C... 無限延伸。 */
+    public static String incrementAlphaSuffix(String letters) {
+        if (letters == null || letters.length() == 0) return "A";
+        char[] arr = letters.toUpperCase(Locale.US).toCharArray();
+        for (int i = arr.length - 1; i >= 0; i--) {
+            if (arr[i] < 'Z') {
+                arr[i] = (char) (arr[i] + 1);
+                return new String(arr);
+            }
+            arr[i] = 'A';
+        }
+        return "A" + new String(arr);
+    }
+
+    /** 計算下一個班別名稱（優先走設定清單，超過上限時依 班A→班B→班C→...→班Z→班AA 自動無限延伸）。 */
+    public String nextShiftName(String currentRaw) {
+        String cur = (currentRaw == null || currentRaw.trim().length() == 0) ? currentShift() : currentRaw.trim();
+        List<String> preset = shiftList();
+        int idx = preset.indexOf(cur);
+        if (idx >= 0 && idx + 1 < preset.size()) {
+            return preset.get(idx + 1);
+        }
+        // 尾端為英文字母（如 班A、班B、班Z、ShiftA）→ 自動遞增（班C、班D...班AA）
+        int split = cur.length();
+        while (split > 0) {
+            char ch = cur.charAt(split - 1);
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) split--;
+            else break;
+        }
+        if (split < cur.length()) {
+            String prefix = cur.substring(0, split);
+            String nextAlpha = incrementAlphaSuffix(cur.substring(split));
+            String cand = prefix + nextAlpha;
+            return cand.length() > 24 ? cand.substring(0, 24) : cand;
+        }
+        // 含數字序號（如 第1班、班1）→ 數字 + 1
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^(.*?)(\\d+)(\\D*)$").matcher(cur);
+        if (m.matches()) {
+            try {
+                long num = Long.parseLong(m.group(2)) + 1L;
+                String cand = m.group(1) + num + m.group(3);
+                return cand.length() > 24 ? cand.substring(0, 24) : cand;
+            } catch (Exception ignored) {}
+        }
+        String fallback = cur + "2";
+        return fallback.length() > 24 ? fallback.substring(0, 24) : fallback;
+    }
+
+    /** 交班並自動切換至下一個班別，立即同步廣播至所有收銀台。 */
+    public synchronized String handoverShift(String actor, String source) {
+        String prev = currentShift();
+        String next = nextShiftName(prev);
+        sp.edit().putString("current_shift", next).apply();
+        audit(actor, source, "SHIFT_HANDOVER", prev + " → " + next + "（交班自動切換）");
+        notifyDataChanged(REV_SETTINGS);
+        return next;
     }
 
     public void setCurrentShift(String shiftRaw, String actor, String source) {
@@ -2187,10 +2245,17 @@ public class AppCore {
         }
         if (!r.voided.isEmpty()) {
             ops.add(new Object[]{"dash"});
-            ops.add(new Object[]{"left", "【作廢 " + r.voided.size() + " 筆】", 21});
+            ops.add(new Object[]{"left", "【作廢訂單 " + r.voided.size() + " 筆（合計 $" + ReceiptRenderer.fmt(r.voidTotal) + "）】", 20});
+            SimpleDateFormat vtf = new SimpleDateFormat("HH:mm", Locale.TAIWAN);
             for (Db.Order x : r.voided) {
-                String who = (x.voidBy != null && x.voidBy.length() > 0) ? ("/" + x.voidBy) : "";
-                ops.add(new Object[]{"kv", "  " + x.no + who + (x.voidReason.length() > 0 ? " " + x.voidReason : ""), "$" + ReceiptRenderer.fmt(x.total), 19, false});
+                String vBy = (x.voidBy != null && x.voidBy.trim().length() > 0) ? x.voidBy.trim() : "未記錄";
+                String vShift = (x.shift != null && x.shift.trim().length() > 0) ? ("[" + x.shift.trim() + "] ") : "";
+                ops.add(new Object[]{"kv", "  " + vShift + x.no + " " + vtf.format(new Date(x.ts)), "$" + ReceiptRenderer.fmt(x.total), 19, false});
+                StringBuilder vDetail = new StringBuilder("    作廢人員：").append(vBy);
+                if (x.voidReason != null && x.voidReason.trim().length() > 0) {
+                    vDetail.append(" · 原因：").append(x.voidReason.trim());
+                }
+                ops.add(new Object[]{"wrap", vDetail.toString(), 17});
             }
         }
         ops.add(new Object[]{"solid"});

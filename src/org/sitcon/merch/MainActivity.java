@@ -1027,13 +1027,16 @@ public class MainActivity extends Activity {
     }
 
     void showSwitchShiftDialog() {
-        final List<String> shifts = core.availableShifts();
+        final List<String> shifts = new ArrayList<String>(core.availableShifts());
         final String cur = core.currentShift();
+        final String nextAuto = core.nextShiftName(cur);
+        if (!shifts.contains(nextAuto)) shifts.add(nextAuto);
         String[] items = new String[shifts.size()];
         int checked = 0;
         for (int i = 0; i < shifts.size(); i++) {
-            items[i] = shifts.get(i);
-            if (shifts.get(i).equals(cur)) checked = i;
+            String s = shifts.get(i);
+            items[i] = s.equals(nextAuto) && !core.availableShifts().contains(s) ? ("＋ 下一班：" + s) : s;
+            if (s.equals(cur)) checked = i;
         }
         new AlertDialog.Builder(this)
                 .setTitle("切換目前班別（同步所有收銀台）")
@@ -1854,9 +1857,11 @@ public class MainActivity extends Activity {
             if (!r.voided.isEmpty()) {
                 LinearLayout cv = card(col, "作廢訂單（" + r.voided.size() + " 筆）");
                 for (Db.Order x : r.voided) {
-                    String meta = (x.voidBy != null && x.voidBy.length() > 0 ? x.voidBy : "")
-                            + (x.voidReason.length() > 0 ? ((x.voidBy != null && x.voidBy.length() > 0 ? " · " : "") + x.voidReason) : "");
-                    cv.addView(row3(x.no, meta, "$" + ReceiptRenderer.fmt(x.total), false));
+                    String vBy = (x.voidBy != null && x.voidBy.trim().length() > 0) ? x.voidBy.trim() : "未記錄";
+                    String meta = "作廢人員：" + vBy
+                            + (x.voidReason != null && x.voidReason.trim().length() > 0 ? (" · " + x.voidReason.trim()) : "");
+                    String noLbl = (x.shift != null && x.shift.trim().length() > 0 ? ("[" + x.shift.trim() + "] ") : "") + x.no;
+                    cv.addView(row3(noLbl, meta, "$" + ReceiptRenderer.fmt(x.total), false));
                 }
             }
         }
@@ -1896,14 +1901,39 @@ public class MainActivity extends Activity {
         toast("列印報表中…");
         io.submit(new Runnable() { public void run() {
             String msg;
+            boolean ok = false;
             try {
                 int rc = core.printReport(r, staffName(), openFloat, countedCash);
                 String note = printer.consumeLastPrintNote();
-                msg = rc == 0 ? ("報表已列印" + note) : Printer.explain(rc);
+                ok = (rc == 0);
+                msg = ok ? ("報表已列印" + note) : Printer.explain(rc);
             } catch (Exception e) { msg = "列印失敗：" + e.getMessage(); }
             final String m = msg;
-            runOnUiThread(new Runnable() { public void run() { toast(m); } });
+            final boolean printedOk = ok;
+            runOnUiThread(new Runnable() { public void run() {
+                toast(m);
+                if (printedOk && !isFinishing()) askHandoverShift();
+            }});
         }});
+    }
+
+    void askHandoverShift() {
+        final String cur = core.currentShift();
+        final String next = core.nextShiftName(cur);
+        new AlertDialog.Builder(this)
+                .setTitle("報表已列印，是否交班？")
+                .setMessage("目前班別為「" + cur + "」。\n確認交班後，所有收銀台將自動切換為「" + next + "」。")
+                .setPositiveButton("確認交班（切至 " + next + "）", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        String switched = core.handoverShift(staffName(), "NB55");
+                        repShift = switched;
+                        if (btnShiftPill != null) btnShiftPill.setText("班別：" + switched);
+                        toast("✓ 已交班：" + cur + " → " + switched);
+                        if (curTab == 4) showReport();
+                    }
+                })
+                .setNegativeButton("先不交班", null)
+                .show();
     }
 
     // ======================= 設定 =======================
@@ -2617,7 +2647,7 @@ public class MainActivity extends Activity {
         etPrefix.setText(core.prefix());
         final EditText etTerminal = field(c1, "本機收銀台名稱", "NB55-主機", InputType.TYPE_CLASS_TEXT);
         etTerminal.setText(core.nb55TerminalName());
-        final EditText etShifts = field(c1, "班別清單（每行一個）", "早班\n午班\n晚班", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        final EditText etShifts = field(c1, "班別清單（每行一個，交班自動無限延伸）", "班A\n班B\n班C", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         etShifts.setMinLines(3); etShifts.setGravity(Gravity.TOP);
         etShifts.setText(core.shiftsRaw());
 
