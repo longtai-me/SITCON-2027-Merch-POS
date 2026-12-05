@@ -353,6 +353,9 @@ final class POSStore: ObservableObject {
         api.updatePinnedFingerprint("")
         api.resetSessions()
         showToast("已清除綁定指紋，下次連線將重新核對")
+        if authStage == .authenticated {
+            Task { await reconnectNow(silent: true) }
+        }
     }
 
     func trustPendingCertificateAndRetry() async {
@@ -476,7 +479,8 @@ final class POSStore: ObservableObject {
                         return
                     }
                 } catch is CancellationError {
-                    return
+                    if Task.isCancelled { return }
+                    try? await Task.sleep(nanoseconds: 300_000_000)
                 } catch POSAPIError.untrustedCertificate(let certInfo) {
                     self.pendingCertPrompt = certInfo
                     self.authStage = .connect
@@ -597,7 +601,8 @@ final class POSStore: ObservableObject {
                         await self.refreshInfo()
                     }
                 } catch is CancellationError {
-                    return
+                    if Task.isCancelled { return }
+                    try? await Task.sleep(nanoseconds: 300_000_000)
                 } catch POSAPIError.untrustedCertificate(let certInfo) {
                     self.isOffline = true
                     self.pendingCertPrompt = certInfo
@@ -641,7 +646,8 @@ final class POSStore: ObservableObject {
                     let pauseMs = max(150, res.retryMs ?? 150)
                     try? await Task.sleep(nanoseconds: UInt64(pauseMs) * 1_000_000)
                 } catch is CancellationError {
-                    return
+                    if Task.isCancelled { return }
+                    try? await Task.sleep(nanoseconds: 300_000_000)
                 } catch POSAPIError.untrustedCertificate(let certInfo) {
                     self.isOffline = true
                     self.pendingCertPrompt = certInfo

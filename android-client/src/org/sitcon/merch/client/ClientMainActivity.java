@@ -16,8 +16,10 @@ import android.os.Bundle;
 import android.os.CountDownTimer;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -1027,6 +1029,7 @@ public class ClientMainActivity extends Activity {
     }
 
     private void clearCart() {
+        couponCheckSeq++;
         cart.clear();
         couponCode = ""; couponLabel = ""; couponDiscount = 0;
         cashPaidText = ""; paymentRef = ""; orderNote = ""; badgeUid = "";
@@ -1070,7 +1073,11 @@ public class ClientMainActivity extends Activity {
         }
         cart.clear();
         cart.addAll(next);
-        if (warn.length() > 0) toast(warn.toString());
+        if (warn.length() > 0) {
+            if (cart.isEmpty()) { couponCheckSeq++; couponCode = ""; couponLabel = ""; couponDiscount = 0; }
+            else revalidateCouponIfNeeded(null);
+            toast(warn.toString());
+        }
     }
 
     // ---------- Main Shell (Topbar + Active Tab + Bottom Nav) ----------
@@ -1168,7 +1175,7 @@ public class ClientMainActivity extends Activity {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 lp.rightMargin = dp(8);
                 chip.setOnClickListener(new View.OnClickListener() {
-                    @Override public void onClick(View v) { selectedCategory = cname; renderMainScreen(); }
+                    @Override public void onClick(View v) { selectedCategory = cname; checkoutScrollY = 0; renderMainScreen(); }
                 });
                 catRow.addView(chip, lp);
             }
@@ -1425,6 +1432,7 @@ public class ClientMainActivity extends Activity {
         btnCp.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 final String code = etCoupon.getText().toString().trim().toUpperCase(Locale.US);
+                final long seq = ++couponCheckSeq;
                 if (code.isEmpty()) {
                     couponCode = ""; couponLabel = ""; couponDiscount = 0;
                     refreshDialogCart.run();
@@ -1438,6 +1446,7 @@ public class ClientMainActivity extends Activity {
                             final JSONObject r = api.checkCoupon(code, cartSubtotal());
                             ui.post(new Runnable() {
                                 @Override public void run() {
+                                    if (seq != couponCheckSeq) return;
                                     if (r.optBoolean("ok", false)) {
                                         couponCode = r.optString("code", code);
                                         couponLabel = r.optString("label", couponCode);
@@ -1453,7 +1462,7 @@ public class ClientMainActivity extends Activity {
                                 }
                             });
                         } catch (final Exception e) {
-                            ui.post(new Runnable() { @Override public void run() { toast(e.getMessage()); } });
+                            handleActionError(e, "折扣碼驗證失敗");
                         }
                     }
                 });
@@ -2009,14 +2018,32 @@ public class ClientMainActivity extends Activity {
             final int expectedDrawer = cashFloat + cashTotal;
             final TextView diffTv = tv("", 12, C_MUTED, true);
             diffTv.setPadding(0, dp(4), 0, 0);
-            if (!repCountedText.isEmpty()) {
-                int cVal = parseInt(repCountedText, -1);
-                if (cVal >= 0) {
-                    int diff = cVal - expectedDrawer;
-                    diffTv.setText(diff == 0 ? "現金溢短差：相符 ($0)" : (diff > 0 ? ("現金溢短差：溢收 +" + money(diff)) : ("現金溢短差：短少 " + money(diff))));
-                    diffTv.setTextColor(diff == 0 ? C_ACCENT : (diff > 0 ? 0xFF2563EB : C_RED));
+            final Runnable updateDiff = new Runnable() {
+                @Override public void run() {
+                    String raw = repCountedText == null ? "" : repCountedText.trim();
+                    if (raw.isEmpty()) {
+                        diffTv.setText("");
+                        return;
+                    }
+                    int cVal = parseInt(raw, -1);
+                    if (cVal >= 0) {
+                        int diff = cVal - expectedDrawer;
+                        diffTv.setText(diff == 0 ? "現金溢短差：相符 ($0)" : (diff > 0 ? ("現金溢短差：溢收 +" + money(diff)) : ("現金溢短差：短少 " + money(diff))));
+                        diffTv.setTextColor(diff == 0 ? C_ACCENT : (diff > 0 ? 0xFF2563EB : C_RED));
+                    } else {
+                        diffTv.setText("");
+                    }
                 }
-            }
+            };
+            updateDiff.run();
+            etCounted.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(Editable s) {
+                    repCountedText = s == null ? "" : s.toString().trim();
+                    updateDiff.run();
+                }
+            });
             sc.addView(diffTv);
 
             boolean isNonePrinter = "none".equals(printerTarget);

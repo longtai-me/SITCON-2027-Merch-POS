@@ -13,7 +13,7 @@
         android:label="SITCON 收銀端"
         android:icon="@drawable/ic_launcher"
         android:allowBackup="false"
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
             android:name=".ClientMainActivity"
