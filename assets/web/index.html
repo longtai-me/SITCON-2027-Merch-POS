@@ -406,8 +406,8 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .seg-btn:hover { color: var(--ink); }
 .seg-btn.active {
   background: var(--surface);
-  color: var(--ink);
-  border-color: var(--border);
+  color: var(--accent);
+  border-color: var(--accent-border);
   font-weight: 700;
   box-shadow: var(--shadow);
 }
@@ -640,7 +640,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   font-weight: 600;
   font-size: 14px;
 }
-.switch input { width: 17px; height: 17px; accent-color: var(--ink); }
+.switch input { width: 17px; height: 17px; accent-color: var(--accent); }
 
 /* ---------- Tablet-style Sticky Right Register Panel ---------- */
 .pos-checkout-pane {
@@ -687,11 +687,11 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 }
 .cart-empty {
   text-align: center;
-  padding: 28px 12px;
+  padding: 12px;
   color: var(--muted);
   border: 1px dashed var(--border-strong);
   border-radius: 10px;
-  font-size: 13.5px;
+  font-size: 13px;
 }
 .cart-item {
   display: flex;
@@ -732,7 +732,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   padding-top: 0;
   border-top: 0;
 }
-.sum-total-amt { font-family: var(--font-mono); font-size: 25px; font-weight: 900; }
+.sum-total-amt { font-family: var(--font-mono); font-size: 25px; font-weight: 900; color: var(--accent); }
 .sum-row.change { font-size: 13.5px; color: var(--accent); font-weight: 700; margin-top: 6px; }
 .kbd {
   font-family: var(--font-mono);
@@ -750,6 +750,26 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   gap: 14px;
   margin-bottom: 16px;
 }
+.kpi-grid.kpi-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.orders-table tbody tr { cursor: pointer; }
+.orders-table tbody tr:hover td,
+.orders-table tbody tr:hover th { background: var(--soft); }
+.orders-table tbody tr.is-void:hover td,
+.orders-table tbody tr.is-void:hover th { background: var(--danger-bg); }
+.preview-meta {
+  text-align: left;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.6;
+}
+.preview-meta strong { color: var(--ink); font-size: 14px; }
 .kpi {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1121,6 +1141,7 @@ dialog::backdrop {
         <span class="brand-sep"></span>
         <span class="brand-year">2027</span>
         <span class="brand-pill">收銀端</span>
+        <span id="brand-shift-badge" class="brand-pill">班A</span>
       </div>
 
       <nav class="nav-tabs" role="tablist" aria-label="主導覽">
@@ -1277,7 +1298,7 @@ dialog::backdrop {
 
     <!-- ========== Tab 1: Orders History ========== -->
     <section id="tab-orders" class="hidden">
-      <div class="kpi-grid">
+      <div class="kpi-grid kpi-grid-2">
         <div class="kpi cash-highlight">
           <div id="ord-shift-label" class="kpi-label">班A 營業</div>
           <div id="ord-today-total" class="kpi-val">NT$ 0</div>
@@ -1287,10 +1308,6 @@ dialog::backdrop {
           <div class="kpi-label">全場累計</div>
           <div id="ord-all-total" class="kpi-val">NT$ 0</div>
           <div id="ord-all-sub" class="kpi-sub">0 筆 · 現金 $0</div>
-        </div>
-        <div class="kpi" style="display:flex;flex-direction:column;justify-content:center;gap:8px;">
-          <button id="btn-open-day-report" type="button" class="btn btn-primary">班別報表</button>
-          <button id="btn-open-all-report" type="button" class="btn btn-soft">全場總表</button>
         </div>
       </div>
 
@@ -1329,10 +1346,9 @@ dialog::backdrop {
     <section id="tab-report" class="hidden">
       <div class="card" style="margin-bottom:16px;">
         <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;">
-          <div class="row">
-            <button id="btn-rep-back" type="button" class="btn btn-soft">← 返回</button>
-            <button id="btn-rep-mode-day" type="button" class="btn btn-primary">依班別</button>
-            <button id="btn-rep-mode-all" type="button" class="btn btn-soft">全場總表</button>
+          <div class="seg-track" style="grid-template-columns:repeat(2,minmax(92px,1fr));">
+            <button id="btn-rep-mode-day" type="button" class="seg-btn active">依班別</button>
+            <button id="btn-rep-mode-all" type="button" class="seg-btn">全場總表</button>
           </div>
           <div class="row" style="gap:8px;">
             <label class="sr-only" for="rep-shift">班別</label>
@@ -1488,8 +1504,9 @@ dialog::backdrop {
             </div>
           </div>
 
+          <!-- 2. 收據選項（對齊 Pixel 10 / 平板 #2） -->
           <div class="card admin-only-card">
-            <div class="card-hd"><h2 class="card-title">收據與安全</h2></div>
+            <div class="card-hd"><h2 class="card-title">收據選項</h2></div>
 
             <div class="toggle-row">
               <label class="switch">
@@ -1509,6 +1526,11 @@ dialog::backdrop {
               <label for="s-footer">收據頁尾</label>
               <textarea id="s-footer" class="textarea" rows="3"></textarea>
             </div>
+          </div>
+
+          <!-- 3. 連線與安全資訊（對齊 Pixel 10 / 平板 #3） -->
+          <div class="card admin-only-card">
+            <div class="card-hd"><h2 class="card-title">連線與安全資訊</h2></div>
 
             <div class="field">
               <label>傳輸加密（HTTPS）</label>
@@ -1524,55 +1546,61 @@ dialog::backdrop {
               <label>外部整合 API（/api/v1）</label>
               <div id="s-ext-api-status" class="callout muted" style="margin-top:0;">檢查中…</div>
             </div>
+          </div>
 
-            <div class="field">
-              <label>備份與稽核</label>
-              <div class="row" style="gap:8px;">
-                <button id="btn-backup-export" type="button" class="btn btn-sm btn-soft">匯出備份</button>
-                <button id="btn-open-audit" type="button" class="btn btn-sm btn-soft">稽核紀錄</button>
-              </div>
-              <div class="hint">還原備份僅限於 NB55 實體機操作</div>
+          <!-- 8. 備份與稽核（對齊 Pixel 10 / 平板 #8） -->
+          <div class="card admin-only-card">
+            <div class="card-hd"><h2 class="card-title">備份與稽核</h2></div>
+            <div class="row" style="gap:8px;">
+              <button id="btn-backup-export" type="button" class="btn btn-sm btn-soft">匯出備份</button>
+              <button id="btn-open-audit" type="button" class="btn btn-sm btn-soft">稽核紀錄</button>
             </div>
+            <div class="hint">還原備份僅限於 NB55 實體機操作</div>
           </div>
         </div>
 
         <div class="admin-only-card">
+          <!-- 4. 基本設定（對齊 Pixel 10 / 平板 #4） -->
           <div class="card">
-            <div class="card-hd">
-              <h2 class="card-title">商品與折扣碼</h2>
-              <button id="btn-open-restock" type="button" class="btn btn-sm btn-soft">＋ 快速補貨</button>
-            </div>
-
-            <div class="field">
-              <label for="s-prefix">單號前綴</label>
-              <input id="s-prefix" class="input mono" type="text" placeholder="S27">
-            </div>
-
-            <div class="two-col" style="gap:12px;">
-              <div class="field">
+            <div class="card-hd"><h2 class="card-title">基本設定</h2></div>
+            <div class="two-col" style="gap:12px;margin-bottom:12px;">
+              <div class="field" style="margin-bottom:0;">
+                <label for="s-prefix">單號前綴</label>
+                <input id="s-prefix" class="input mono" type="text" placeholder="S27">
+              </div>
+              <div class="field" style="margin-bottom:0;">
                 <label for="s-nb55-terminal">NB55 本機收銀台名稱</label>
                 <input id="s-nb55-terminal" class="input" type="text" placeholder="NB55-主機">
               </div>
-              <div class="field">
-                <label for="s-shifts">班別清單（每行一個，交班自動無限延伸）</label>
-                <textarea id="s-shifts" class="textarea" rows="3" placeholder="班A&#10;班B&#10;班C"></textarea>
-              </div>
             </div>
-
             <div class="field">
-              <label for="s-coupons">折扣碼</label>
+              <label for="s-shifts">班別清單（每行一個，交班自動無限延伸）</label>
+              <textarea id="s-shifts" class="textarea" rows="3" placeholder="班A&#10;班B&#10;班C"></textarea>
+            </div>
+          </div>
+
+          <!-- 5. 折扣碼（對齊 Pixel 10 / 平板 #5） -->
+          <div class="card">
+            <div class="card-hd"><h2 class="card-title">折扣碼</h2></div>
+            <div class="field">
+              <label class="sr-only" for="s-coupons">折扣碼</label>
               <textarea id="s-coupons" class="textarea mono" rows="4"></textarea>
               <div class="hint"><code>折扣碼,折抵值[,說明[,上限]]</code>（支援 <code>42</code> 或 <code>10%</code>）</div>
             </div>
+          </div>
 
-            <div class="field">
-              <div class="row" style="justify-content:space-between;margin-bottom:6px;">
-                <label for="s-catalog" style="margin:0;">商品目錄與庫存</label>
-                <div class="row-nowrap" style="gap:4px;">
-                  <button id="btn-cat-mode-table" type="button" class="btn btn-sm btn-primary">表格編輯</button>
-                  <button id="btn-cat-mode-raw" type="button" class="btn btn-sm btn-soft">純文字</button>
-                </div>
+          <!-- 6. 商品目錄與庫存（對齊 Pixel 10 / 平板 #6） -->
+          <div class="card">
+            <div class="card-hd">
+              <h2 class="card-title">商品目錄與庫存</h2>
+              <div class="row-nowrap" style="gap:6px;">
+                <button id="btn-cat-mode-table" type="button" class="btn btn-sm btn-primary">表格編輯</button>
+                <button id="btn-cat-mode-raw" type="button" class="btn btn-sm btn-soft">純文字</button>
+                <button id="btn-open-restock" type="button" class="btn btn-sm btn-soft">＋ 快速補貨</button>
               </div>
+            </div>
+            <div class="field">
+              <label class="sr-only" for="s-catalog">商品目錄與庫存</label>
               <div id="catalog-table-editor">
                 <div class="cat-editor-wrap" style="margin-bottom:8px;">
                   <table class="cat-editor-table">
@@ -1596,19 +1624,23 @@ dialog::backdrop {
               <div id="cat-table-hint" class="hint">庫存與限領留空表示不限；填寫固定 SKU 可防止日後改名造成庫存分裂。</div>
               <div id="cat-raw-hint" class="hint hidden"><code>[分類]</code> 與 <code>品名,單價[,庫存[,每人限領[,SKU]]]</code>（庫存／限領留空表示不限，支援 <code>0</code> 元）</div>
             </div>
+          </div>
 
+          <!-- 7. 授權人員（對齊 Pixel 10 / 平板 #7） -->
+          <div class="card">
+            <div class="card-hd">
+              <h2 class="card-title">授權人員</h2>
+              <div class="row" style="gap:6px;">
+                <input id="staff-csv-file" type="file" accept=".csv,.txt" class="hidden">
+                <button id="btn-staff-import" type="button" class="btn btn-sm btn-soft">匯入 CSV</button>
+                <button id="btn-staff-export" type="button" class="btn btn-sm btn-soft">匯出 CSV</button>
+              </div>
+            </div>
             <div class="field">
-              <label for="s-staff">授權人員</label>
+              <label class="sr-only" for="s-staff">授權人員</label>
               <div id="s-one-admin-warn" class="callout warn hidden" style="margin-top:0;margin-bottom:8px;">⚠ 目前僅綁定 1 張管理員卡，建議於 NB55 再綁 1 張備用卡</div>
               <textarea id="s-staff" class="textarea mono" rows="3"></textarea>
-              <div class="row" style="justify-content:space-between;margin-top:8px;">
-                <span id="s-staff-meta" class="hint" style="margin-top:0;"></span>
-                <div class="row" style="gap:6px;">
-                  <input id="staff-csv-file" type="file" accept=".csv,.txt" class="hidden">
-                  <button id="btn-staff-import" type="button" class="btn btn-sm btn-soft">匯入 CSV</button>
-                  <button id="btn-staff-export" type="button" class="btn btn-sm btn-soft">匯出 CSV</button>
-                </div>
-              </div>
+              <div id="s-staff-meta" class="hint"></div>
             </div>
           </div>
         </div>
@@ -1624,7 +1656,7 @@ dialog::backdrop {
   <div id="mobile-bar" class="mobile-bar">
     <div>
       <div id="m-bar-count" style="font-size:12px;color:var(--muted);">0 件</div>
-      <div id="m-bar-total" class="mono" style="font-size:20px;font-weight:900;color:var(--ink);">NT$ 0</div>
+      <div id="m-bar-total" class="mono" style="font-size:20px;font-weight:900;color:var(--accent);">NT$ 0</div>
     </div>
     <button id="btn-m-checkout" type="button" class="btn btn-primary" style="min-width:136px;height:44px;" disabled>結帳並列印</button>
   </div>
@@ -1698,15 +1730,17 @@ dialog::backdrop {
 
 <dialog id="dlg-preview" closedby="any" aria-labelledby="dlg-preview-title">
   <div class="dlg-hd">
-    <h1 id="dlg-preview-title">收據預覽</h1>
+    <h1 id="dlg-preview-title">訂單明細與收據預覽</h1>
     <button type="button" class="btn btn-sm btn-ghost" data-close-dlg="dlg-preview" aria-label="關閉">✕</button>
   </div>
   <div class="dlg-bd" style="text-align:center;">
+    <div id="preview-meta" class="preview-meta hidden"></div>
     <img id="preview-img" class="preview-img" alt="收據預覽">
   </div>
   <div class="dlg-ft">
     <button type="button" class="btn btn-ghost" data-close-dlg="dlg-preview">關閉</button>
-    <button id="btn-preview-reprint" type="button" class="btn btn-primary">補印</button>
+    <button id="btn-preview-stub" type="button" class="btn btn-soft">補印存根聯</button>
+    <button id="btn-preview-reprint" type="button" class="btn btn-primary">補印收執聯</button>
   </div>
 </dialog>
 
@@ -2650,8 +2684,10 @@ dialog::backdrop {
 
   function updateShiftTerminalPills() {
     const curShift = (state.info && state.info.currentShift) || '班A';
+    const sp = $('brand-shift-badge');
+    if (sp) sp.textContent = curShift;
     const tt = $('top-terminal');
-    if (tt) tt.textContent = `${curShift} · ${state.terminalName}`;
+    if (tt) tt.textContent = state.terminalName;
   }
   updateShiftTerminalPills();
 
@@ -2701,17 +2737,48 @@ dialog::backdrop {
       rows.push(`<li class="cart-item">
         <div class="cart-item-info">
           <div class="cart-item-name">${esc(l.name)}</div>
-          <div class="cart-item-meta">$${fmt(l.price)} × ${l.qty}</div>
+          <div class="cart-item-meta">$${fmt(l.price)} × ${l.qty} = <strong class="mono">$${fmt(l.price * l.qty)}</strong></div>
         </div>
-        <div class="row-nowrap" style="gap:8px;">
-          <span class="cart-item-amt">$${fmt(l.price * l.qty)}</span>
-          <button type="button" class="btn btn-icon btn-ghost" data-rm-key="${esc(k)}" aria-label="移除 ${esc(l.name)}">✕</button>
+        <div class="row-nowrap" style="gap:4px;">
+          <button type="button" class="btn btn-icon btn-soft" data-cart-dec="${esc(k)}" aria-label="減少 ${esc(l.name)}">−</button>
+          <span class="mono" style="min-width:18px;text-align:center;font-weight:700;font-size:13px;">${l.qty}</span>
+          <button type="button" class="btn btn-icon btn-soft" data-cart-inc="${esc(k)}" aria-label="增加 ${esc(l.name)}">＋</button>
+          <button type="button" class="btn btn-icon btn-ghost" data-rm-key="${esc(k)}" aria-label="移除 ${esc(l.name)}" style="color:var(--danger);">✕</button>
         </div>
       </li>`);
     }
     listEl.innerHTML = rows.length ? rows.join('') : '<li class="cart-empty">尚未選擇商品</li>';
+    listEl.querySelectorAll('[data-cart-dec]').forEach((b) => {
+      b.addEventListener('click', () => {
+        if (state.submitting) return;
+        const k = b.dataset.cartDec;
+        const l = state.cart.get(k);
+        if (!l) return;
+        if (l.qty <= 1) state.cart.delete(k);
+        else l.qty -= 1;
+        onCartChanged();
+      });
+    });
+    listEl.querySelectorAll('[data-cart-inc]').forEach((b) => {
+      b.addEventListener('click', () => {
+        if (state.submitting) return;
+        const k = b.dataset.cartInc;
+        const l = state.cart.get(k);
+        if (!l) return;
+        let catItem = null;
+        for (const c of ((state.info && state.info.catalog) || [])) {
+          for (const it of (c.items || [])) {
+            if (itemKey(it.cat, it.name, it.sku) === k) { catItem = it; break; }
+          }
+          if (catItem) break;
+        }
+        if (catItem) { adjustItem(catItem, 1); return; }
+        l.qty += 1;
+        onCartChanged();
+      });
+    });
     listEl.querySelectorAll('[data-rm-key]').forEach((b) => {
-      b.addEventListener('click', () => { state.cart.delete(b.dataset.rmKey); onCartChanged(); });
+      b.addEventListener('click', () => { if (state.submitting) return; state.cart.delete(b.dataset.rmKey); onCartChanged(); });
     });
 
     const sub = calcSubtotal();
@@ -3028,13 +3095,6 @@ dialog::backdrop {
   $('ord-search').addEventListener('input', () => { clearTimeout(searchDebounce); searchDebounce = setTimeout(loadOrders, 220); });
   $('btn-ord-refresh').addEventListener('click', loadOrders);
   $('btn-ord-csv').addEventListener('click', () => downloadAuthorizedCsv('/api/export/orders.csv', 'SITCON2027_orders.csv'));
-  $('btn-open-day-report').addEventListener('click', () => {
-    state.repMode = 'shift';
-    state.repShift = (state.info && state.info.currentShift) || state.repShift || '';
-    state.repTerminal = '';
-    switchTab('report');
-  });
-  $('btn-open-all-report').addEventListener('click', () => { state.repMode = 'all'; state.repTerminal = ''; switchTab('report'); });
 
   async function loadOrders() {
     const q = $('ord-search').value.trim();
@@ -3080,7 +3140,7 @@ dialog::backdrop {
         ? `<button type="button" class="btn btn-sm btn-ghost" style="color:var(--danger);" data-ord-act="void" data-id="${o.id}">作廢</button>`
         : '';
 
-      return `<tr class="${o.voided ? 'is-void' : ''}">
+      return `<tr class="${o.voided ? 'is-void' : ''}" data-ord-row-id="${o.id}">
         <th scope="row">${esc(o.no)}${cpBadge}${badgeTag}${voidBadge}</th>
         <td class="mono col-time">${esc(o.timeStr)}</td>
         <td><div><div>${esc(itemsSummary)}</div>${noteTxt}${voidReasonTxt}</div></td>
@@ -3096,8 +3156,17 @@ dialog::backdrop {
       </tr>`;
     }).join('');
 
+    tbody.querySelectorAll('[data-ord-row-id]').forEach((tr) => {
+      tr.addEventListener('click', (e) => {
+        if (e.target.closest('button')) return;
+        handleOrderAction('preview', Number(tr.dataset.ordRowId));
+      });
+    });
     tbody.querySelectorAll('[data-ord-act]').forEach((b) => {
-      b.addEventListener('click', () => handleOrderAction(b.dataset.ordAct, Number(b.dataset.id)));
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handleOrderAction(b.dataset.ordAct, Number(b.dataset.id));
+      });
     });
   }
 
@@ -3106,7 +3175,20 @@ dialog::backdrop {
     if (!o) return;
     if (act === 'preview') {
       state.previewOrderId = id;
-      $('dlg-preview-title').textContent = `預覽 · ${o.no}`;
+      $('dlg-preview-title').textContent = `訂單明細與收據預覽 · ${o.no}`;
+      const metaEl = $('preview-meta');
+      if (metaEl) {
+        const lines = [
+          `<div><strong>${esc(o.no)} · NT$ ${fmt(o.total)}</strong>${o.voided ? ' <span class="badge badge-void">已作廢</span>' : ''}</div>`,
+          `<div>時間：${esc(o.timeStr)} · ${esc(o.method)}${o.transferAccount ? `（${esc(o.transferAccount)}）` : ''}</div>`,
+          `<div>班別／收銀台：${esc(o.shift || '—')} · ${esc(o.terminal || '—')} · 收銀員：${esc(o.cashier || '—')}</div>`
+        ];
+        if (o.note) lines.push(`<div>備註：${esc(o.note)}</div>`);
+        metaEl.innerHTML = lines.join('');
+        metaEl.classList.remove('hidden');
+      }
+      if ($('btn-preview-stub')) $('btn-preview-stub').classList.toggle('hidden', !!o.voided);
+      if ($('btn-preview-reprint')) $('btn-preview-reprint').textContent = o.voided ? '補印作廢單' : '補印收執聯';
       const label = o.voided ? '作廢單' : '收執聯';
       try {
         const qs = new URLSearchParams({ id: String(id), label }).toString();
@@ -3131,6 +3213,17 @@ dialog::backdrop {
       $('void-print').checked = false;
       $('dlg-void').showModal();
     }
+  }
+
+  if ($('btn-preview-stub')) {
+    $('btn-preview-stub').addEventListener('click', async () => {
+      const id = state.previewOrderId;
+      if (!id) return;
+      const { data } = await api('/api/order/print', { method: 'POST', json: { id, label: '存根聯', printerTarget: state.printerTarget } });
+      if (data.printer) updatePrinterUI(data.printer);
+      if (!data.ok) toast(data.error || '補印存根聯失敗', true);
+      else toast(data.message || '存根聯補印完成');
+    });
   }
 
   $('btn-preview-reprint').addEventListener('click', async () => {
@@ -3167,7 +3260,6 @@ dialog::backdrop {
   });
 
   /* ---------- Closing Report ---------- */
-  $('btn-rep-back').addEventListener('click', () => switchTab('orders'));
   $('btn-rep-mode-day').addEventListener('click', () => {
     state.repMode = 'shift';
     if (!state.repShift) state.repShift = (state.info && state.info.currentShift) || '';
@@ -3266,8 +3358,8 @@ dialog::backdrop {
 
   async function loadReport(preserveInputs = false) {
     const isAll = state.repMode === 'all';
-    $('btn-rep-mode-day').className = !isAll ? 'btn btn-primary' : 'btn btn-soft';
-    $('btn-rep-mode-all').className = isAll ? 'btn btn-primary' : 'btn btn-soft';
+    $('btn-rep-mode-day').classList.toggle('active', !isAll);
+    $('btn-rep-mode-all').classList.toggle('active', isAll);
     $('rep-shift').classList.toggle('hidden', isAll);
 
     const qs = new URLSearchParams({
