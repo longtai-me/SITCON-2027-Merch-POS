@@ -1,11 +1,11 @@
-# SITCON 2027 紀念品攤位 POS — 標準化商業測試報告（v2.7.1）
+# SITCON 2027 紀念品攤位 POS — 標準化商業測試報告（v2.7.2）
 
-- **測試執行時間**：`2026-12-06 20:51:46`
-- **受測版本**：`org.sitcon.merch` v2.7.1（`versionCode: 13`）
-- **正式發行檔**：`sitcon-merch-release.apk`（`295,753` bytes）
-- **APK SHA-256**：`fdb37333ad5e38e717d797a0bd67a6c7b56f6f773090b5fe6aa0889bc5ef73a7`
+- **測試執行時間**：`2026-12-07 00:32:04`
+- **受測版本**：`org.sitcon.merch` v2.7.2（`versionCode: 14`）
+- **正式發行檔**：`sitcon-merch-release.apk`（`299,849` bytes）
+- **APK SHA-256**：`93e0085b0a36bdf60cb47421be5a2a835de3d0604655589a7343f20f510303df`
 - **正式簽章憑證 SHA-256**：`855e4a2cc84808e6b7d2ba2909478fd62f65526d2da10273787aff7d04087da9`
-- **測試結果總計**：**29 / 29 PASS（100% 通過，0 失敗）**
+- **測試結果總計**：**30 / 30 PASS（100% 通過，0 失敗）**
 
 ---
 
@@ -13,13 +13,14 @@
 
 | 測試編號 | 測試分類 | 測試項目 | 驗證結果 | 實測佐證 |
 | --- | --- | --- | --- | --- |
-| `QA-PKG-01` | Packaging | Release APK 檔案存在與雜湊計算 | **PASS** | 295,753 bytes, SHA-256=fdb37333ad5e38e7... |
+| `QA-PKG-01` | Packaging | Release APK 檔案存在與雜湊計算 | **PASS** | 299,849 bytes, SHA-256=93e0085b0a36bdf6... |
 | `QA-PKG-02` | Packaging | APK 4-byte zipalign 對齊檢查 | **PASS** | Verification successful |
 | `QA-PKG-03` | Packaging | 正式簽章金鑰驗證（RSA-4096 / APK v3） | **PASS** | CN=SITCON 2027 Merch POS, cert=855e4a2cc84808e6... |
-| `QA-PKG-04` | Packaging | Manifest 版本與商業合規（v2.7.1 / non-debuggable） | **PASS** | org.sitcon.merch v2.7.1 (code 13), minSdk 29 / targetSdk 33 |
+| `QA-PKG-04` | Packaging | Manifest 版本與商業合規（v2.7.2 / non-debuggable） | **PASS** | org.sitcon.merch v2.7.2 (code 14), minSdk 29 / targetSdk 33 |
 | `QA-PKG-05` | Packaging | APK 資源完整性檢查 | **PASS** | 12 entries verified |
-| `QA-PKG-06` | Packaging | Android 獨立收銀端 APK 簽章與 Manifest 合規 | **PASS** | org.sitcon.merch.client v2.7.1 (code 13), zipalign + apksigner + non-debuggable PASS |
+| `QA-PKG-06` | Packaging | Android 獨立收銀端 APK 簽章與 Manifest 合規 | **PASS** | org.sitcon.merch.client v2.7.2 (code 14), zipalign + apksigner + non-debuggable PASS |
 | `QA-BIZ-01` | Core & Crypto | 雙層憑證約束、IPv4/IPv6 CIDR、綁卡／匯入／批次去重行為單元測試 | **PASS** | cA=FALSE / CIDR /0 拒絕 / 7 組綁卡守門 / CSV 回滾撤銷 / 批次去重與 409 行為測試全過 |
+| `QA-B1-01` | B1 Firmware | NIIMBOT B1 receipt 韌體協定共用模組、名牌抬起去抖與出單提示音 | **PASS** | 20 項 JVM 測試（封包／分段解析／壞校驗重同步／列印中無卡不放行名牌／ESC/POS 點陣圖）＋ NB55／Android／iOS／Web 四端一致 |
 | `QA-CRYPTO-01` | Core & Crypto | 跨語言 HMAC-SHA256 請求簽章向量比對（4 組） | **PASS** | Java ↔ Python UTF-8/CJK 簽章位元級一致 |
 | `QA-TLS-01` | TLS & SDK | AEAD 強加密套件白名單與 TLS 1.2/1.3 強制檢查 | **PASS** | 6 suites verified, zero CBC/SHA1/RSA |
 | `QA-TLS-02` | TLS & SDK | OpenSSL 雙層 Root CA → Leaf 憑證鏈嚴格驗證 | **PASS** | openssl verify -CAfile: OK |

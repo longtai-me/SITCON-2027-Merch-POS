@@ -7,10 +7,11 @@ import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothSocket;
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.Color;
 import android.util.Log;
 
-import java.io.ByteArrayOutputStream;
+import org.sitcon.merch.b1.B1Protocol;
+import org.sitcon.merch.b1.EscPosRaster;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -32,9 +33,7 @@ public class EscPosBtPrinter {
     private static final String TAG = "EscPosBtPrinter";
     private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
 
-    public static final int HEAD_DOTS = 384;
-    public static final int ROW_BYTES = HEAD_DOTS / 8; // 48
-    private static final int BAND_MAX_ROWS = 400;
+    public static final int HEAD_DOTS = EscPosRaster.HEAD_DOTS;
     private static final int TX_CHUNK = 240;
 
     public interface StatusListener {
@@ -114,14 +113,7 @@ public class EscPosBtPrinter {
     }
 
     public static int printerScore(String name) {
-        if (name == null) return 0;
-        String u = name.toUpperCase(Locale.US);
-        if (u.startsWith("B1-") || u.equals("B1")) return 100;
-        if (u.contains("B1") || u.contains("NIIMBOT")) return 80;
-        if (u.contains("PRINTER") || u.contains("POS") || u.contains("MTP")
-                || u.contains("RPP") || u.contains("XP-") || u.contains("GP-")
-                || u.contains("58") || u.contains("ESC")) return 50;
-        return 0;
+        return B1Protocol.printerScore(name);
     }
 
     /** 非阻塞斷線：若正在嘗試連線則立即關閉 connectingSocket 中止阻塞；若正在列印中則延後至本張收據印完再斷線。 */
@@ -401,16 +393,13 @@ public class EscPosBtPrinter {
 
     /** 判斷已連線裝置是否為 NIIMBOT B1（支援空閒時透過 SPP 接收原生 0x55 0x55 SetDensity 指令）。 */
     private boolean isNiimbotB1() {
-        String u = deviceName == null ? "" : deviceName.toUpperCase(Locale.US);
-        return u.startsWith("B1-") || u.equals("B1") || u.contains("NIIMBOT");
+        return B1Protocol.isB1Name(deviceName);
     }
 
     /** 透過 B1 原生封包設定硬體熱感頭濃度（1..5），必須在 ESC @ 之前單獨傳送。 */
     private void sendB1HardwareDensity(int density) {
         if (!isConnected() || !isNiimbotB1()) return;
-        int d = Math.max(1, Math.min(5, density));
-        int chk = 0x21 ^ 0x01 ^ d;
-        byte[] pkt = new byte[]{0x55, 0x55, 0x21, 0x01, (byte) d, (byte) chk, (byte) 0xAA, (byte) 0xAA};
+        byte[] pkt = B1Protocol.densityFrame(density);
         try {
             drainInput();
             out.write(pkt);
@@ -424,55 +413,6 @@ public class EscPosBtPrinter {
         }
     }
 
-    /** 將 384px 寬黑白圖轉成標準商業 58mm ESC/POS（逐帶處理降低記憶體占用，避免超長報表 OOM）。 */
-    public static byte[] encodeEscPosBitmap(Bitmap bmp) {
-        int w = bmp.getWidth();
-        int h = bmp.getHeight();
-        int xOff = (w - HEAD_DOTS) / 2;
-
-        ByteArrayOutputStream bo = new ByteArrayOutputStream(h * ROW_BYTES + 128);
-        // ESC @ (Init; on B1 ESC/POS firmware also selects continuous receipt mode)
-        bo.write(0x1B); bo.write('@');
-        // ESC a 1 (Center)
-        bo.write(0x1B); bo.write('a'); bo.write(1);
-
-        final int stripRows = Math.min(BAND_MAX_ROWS, 256);
-        int[] stripPixels = new int[w * stripRows];
-        byte[] bandBuf = new byte[stripRows * ROW_BYTES];
-
-        int y0 = 0;
-        while (y0 < h) {
-            int bh = Math.min(stripRows, h - y0);
-            bmp.getPixels(stripPixels, 0, w, 0, y0, w, bh);
-            for (int row = 0; row < bh; row++) {
-                int rowStart = row * w;
-                int outRow = row * ROW_BYTES;
-                for (int bx = 0; bx < ROW_BYTES; bx++) {
-                    int bits = 0;
-                    for (int bit = 0; bit < 8; bit++) {
-                        int sx = bx * 8 + bit + xOff;
-                        if (sx >= 0 && sx < w) {
-                            int px = stripPixels[rowStart + sx];
-                            int lum = (Color.red(px) * 299 + Color.green(px) * 587 + Color.blue(px) * 114) / 1000;
-                            if (lum < 128) bits |= (0x80 >> bit);
-                        }
-                    }
-                    bandBuf[outRow + bx] = (byte) bits;
-                }
-            }
-            bo.write(0x1D); bo.write('v'); bo.write('0'); bo.write(0);
-            bo.write(ROW_BYTES & 0xFF); bo.write((ROW_BYTES >> 8) & 0xFF);
-            bo.write(bh & 0xFF); bo.write((bh >> 8) & 0xFF);
-            bo.write(bandBuf, 0, bh * ROW_BYTES);
-            y0 += bh;
-        }
-
-        // Standard commercial ending: ESC d 4 (absorbed cleanly by B1) + GS V 66 0 (cut / flush & print)
-        bo.write(0x1B); bo.write('d'); bo.write(4);
-        bo.write(0x1D); bo.write('V'); bo.write(66); bo.write(0);
-        return bo.toByteArray();
-    }
-
     /** 透過經典藍牙 SPP 傳送標準 ESC/POS 點陣圖；若連線已失效會自動重連一次。 */
     public void printBitmap(Bitmap bmp, String savedAddress, StatusListener cb) throws IOException {
         printBitmap(bmp, savedAddress, Printer.DEFAULT_DENSITY, cb);
@@ -480,8 +420,16 @@ public class EscPosBtPrinter {
 
     /** 透過經典藍牙 SPP 傳送標準 ESC/POS 點陣圖（支援 B1 1..5 級硬體濃度）。 */
     public void printBitmap(Bitmap bmp, String savedAddress, int density, StatusListener cb) throws IOException {
+        printBitmap(bmp, savedAddress, density, false, cb);
+    }
+
+    /**
+     * @param b1Beep 連線對象確認為 B1 時，於收據資料後附加 ESC B 1 1（新版 receipt 韌體收到整張收據即響一聲）。
+     *               非 B1 出單機一律不送，避免通用機或舊韌體印出參數亂碼。
+     */
+    public void printBitmap(Bitmap bmp, String savedAddress, int density, boolean b1Beep, StatusListener cb) throws IOException {
         synchronized (ioLock) {
-            byte[] payload = encodeEscPosBitmap(bmp);
+            byte[] payload = EscPosRaster.encode(bmp);
             IOException firstErr = null;
             printing = true;
             try {
@@ -496,7 +444,7 @@ public class EscPosBtPrinter {
                             wasAlreadyConnected = true;
                         }
                         sendB1HardwareDensity(density);
-                        sendEscPosPayload(payload, cb);
+                        sendEscPosPayload(payload, (b1Beep && isNiimbotB1()) ? B1Protocol.escBeepOnce() : null, cb);
                         return;
                     } catch (IOException e) {
                         firstErr = e;
@@ -524,7 +472,40 @@ public class EscPosBtPrinter {
         }
     }
 
-    private void sendEscPosPayload(byte[] payload, StatusListener cb) throws IOException {
+    /**
+     * 測試 B1 蜂鳴器（不出紙）：連線指定（或已儲存）的出單機，確認是 B1 後送出 ESC B 1 1，並以 DLE EOT 1 確認仍在線。
+     * 需新版 B1 receipt 韌體；舊版 SITCON 韌體會在下一張收據開頭印出參數亂碼。
+     */
+    public void testB1Beep(String savedAddress, StatusListener cb) throws IOException {
+        synchronized (ioLock) {
+            printing = true;
+            try {
+                String wantAddr = savedAddress == null ? "" : savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
+                boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
+                if (!isConnected() || addrMismatch) connect(savedAddress, cb);
+                if (!isNiimbotB1()) {
+                    throw new IOException("「" + deviceName + "」不是 NIIMBOT B1，無法控制蜂鳴器");
+                }
+                drainInput();
+                out.write(B1Protocol.escBeepOnce());
+                out.flush();
+                if (queryDleEot(1, 1500).length == 0) {
+                    throw new IOException("已送出蜂鳴指令，但 B1 未回應狀態查詢");
+                }
+            } catch (IOException e) {
+                closeActiveQuiet();
+                throw e;
+            } finally {
+                printing = false;
+                if (pendingDisconnect) {
+                    pendingDisconnect = false;
+                    closeActiveQuiet();
+                }
+            }
+        }
+    }
+
+    private void sendEscPosPayload(byte[] payload, byte[] tail, StatusListener cb) throws IOException {
         if (!isConnected()) throw new IOException("藍牙印表機未連線");
 
         // 1. Pre-print real-time status check (DLE EOT 1 & 4)
@@ -555,6 +536,7 @@ public class EscPosBtPrinter {
                 out.flush();
             }
         }
+        if (tail != null && tail.length > 0) out.write(tail);
         out.flush();
 
         // 3. End-to-end delivery barrier via trailing DLE EOT 1

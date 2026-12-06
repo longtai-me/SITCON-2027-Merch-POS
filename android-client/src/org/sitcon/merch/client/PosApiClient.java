@@ -483,6 +483,14 @@ public class PosApiClient {
         } catch (IOException e) { throw e; } catch (Exception e) { throw new IOException(e); }
     }
 
+    /** 測試 B1 蜂鳴器（不出紙；需新版 B1 receipt 韌體）。 */
+    public JSONObject testBeep(String printerTarget) throws IOException {
+        try {
+            JSONObject j = new JSONObject().put("printerTarget", printerTarget);
+            return requestJson("POST", "/api/printer/test-beep", j, 6000, 15000, false);
+        } catch (IOException e) { throw e; } catch (Exception e) { throw new IOException(e); }
+    }
+
     public JSONObject fetchBtDevices() throws IOException {
         return requestJson("GET", "/api/printer/bt-devices", null, 6000, 10000, true);
     }

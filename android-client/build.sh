@@ -34,7 +34,7 @@ fi
 rm -rf out && mkdir -p out/classes out/res
 "$BT/aapt2" compile --dir res -o out/res.zip
 "$BT/aapt2" link -o out/base.apk -I "$JAR" --manifest AndroidManifest.xml -A assets out/res.zip
-javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$JAR" -cp "$JAR" -d out/classes $(find src -name '*.java')
+javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$JAR" -cp "$JAR" -d out/classes $(find src ../shared/src -name '*.java')
 "$BT/d8" --lib "$JAR" --min-api 29 --output out $(find out/classes -name '*.class')
 (cd out && zip -q base.apk classes.dex)
 "$BT/zipalign" -f 4 out/base.apk out/aligned.apk

@@ -174,6 +174,8 @@ struct PrinterStatus: Decodable, Equatable {
     let routingSummary: String?
     let density: Int?
     let densityLabel: String?
+    /// B1 出單提示音（ESC B，新版 B1 receipt 韌體）；舊主機不回傳時為 nil。
+    let b1Beep: Bool?
     let hasNb55: Bool?
     let useBt: Bool?
     let connected: Bool?

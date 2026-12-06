@@ -1227,6 +1227,9 @@ public class WebServer {
                 if (j.has("density")) {
                     core.printer.setDensity(j.optInt("density", Printer.DEFAULT_DENSITY));
                 }
+                if (j.has("b1Beep")) {
+                    core.printer.setB1BeepEnabled(j.optBoolean("b1Beep", false));
+                }
                 if (j.optBoolean("disconnect", false)) core.printer.disconnectBt();
                 if (j.optBoolean("connect", false)) {
                     String targetAddr = j.optString("btAddr", "").trim();
@@ -1237,6 +1240,19 @@ public class WebServer {
                     core.printer.connectBt(targetAddr, null);
                 }
                 sendJson(out, 200, new JSONObject().put("ok", true).put("printer", buildPrinterJson()));
+                return;
+            }
+            if ("POST".equals(req.method) && "/api/printer/test-beep".equals(req.path)) {
+                JSONObject j = bodyJson(req, in, sock, MAX_BODY_BYTES);
+                try {
+                    String dev = core.printer.testB1Beep(j.optString("printerTarget", ""));
+                    core.audit(session.name, req.clientIp, "PRINTER_TEST_BEEP", dev);
+                    sendJson(out, 200, new JSONObject().put("ok", true)
+                            .put("message", "已讓 " + dev + " 響一聲（沒聽到請確認 B1 為新版 receipt 韌體）"));
+                } catch (Exception e) {
+                    Log.w(TAG, "Test beep failed: " + e.getMessage());
+                    sendJson(out, 400, errJson(e.getMessage() != null ? e.getMessage() : "測試蜂鳴器失敗"));
+                }
                 return;
             }
             if ("POST".equals(req.method) && "/api/printer/test".equals(req.path)) {
@@ -2176,6 +2192,7 @@ public class WebServer {
                 .put("routingSummary", core.printer.routingSummary(core.stubEnabled()))
                 .put("density", core.printer.getDensity())
                 .put("densityLabel", Printer.densityLabel(core.printer.getDensity()))
+                .put("b1Beep", core.printer.isB1BeepEnabled())
                 .put("hasNb55", core.printer.hasNb55Service())
                 .put("useBt", core.printer.useBt())
                 .put("connected", core.printer.ready())

@@ -86,10 +86,10 @@ def main() -> None:
 
     # aapt2 dump badging + manifest hardening
     badg = subprocess.check_output([f"{BT}/aapt2", "dump", "badging", RELEASE_APK], text=True)
-    assert "package: name='org.sitcon.merch' versionCode='13' versionName='2.7.1'" in badg, f"Bad badging:\n{badg[:300]}"
+    assert "package: name='org.sitcon.merch' versionCode='14' versionName='2.7.2'" in badg, f"Bad badging:\n{badg[:300]}"
     assert "sdkVersion:'29'" in badg and "targetSdkVersion:'33'" in badg
     assert "application-debuggable" not in badg, "Release APK MUST NOT be debuggable!"
-    record("QA-PKG-04", "Packaging", "Manifest 版本與商業合規（v2.7.1 / non-debuggable）", "org.sitcon.merch v2.7.1 (code 13), minSdk 29 / targetSdk 33")
+    record("QA-PKG-04", "Packaging", "Manifest 版本與商業合規（v2.7.2 / non-debuggable）", "org.sitcon.merch v2.7.2 (code 14), minSdk 29 / targetSdk 33")
 
     with zipfile.ZipFile(RELEASE_APK, "r") as zf:
         entries = set(zf.namelist())
@@ -116,10 +116,10 @@ def main() -> None:
     if not CI_MODE:
         assert "SITCON 2027 Merch POS" in c_sig.stdout, f"Unexpected client signer DN:\n{c_sig.stdout}"
     c_badg = subprocess.check_output([f"{BT}/aapt2", "dump", "badging", client_apk], text=True)
-    assert "package: name='org.sitcon.merch.client' versionCode='13' versionName='2.7.1'" in c_badg, f"Bad client badging:\n{c_badg[:300]}"
+    assert "package: name='org.sitcon.merch.client' versionCode='14' versionName='2.7.2'" in c_badg, f"Bad client badging:\n{c_badg[:300]}"
     assert "sdkVersion:'29'" in c_badg and "targetSdkVersion:'33'" in c_badg
     assert "application-debuggable" not in c_badg, "Client Release APK MUST NOT be debuggable!"
-    record("QA-PKG-06", "Packaging", "Android 獨立收銀端 APK 簽章與 Manifest 合規", "org.sitcon.merch.client v2.7.1 (code 13), zipalign + apksigner + non-debuggable PASS")
+    record("QA-PKG-06", "Packaging", "Android 獨立收銀端 APK 簽章與 Manifest 合規", "org.sitcon.merch.client v2.7.2 (code 14), zipalign + apksigner + non-debuggable PASS")
 
     # =========================================================================
     # SUITE 2: Java Core Unit & Cross-Language HMAC / CIDR / Business Logic
@@ -134,6 +134,34 @@ def main() -> None:
     kv = dict(line.split("=", 1) for line in unit_out.strip().splitlines() if "=" in line)
     assert kv.get("UNIT_QA") == "PASS", f"Unit QA failed:\n{unit_out}"
     record("QA-BIZ-01", "Core & Crypto", "雙層憑證約束、IPv4/IPv6 CIDR、綁卡／匯入／批次去重行為單元測試", "cA=FALSE / CIDR /0 拒絕 / 7 組綁卡守門 / CSV 回滾撤銷 / 批次去重與 409 行為測試全過")
+
+    # NIIMBOT B1 receipt 韌體協定：共用 org.sitcon.merch.b1 單元測試 + 四端一致性
+    assert kv.get("B1_QA") == "PASS", f"B1 protocol QA failed:\n{unit_out}"
+    b1_checks = int(kv.get("B1_CHECKS", "0"))
+    assert b1_checks >= 20, f"B1 protocol checks too few: {b1_checks}"
+    for build in ("build.sh", "android-client/build.sh"):
+        assert "shared/src" in read_text(build), f"{build} must compile shared/src (B1Protocol)"
+    b1_nb55 = read_text("src/org/sitcon/merch/EscPosBtPrinter.java")
+    b1_lbt = read_text("android-client/src/org/sitcon/merch/client/LocalBtPrinter.java")
+    b1_and = read_text("android-client/src/org/sitcon/merch/client/B1BleNfcReader.java")
+    b1_ios = read_text("ios/Sources/Services/B1BleNfcReader.swift")
+    b1_web = read_text("assets/web/index.html")
+    b1_prn = read_text("src/org/sitcon/merch/Printer.java")
+    b1_ws = read_text("src/org/sitcon/merch/WebServer.java")
+    for name, src in (("EscPosBtPrinter", b1_nb55), ("LocalBtPrinter", b1_lbt)):
+        assert "EscPosRaster.encode(" in src and "B1Protocol.densityFrame(" in src and "B1Protocol.isB1Name(" in src, name
+        assert "encodeEscPosBitmap" not in src and "0x21 ^ 0x01" not in src, f"{name} must not duplicate B1 encoding"
+        assert "(b1Beep && isNiimbotB1())" in src and "testB1Beep(" in src, f"{name} beep must be gated to B1"
+    assert "B1Protocol.nfcPollFrame()" in b1_and and "B1Protocol.BadgeDebouncer" in b1_and and "holdUidUntilLiftOff" not in b1_and
+    assert "liftOffEmptyPolls = 3" in b1_ios and "minHoldSeconds: TimeInterval = 10" in b1_ios
+    assert "B1_LIFT_OFF_EMPTY_POLLS = 3" in b1_web and "B1_MIN_HOLD_MS = 10000" in b1_web
+    assert "0x55, 0x55, 0x1A, 0x01, 0x55, 0x4E, 0xAA, 0xAA" in b1_ios and "0x55, 0x55, 0x1A, 0x01, 0x55, 0x4E, 0xAA, 0xAA" in b1_web
+    assert 'sp.getBoolean("b1_beep", false)' in b1_prn, "B1 beep must default OFF"
+    assert '"/api/printer/test-beep"' in b1_ws and '.put("b1Beep"' in b1_ws and 'j.has("b1Beep")' in b1_ws
+    assert "/api/printer/test-beep" in b1_web and "/api/printer/test-beep" in read_text("ios/Sources/Services/POSAPIClient.swift")
+    assert "/api/printer/test-beep" in read_text("android-client/src/org/sitcon/merch/client/PosApiClient.java")
+    record("QA-B1-01", "B1 Firmware", "NIIMBOT B1 receipt 韌體協定共用模組、名牌抬起去抖與出單提示音",
+           f"{b1_checks} 項 JVM 測試（封包／分段解析／壞校驗重同步／列印中無卡不放行名牌／ESC/POS 點陣圖）＋ NB55／Android／iOS／Web 四端一致")
 
     test_key = "sitcon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     vecs = [
@@ -323,7 +351,7 @@ def main() -> None:
     assert '"/api/shift"' in ws and '"/api/shift/handover"' in ws and '"shiftDetails"' in ws and '"byTerminal"' in ws and '"transferAccount"' in ws and '"shiftStats"' in ws
     assert "轉帳帳戶" in rrj and "transferBox" in ma and "etTransferAcct" in ma and "askHandoverShift" in ma and "!r.allTime" in ma and "btnShiftPill" not in ma
     assert "transfer-box" in html and "transfer-account" in html and "rep-shift-details" in html and "top-terminal" in html and "dlg-handover" in html and "ord-shift-label" in html and "top-shift" not in html
-    assert 'android:versionCode="13"' in mf and 'android:versionName="2.7.1"' in mf
+    assert 'android:versionCode="14"' in mf and 'android:versionName="2.7.2"' in mf
     record("QA-SFT-01", "Shift & Terminal", "無限班別交班、收銀台分帳、詳細總報表（含作廢人員）與轉帳帳戶驗證", "Schema v7 / 班A→班B→...→班AA 無限延伸 / 僅班別報表提示交班 / 紀錄顯示 X 班營業")
 
     # v2.4.0-2.4.1 operational optimizations (#5-#9)
@@ -394,7 +422,7 @@ def main() -> None:
     apidoc = read_text("API.md")
     manual = read_text("docs/USER_MANUAL.md")
     relnotes = read_text("RELEASE_NOTES.md")
-    assert "openapi: 3.1.0" in openapi and "version: 2.7.1" in openapi
+    assert "openapi: 3.1.0" in openapi and "version: 2.7.2" in openapi
     assert "CONFLICT_STOCK_MISMATCH" in openapi and "perBadgeLimit" in openapi and "expectedRemaining" in openapi and "sku:" in openapi
     assert "同一批次不可重複調整相同商品" in openapi and "銷售毛額" in openapi
     for path_key in [
@@ -416,10 +444,10 @@ def main() -> None:
     # =========================================================================
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S %Z").strip()
     lines = [
-        "# SITCON 2027 紀念品攤位 POS — 標準化商業測試報告（v2.7.1）",
+        "# SITCON 2027 紀念品攤位 POS — 標準化商業測試報告（v2.7.2）",
         "",
         f"- **測試執行時間**：`{now_str}`",
-        "- **受測版本**：`org.sitcon.merch` v2.7.1（`versionCode: 13`）",
+        "- **受測版本**：`org.sitcon.merch` v2.7.2（`versionCode: 14`）",
         f"- **正式發行檔**：`sitcon-merch-release.apk`（`{apk_size:,}` bytes）",
         f"- **APK SHA-256**：`{apk_sha}`",
         f"- **正式簽章憑證 SHA-256**：`{cert_sha}`",

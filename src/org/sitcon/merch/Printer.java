@@ -443,6 +443,44 @@ public class Printer {
         }
     }
 
+    /** B1 出單提示音（ESC B）：僅新版 B1 receipt 韌體支援，預設關閉；只對名稱判定為 B1 的經典藍牙出單機生效。 */
+    public boolean isB1BeepEnabled() {
+        return sp != null && sp.getBoolean("b1_beep", false);
+    }
+
+    public void setB1BeepEnabled(boolean enabled) {
+        if (sp != null) sp.edit().putBoolean("b1_beep", enabled).apply();
+        notifyStateChanged();
+    }
+
+    /**
+     * 測試 B1 蜂鳴器（不出紙）。target 同列印路由：空字串＝主機預設、b1、bt:&lt;MAC&gt;；NB55 內建與不出單模式無蜂鳴器。
+     * 回傳實際響鈴的裝置名稱。
+     */
+    public synchronized String testB1Beep(String target) throws Exception {
+        if (bt == null) throw new Exception("藍牙模組未初始化");
+        String norm = normalizeTarget(target);
+        String addr;
+        if (MODE_NONE.equals(norm)) throw new Exception("此收銀台設為「不出單」，沒有可測試的出單機");
+        if (norm.startsWith(BT_TARGET_PREFIX)) {
+            addr = norm.substring(BT_TARGET_PREFIX.length());
+            if (!isBondedBtAddress(addr)) throw new Exception("指定的藍牙印表機尚未於 NB55 系統藍牙配對");
+            if (!isAllowedBtPrinterAddress(addr)) throw new Exception("僅允許指定符合出單機特徵或已由管理員綁定的藍牙裝置");
+        } else {
+            String m = norm.length() == 0 ? getMode() : normalizeMode(norm, false);
+            if (MODE_NB55.equals(m)) throw new Exception("NB55 內建印表機沒有可控制的蜂鳴器，請改選 B1 藍牙出單機");
+            addr = getSavedBtAddress();
+        }
+        try {
+            bt.testB1Beep(addr, null);
+        } catch (SecurityException se) {
+            throw new Exception("尚未授予藍牙權限（請先到設定按「連線藍牙」授權）", se);
+        }
+        lastBtStatus = "線上就緒";
+        notifyStateChanged();
+        return bt.getDeviceName();
+    }
+
     private void printViaBt(Bitmap bmp) throws Exception {
         printViaBtAddress(bmp, getSavedBtAddress(), true);
     }
@@ -458,7 +496,7 @@ public class Printer {
             }
         }
         try {
-            bt.printBitmap(bmp, addr, getDensity(), null);
+            bt.printBitmap(bmp, addr, getDensity(), isB1BeepEnabled(), null);
         } catch (SecurityException se) {
             throw new Exception("尚未授予藍牙權限（請先到設定按「連線藍牙」授權）", se);
         }

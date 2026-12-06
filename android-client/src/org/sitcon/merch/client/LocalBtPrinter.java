@@ -13,7 +13,9 @@ import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.util.Log;
 
-import java.io.ByteArrayOutputStream;
+import org.sitcon.merch.b1.B1Protocol;
+import org.sitcon.merch.b1.EscPosRaster;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -38,9 +40,7 @@ public class LocalBtPrinter {
     private static final String TAG = "LocalBtPrinter";
     private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
 
-    public static final int HEAD_DOTS = 384;
-    public static final int ROW_BYTES = HEAD_DOTS / 8; // 48
-    private static final int BAND_MAX_ROWS = 256;
+    public static final int HEAD_DOTS = EscPosRaster.HEAD_DOTS;
     private static final int TX_CHUNK = 240;
 
     public interface StatusListener {
@@ -118,14 +118,7 @@ public class LocalBtPrinter {
     }
 
     public static int printerScore(String name) {
-        if (name == null) return 0;
-        String u = name.toUpperCase(Locale.US);
-        if (u.startsWith("B1-") || u.equals("B1")) return 100;
-        if (u.contains("B1") || u.contains("NIIMBOT")) return 80;
-        if (u.contains("PRINTER") || u.contains("POS") || u.contains("MTP")
-                || u.contains("RPP") || u.contains("XP-") || u.contains("GP-")
-                || u.contains("58") || u.contains("ESC")) return 50;
-        return 0;
+        return B1Protocol.printerScore(name);
     }
 
     private void closeActiveStreams() {
@@ -303,15 +296,12 @@ public class LocalBtPrinter {
     }
 
     private boolean isNiimbotB1() {
-        String u = deviceName == null ? "" : deviceName.toUpperCase(Locale.US);
-        return u.startsWith("B1-") || u.equals("B1") || u.contains("NIIMBOT");
+        return B1Protocol.isB1Name(deviceName);
     }
 
     private void sendB1HardwareDensity(int density) {
         if (!isConnected() || !isNiimbotB1()) return;
-        int d = Math.max(1, Math.min(5, density));
-        int chk = 0x21 ^ 0x01 ^ d;
-        byte[] pkt = new byte[]{0x55, 0x55, 0x21, 0x01, (byte) d, (byte) chk, (byte) 0xAA, (byte) 0xAA};
+        byte[] pkt = B1Protocol.densityFrame(density);
         try {
             drainInput();
             out.write(pkt);
@@ -324,52 +314,15 @@ public class LocalBtPrinter {
         }
     }
 
-    public static byte[] encodeEscPosBitmap(Bitmap bmp) {
-        int w = bmp.getWidth();
-        int h = bmp.getHeight();
-        int xOff = (w - HEAD_DOTS) / 2;
-
-        ByteArrayOutputStream bo = new ByteArrayOutputStream(h * ROW_BYTES + 128);
-        bo.write(0x1B); bo.write('@');
-        bo.write(0x1B); bo.write('a'); bo.write(1);
-
-        int[] stripPixels = new int[w * BAND_MAX_ROWS];
-        byte[] bandBuf = new byte[BAND_MAX_ROWS * ROW_BYTES];
-
-        int y0 = 0;
-        while (y0 < h) {
-            int bh = Math.min(BAND_MAX_ROWS, h - y0);
-            bmp.getPixels(stripPixels, 0, w, 0, y0, w, bh);
-            for (int row = 0; row < bh; row++) {
-                int rowStart = row * w;
-                int outRow = row * ROW_BYTES;
-                for (int bx = 0; bx < ROW_BYTES; bx++) {
-                    int bits = 0;
-                    for (int bit = 0; bit < 8; bit++) {
-                        int sx = bx * 8 + bit + xOff;
-                        if (sx >= 0 && sx < w) {
-                            int px = stripPixels[rowStart + sx];
-                            int lum = (Color.red(px) * 299 + Color.green(px) * 587 + Color.blue(px) * 114) / 1000;
-                            if (lum < 128) bits |= (0x80 >> bit);
-                        }
-                    }
-                    bandBuf[outRow + bx] = (byte) bits;
-                }
-            }
-            bo.write(0x1D); bo.write('v'); bo.write('0'); bo.write(0);
-            bo.write(ROW_BYTES & 0xFF); bo.write((ROW_BYTES >> 8) & 0xFF);
-            bo.write(bh & 0xFF); bo.write((bh >> 8) & 0xFF);
-            bo.write(bandBuf, 0, bh * ROW_BYTES);
-            y0 += bh;
-        }
-
-        bo.write(0x1B); bo.write('d'); bo.write(4);
-        bo.write(0x1D); bo.write('V'); bo.write(66); bo.write(0);
-        return bo.toByteArray();
+    public synchronized void printBitmap(Bitmap bmp, String savedAddress, int density, StatusListener cb) throws IOException {
+        printBitmap(bmp, savedAddress, density, false, cb);
     }
 
-    public synchronized void printBitmap(Bitmap bmp, String savedAddress, int density, StatusListener cb) throws IOException {
-        byte[] payload = encodeEscPosBitmap(bmp);
+    /**
+     * @param b1Beep 連線對象確認為 B1 時，於收據資料後附加 ESC B 1 1（新版 receipt 韌體收到整張收據即響一聲）；非 B1 一律不送。
+     */
+    public synchronized void printBitmap(Bitmap bmp, String savedAddress, int density, boolean b1Beep, StatusListener cb) throws IOException {
+        byte[] payload = EscPosRaster.encode(bmp);
         IOException firstErr = null;
         String wantAddr = savedAddress == null ? "" : savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
 
@@ -386,7 +339,7 @@ public class LocalBtPrinter {
                         wasAlreadyConnected = true;
                     }
                     sendB1HardwareDensity(density);
-                    sendEscPosPayload(payload, cb);
+                    sendEscPosPayload(payload, (b1Beep && isNiimbotB1()) ? B1Protocol.escBeepOnce() : null, cb);
                     return;
                 } catch (IOException e) {
                     firstErr = e;
@@ -410,7 +363,33 @@ public class LocalBtPrinter {
         }
     }
 
-    private void sendEscPosPayload(byte[] payload, StatusListener cb) throws IOException {
+    /** 測試本機直連 B1 的蜂鳴器（不出紙）；非 B1 出單機會拒絕。需新版 B1 receipt 韌體。 */
+    public synchronized void testB1Beep(String savedAddress, StatusListener cb) throws IOException {
+        String wantAddr = savedAddress == null ? "" : savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
+        printing = true;
+        pendingDisconnect = false;
+        try {
+            boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
+            if (!isConnected() || addrMismatch) connect(savedAddress, cb);
+            if (!isNiimbotB1()) {
+                throw new IOException("「" + deviceName + "」不是 NIIMBOT B1，無法控制蜂鳴器");
+            }
+            drainInput();
+            out.write(B1Protocol.escBeepOnce());
+            out.flush();
+            if (queryDleEot(1, 1500).length == 0) {
+                throw new IOException("已送出蜂鳴指令，但 B1 未回應狀態查詢");
+            }
+        } catch (IOException e) {
+            closeActiveStreams();
+            throw e;
+        } finally {
+            printing = false;
+            if (pendingDisconnect) closeActiveStreams();
+        }
+    }
+
+    private void sendEscPosPayload(byte[] payload, byte[] tail, StatusListener cb) throws IOException {
         if (!isConnected()) throw new IOException("本機藍牙印表機未連線");
         byte[] r1 = queryDleEot(1, 550);
         byte[] r4 = queryDleEot(4, 550);
@@ -435,6 +414,7 @@ public class LocalBtPrinter {
             off += n;
             if ((off % (TX_CHUNK * 4)) == 0 || off >= payload.length) out.flush();
         }
+        if (tail != null && tail.length > 0) out.write(tail);
         out.flush();
         if (hasStatus) {
             byte[] ack = queryDleEot(1, 4500);

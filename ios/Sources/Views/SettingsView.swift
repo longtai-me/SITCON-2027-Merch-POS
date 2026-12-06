@@ -191,6 +191,19 @@ struct SettingsView: View {
                     }
                 }
                 .padding(.vertical, 4)
+
+                Toggle(isOn: Binding(
+                    get: { p?.b1Beep ?? false },
+                    set: { on in Task { await store.updatePrinterB1Beep(on) } }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("B1 出單提示音")
+                        Text("B1 收到整張收據時嗶一聲，需新版 B1 receipt 韌體")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(store.isOffline || p?.b1Beep == nil)
             } else if let densityLabel = p?.densityLabel, !densityLabel.isEmpty {
                 HStack {
                     Text("列印濃度")
@@ -207,6 +220,13 @@ struct SettingsView: View {
                 Label("列印測試頁", systemImage: "printer")
             }
             .disabled(store.isOffline)
+
+            Button {
+                Task { await store.runTestBeep() }
+            } label: {
+                Label("測試 B1 蜂鳴器", systemImage: "speaker.wave.2")
+            }
+            .disabled(store.isOffline || store.printerTarget == "none")
         } header: {
             Text("本機出單機與印表機")
         } footer: {

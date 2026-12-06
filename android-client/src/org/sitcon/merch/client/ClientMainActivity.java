@@ -576,6 +576,12 @@ public class ClientMainActivity extends Activity {
         return pObj != null ? pObj.optInt("density", 3) : 3;
     }
 
+    /** 主機「B1 出單提示音」設定（本機直連 B1 同樣遵循）。 */
+    private boolean currentHostB1Beep() {
+        JSONObject pObj = infoJson != null ? infoJson.optJSONObject("printer") : null;
+        return pObj != null && pObj.optBoolean("b1Beep", false);
+    }
+
     private void printOrderViaLocalBt(final long orderId, final String label) {
         withLocalBtPermission(new Runnable() {
             @Override public void run() {
@@ -584,6 +590,7 @@ public class ClientMainActivity extends Activity {
                 toast("本機藍牙列印中（" + label + "）…");
                 final String addr = localBtAddr;
                 final int density = currentHostDensity();
+                final boolean b1Beep = currentHostB1Beep();
                 netExec.execute(new Runnable() {
                     @Override public void run() {
                         Bitmap bmp = null;
@@ -591,7 +598,7 @@ public class ClientMainActivity extends Activity {
                             byte[] png = api.fetchOrderPreviewPng(orderId, label);
                             bmp = BitmapFactory.decodeByteArray(png, 0, png.length);
                             if (bmp == null) throw new Exception("無法解析收據影像");
-                            localBtPrinter.printBitmap(bmp, addr, density, null);
+                            localBtPrinter.printBitmap(bmp, addr, density, b1Beep, null);
                             final String devName = localBtPrinter.getDeviceName();
                             ui.post(new Runnable() {
                                 @Override public void run() {
@@ -4027,6 +4034,35 @@ public class ClientMainActivity extends Activity {
             }
             prCard.addView(dTrack);
 
+            // B1 出單提示音（ESC B；需新版 B1 receipt 韌體，只對 B1 藍牙出單機生效）＋ 測試蜂鳴器
+            final boolean beepOn = pObj != null && pObj.optBoolean("b1Beep", false);
+            LinearLayout beepRow = hRow();
+            beepRow.setPadding(0, dp(10), 0, 0);
+            Button btnBeep = smallBtn(beepOn ? "B1 出單提示音：開啟" : "B1 出單提示音：關閉",
+                    beepOn ? C_ACCENT_SOFT : C_BG, beepOn ? C_ACCENT : C_TEXT);
+            btnBeep.setBackground(roundBg(beepOn ? C_ACCENT_SOFT : C_BG, 10, beepOn ? C_ACCENT : C_BORDER));
+            btnBeep.setSingleLine(true);
+            btnBeep.setPadding(dp(6), dp(9), dp(6), dp(9));
+            btnBeep.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    sendPrinterConfig("b1Beep", Boolean.valueOf(!beepOn), !beepOn ? "已開啟 B1 出單提示音" : "已關閉 B1 出單提示音");
+                }
+            });
+            Button btnBeepTest = smallBtn("測試蜂鳴器", C_BG, C_TEXT);
+            btnBeepTest.setBackground(roundBg(C_BG, 10, C_BORDER));
+            btnBeepTest.setSingleLine(true);
+            btnBeepTest.setPadding(dp(6), dp(9), dp(6), dp(9));
+            btnBeepTest.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { triggerTestBeep(); }
+            });
+            LinearLayout.LayoutParams beepLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f);
+            LinearLayout.LayoutParams beepTestLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            beepTestLp.leftMargin = dp(6);
+            beepRow.addView(btnBeep, beepLp);
+            beepRow.addView(btnBeepTest, beepTestLp);
+            prCard.addView(beepRow);
+            prCard.addView(tv("B1 收到整張收據時嗶一聲（約開始出紙時），需新版 B1 receipt 韌體；本機直連 B1 同樣適用。", 11.5f, C_MUTED, false));
+
             // 藍牙三鍵列（連線藍牙 / 中斷藍牙 / 選擇藍牙 — 對齊 NB55）
             LinearLayout btRow = hRow();
             btRow.setPadding(0, dp(10), 0, 0);
@@ -4069,6 +4105,15 @@ public class ClientMainActivity extends Activity {
                 @Override public void onClick(View v) { triggerTestPrint(); }
             });
             prCard.addView(btnTestC, tlp);
+            Button btnBeepC = smallBtn("測試蜂鳴器", C_BG, C_TEXT);
+            btnBeepC.setBackground(roundBg(C_BG, 10, C_BORDER));
+            btnBeepC.setPadding(dp(12), dp(10), dp(12), dp(10));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.topMargin = dp(8);
+            btnBeepC.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { triggerTestBeep(); }
+            });
+            prCard.addView(btnBeepC, blp);
         }
         leftCol.addView(prCard);
 
@@ -4442,12 +4487,13 @@ public class ClientMainActivity extends Activity {
                     toast("本機藍牙列印測試頁中…");
                     final String addr = localBtAddr;
                     final int density = currentHostDensity();
+                    final boolean b1Beep = currentHostB1Beep();
                     netExec.execute(new Runnable() {
                         @Override public void run() {
                             Bitmap bmp = null;
                             try {
                                 bmp = LocalBtPrinter.buildTestBitmap(terminalName, localBtName);
-                                localBtPrinter.printBitmap(bmp, addr, density, null);
+                                localBtPrinter.printBitmap(bmp, addr, density, b1Beep, null);
                                 final String devName = localBtPrinter.getDeviceName();
                                 ui.post(new Runnable() {
                                     @Override public void run() { if (!isUiDead()) toast("✓ 本機藍牙測試頁已印出（" + devName + "）"); }
@@ -4476,6 +4522,48 @@ public class ClientMainActivity extends Activity {
                     });
                 } catch (final Exception e) {
                     handleActionError(e, "測試列印失敗");
+                }
+            }
+        });
+    }
+
+    /** 測試 B1 蜂鳴器：本機直連時直接對身邊的 B1 送 ESC B，否則由 NB55 對此收銀台的出單路由送出。 */
+    private void triggerTestBeep() {
+        if ("none".equals(printerTarget)) { toast("此收銀台設為「不出單」，沒有可測試的出單機"); return; }
+        if ("local_bt".equals(printerTarget)) {
+            withLocalBtPermission(new Runnable() {
+                @Override public void run() {
+                    final String addr = localBtAddr;
+                    netExec.execute(new Runnable() {
+                        @Override public void run() {
+                            String msg;
+                            try {
+                                localBtPrinter.testB1Beep(addr, null);
+                                msg = "已讓 " + localBtPrinter.getDeviceName() + " 響一聲（沒聽到請確認 B1 為新版 receipt 韌體）";
+                            } catch (Exception e) {
+                                msg = "測試蜂鳴器失敗：" + e.getMessage();
+                            }
+                            final String fm = msg;
+                            ui.post(new Runnable() {
+                                @Override public void run() { if (!isUiDead()) toast(fm); }
+                            });
+                        }
+                    });
+                }
+            });
+            return;
+        }
+        netExec.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    final JSONObject r = api.testBeep(printerTarget);
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            if (!isUiDead()) toast(r.optBoolean("ok", false) ? r.optString("message", "已送出蜂鳴") : r.optString("error", "測試蜂鳴器失敗"));
+                        }
+                    });
+                } catch (final Exception e) {
+                    handleActionError(e, "測試蜂鳴器失敗");
                 }
             }
         });

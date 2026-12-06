@@ -7,7 +7,10 @@ import java.net.InetAddress;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Locale;
+import java.util.List;
 import java.util.Map;
+import org.sitcon.merch.b1.B1Protocol;
+import org.sitcon.merch.b1.EscPosRaster;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
@@ -26,6 +29,86 @@ public class CommercialQaRunner {
         } else {
             throw new IllegalArgumentException("Unknown mode: " + mode);
         }
+    }
+
+    private static String hex(byte[] b) {
+        StringBuilder sb = new StringBuilder();
+        for (byte x : b) sb.append(String.format(Locale.US, "%02X", x & 0xFF));
+        return sb.toString();
+    }
+
+    private static byte[] unhex(String h) {
+        byte[] o = new byte[h.length() / 2];
+        for (int i = 0; i < o.length; i++) o[i] = (byte) Integer.parseInt(h.substring(i * 2, i * 2 + 2), 16);
+        return o;
+    }
+
+    /** NIIMBOT B1 receipt 韌體協定（NB55 與 Android 收銀端共用 org.sitcon.merch.b1）。 */
+    private static void runB1ProtocolSuite() {
+        int n = 0;
+        // 封包編碼：與韌體 test_nfc_tap.py / 實機抓包一致
+        check("55551A01554EAAAA".equals(hex(B1Protocol.nfcPollFrame())), "B1 NFC poll frame mismatch"); n++;
+        check("5555210103 23AAAA".replace(" ", "").equals(hex(B1Protocol.densityFrame(3))), "B1 density frame mismatch"); n++;
+        check(hex(B1Protocol.densityFrame(0)).equals(hex(B1Protocol.densityFrame(1)))
+                && hex(B1Protocol.densityFrame(9)).equals(hex(B1Protocol.densityFrame(5))), "B1 density must clamp to 1..5"); n++;
+        check("1B420101".equals(hex(B1Protocol.escBeepOnce())), "B1 ESC B beep bytes mismatch"); n++;
+        check(B1Protocol.isB1Name("B1-SITCON-1") && B1Protocol.isB1Name("b1") && B1Protocol.isB1Name("NIIMBOT B1")
+                && !B1Protocol.isB1Name("XP-58") && !B1Protocol.isB1Name("B12") && !B1Protocol.isB1Name(null), "B1 name detection failed"); n++;
+        check(B1Protocol.printerScore("B1-SITCON-1") == 100 && B1Protocol.printerScore("XP-58IIH") == 50
+                && B1Protocol.printerScore("AirPods") == 0, "printerScore ranking changed"); n++;
+
+        // 串流解析：雜訊、BLE 分段、壞校驗
+        B1Protocol.FrameParser fp = new B1Protocol.FrameParser();
+        byte[] uid7 = unhex("55551B080704A1B2C3D4E5F6" + "00" + "AAAA");
+        int cs = 0; for (int i = 2; i < 12; i++) cs ^= uid7[i] & 0xFF; uid7[12] = (byte) cs;
+        List<B1Protocol.Frame> fr = fp.feed(unhex("00FF55"));
+        fr.addAll(fp.feed(java.util.Arrays.copyOfRange(uid7, 0, 5)));
+        fr.addAll(fp.feed(java.util.Arrays.copyOfRange(uid7, 5, uid7.length)));
+        check(fr.size() == 1 && fr.get(0).cmd == 0x1B, "FrameParser must reassemble split frame after noise"); n++;
+        byte[] bad = uid7.clone(); bad[12] ^= 1;
+        fr = fp.feed(bad);
+        fr.addAll(fp.feed(unhex("55551B01001AAAAA")));
+        check(fr.size() == 1 && fr.get(0).data.length == 1, "FrameParser must drop bad checksum and resync"); n++;
+
+        // 0x1B 回覆解讀
+        B1Protocol.NfcReading rd = B1Protocol.parseNfcReply(new B1Protocol.FrameParser().feed(uid7).get(0));
+        check(rd.kind == B1Protocol.NfcReading.BADGE && "04A1B2C3D4E5F6".equals(rd.uidHex), "7-byte badge parse failed"); n++;
+        B1Protocol.NfcReading empty = B1Protocol.parseNfcReply(new B1Protocol.FrameParser().feed(unhex("55551B01001AAAAA")).get(0));
+        check(empty.kind == B1Protocol.NfcReading.EMPTY, "empty reply parse failed"); n++;
+        B1Protocol.NfcReading card4 = B1Protocol.parseNfcReply(new B1Protocol.FrameParser().feed(B1Protocol.frame(0x1B, unhex("04898A9952"))).get(0));
+        check(card4.kind == B1Protocol.NfcReading.OTHER_CARD && card4.uidLen == 4 && "898A9952".equals(card4.uidHex), "4-byte card parse failed"); n++;
+
+        // 抬起去抖：B1 列印中回「無卡」不得放行同一張名牌
+        B1Protocol.BadgeDebouncer db = new B1Protocol.BadgeDebouncer();
+        long t0 = 1_000_000L;
+        check(db.onReading(rd, t0) == B1Protocol.BadgeDebouncer.EVT_BADGE, "first badge read must fire"); n++;
+        for (int i = 0; i < 6; i++) db.onReading(empty, t0 + 500 + i * 420);
+        check(db.onReading(rd, t0 + 4000) == B1Protocol.BadgeDebouncer.EVT_NONE, "badge left on B1 during print MUST NOT re-fire"); n++;
+        for (int i = 0; i < 2; i++) db.onReading(empty, t0 + 15000 + i * 420);
+        check(db.onReading(rd, t0 + 16000) == B1Protocol.BadgeDebouncer.EVT_NONE, "2 empty polls must not release hold"); n++;
+        for (int i = 0; i < 3; i++) db.onReading(empty, t0 + 30000 + i * 420);
+        check(db.onReading(rd, t0 + 32000) == B1Protocol.BadgeDebouncer.EVT_BADGE, "lifted badge must fire again"); n++;
+        check(db.onReading(card4, t0 + 33000) == B1Protocol.BadgeDebouncer.EVT_WRONG_CARD
+                && db.onReading(card4, t0 + 33500) == B1Protocol.BadgeDebouncer.EVT_NONE, "wrong-card warning must fire once"); n++;
+        db.markConsumed("04a1b2c3d4e5f6", t0 + 40000);
+        check(db.onReading(rd, t0 + 40500) == B1Protocol.BadgeDebouncer.EVT_NONE, "markConsumed must hold (case-insensitive)"); n++;
+        db.clear();
+        check(db.onReading(rd, t0 + 41000) == B1Protocol.BadgeDebouncer.EVT_BADGE, "clear() (重刷) must release immediately"); n++;
+
+        // ESC/POS 點陣圖編碼（384 dots，256 列一帶）
+        final int w = EscPosRaster.HEAD_DOTS, h = 300;
+        byte[] esc = EscPosRaster.encode(w, h, new EscPosRaster.RowSource() {
+            @Override public void getRows(int[] dst, int y0, int rows) {
+                for (int r = 0; r < rows; r++) for (int x = 0; x < w; x++) dst[r * w + x] = (x < 8) ? 0xFF000000 : 0xFFFFFFFF;
+            }
+        });
+        check(esc.length == 5 + (8 + 256 * 48) + (8 + 44 * 48) + 7, "EscPosRaster length mismatch: " + esc.length); n++;
+        check("1B401B6101".equals(hex(java.util.Arrays.copyOfRange(esc, 0, 5)))
+                && "1D76300030000001".equals(hex(java.util.Arrays.copyOfRange(esc, 5, 13)))
+                && (esc[13] & 0xFF) == 0xFF && esc[14] == 0
+                && "1B64041D564200".equals(hex(java.util.Arrays.copyOfRange(esc, esc.length - 7, esc.length))), "EscPosRaster structure mismatch"); n++;
+        System.out.println("B1_QA=PASS");
+        System.out.println("B1_CHECKS=" + n);
     }
 
     private static void runUnitSuite() throws Exception {
@@ -98,7 +181,7 @@ public class CommercialQaRunner {
         Db.Line negPb = new Db.Line("兌換", "貼紙", 0, 1, -1, -5);
         check(negPb.perBadgeLimit == 0, "Db.Line negative perBadgeLimit must clamp to 0");
         check("12,500".equals(ReceiptRenderer.fmt(12500)), "ReceiptRenderer.fmt failed");
-        check("2.7.1".equals(AppCore.APP_VERSION) && "v1".equals(AppCore.API_VERSION), "Version constants mismatch");
+        check("2.7.2".equals(AppCore.APP_VERSION) && "v1".equals(AppCore.API_VERSION), "Version constants mismatch");
         check("B".equals(AppCore.incrementAlphaSuffix("A")), "Alpha A->B failed");
         check("D".equals(AppCore.incrementAlphaSuffix("C")), "Alpha C->D failed");
         check("AA".equals(AppCore.incrementAlphaSuffix("Z")), "Alpha Z->AA failed");
@@ -234,6 +317,7 @@ public class CommercialQaRunner {
             String h = AppCore.computeExtHmacHex(key, vecs[i][0], vecs[i][1], "1796245000", "a1b2c3d4e5f60718293a4b5c6d7e8f90", vecs[i][2].getBytes("UTF-8"));
             System.out.println("VEC_" + i + "=" + h);
         }
+        runB1ProtocolSuite();
         System.out.println("UNIT_QA=PASS");
     }
 

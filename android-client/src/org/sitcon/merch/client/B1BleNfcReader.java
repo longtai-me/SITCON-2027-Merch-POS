@@ -22,6 +22,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelUuid;
 
+import org.sitcon.merch.b1.B1Protocol;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -37,11 +39,9 @@ import java.util.UUID;
  * Supports continuous auto-listen while on Checkout, automatic reconnect, lift-off debounce, and audio beep feedback.
  */
 public final class B1BleNfcReader {
-    public static final UUID SERVICE_UUID = UUID.fromString("e7810a71-73ae-499d-8c15-faa9aef0c3f2");
+    public static final UUID SERVICE_UUID = UUID.fromString(B1Protocol.BLE_SERVICE_UUID);
     private static final UUID CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
-    private static final byte[] POLL_PACKET = new byte[]{
-            0x55, 0x55, 0x1A, 0x01, 0x55, 0x4E, (byte) 0xAA, (byte) 0xAA
-    };
+    private static final byte[] POLL_PACKET = B1Protocol.nfcPollFrame();
     private static final long POLL_INTERVAL_MS = 420L;
     private static final long CONNECT_TIMEOUT_MS = 10000L;
     private static final long AUTO_RECONNECT_BACKOFF_MS = 8000L;
@@ -76,7 +76,8 @@ public final class B1BleNfcReader {
     private volatile boolean connecting = false;
     private volatile boolean autoListenEnabled = true;
     private volatile boolean shouldListenNow = false;
-    private String holdUidUntilLiftOff = null;
+    /** 名牌抬起去抖（共用 B1Protocol 規則：列印中的「無卡」不會被誤判為已拿開）。 */
+    private final B1Protocol.BadgeDebouncer debouncer = new B1Protocol.BadgeDebouncer();
     private volatile String connectedAddr = "";
     private volatile String connectedName = "";
     private long lastAutoConnectAttemptMs = 0L;
@@ -84,8 +85,7 @@ public final class B1BleNfcReader {
     private boolean scanUiNotifyPending = false;
     private ToneGenerator activeTone;
 
-    private final byte[] rxBuf = new byte[256];
-    private int rxLen = 0;
+    private final B1Protocol.FrameParser rxParser = new B1Protocol.FrameParser();
 
     private final Map<String, DiscoveredB1> discoveredMap = new LinkedHashMap<String, DiscoveredB1>();
 
@@ -346,13 +346,11 @@ public final class B1BleNfcReader {
     }
 
     public void markBadgeConsumed(String uid) {
-        if (uid != null && !uid.isEmpty()) {
-            holdUidUntilLiftOff = uid.toUpperCase(Locale.US);
-        }
+        debouncer.markConsumed(uid, System.currentTimeMillis());
     }
 
     public void clearLiftOffHold() {
-        holdUidUntilLiftOff = null;
+        debouncer.clear();
     }
 
     public boolean isScanningDevices() {
@@ -460,7 +458,7 @@ public final class B1BleNfcReader {
     private void syncPollingState() {
         boolean wantPoll = isConnected() && autoListenEnabled && shouldListenNow;
         if (wantPoll && !pollingBadge) {
-            rxLen = 0;
+            rxParser.reset();
             pollingBadge = true;
             notifyState();
             ui.removeCallbacks(pollTick);
@@ -498,7 +496,7 @@ public final class B1BleNfcReader {
         pollingBadge = false;
         connecting = false;
         txRxChar = null;
-        rxLen = 0;
+        rxParser.reset();
         BluetoothGatt g = gatt;
         gatt = null;
         connectedAddr = "";
@@ -559,93 +557,31 @@ public final class B1BleNfcReader {
     private void handleRxBytes(final byte[] chunk) {
         ui.post(new Runnable() {
             @Override public void run() {
-                if (rxLen + chunk.length > rxBuf.length) {
-                    rxLen = 0;
-                }
-                if (chunk.length <= rxBuf.length) {
-                    System.arraycopy(chunk, 0, rxBuf, rxLen, chunk.length);
-                    rxLen += chunk.length;
-                    parseRxBuffer();
+                for (B1Protocol.Frame f : rxParser.feed(chunk)) {
+                    if (handleFrame(f)) return;
                 }
             }
         });
     }
 
-    private void parseRxBuffer() {
-        while (true) {
-            int head = -1;
-            for (int i = 0; i + 1 < rxLen; i++) {
-                if (rxBuf[i] == 0x55 && rxBuf[i + 1] == 0x55) {
-                    head = i;
-                    break;
-                }
-            }
-            if (head < 0) {
-                if (rxLen > 1) {
-                    rxBuf[0] = rxBuf[rxLen - 1];
-                    rxLen = 1;
-                }
-                return;
-            }
-            if (head > 0) {
-                System.arraycopy(rxBuf, head, rxBuf, 0, rxLen - head);
-                rxLen -= head;
-            }
-            if (rxLen < 7) return;
-            int cmd = rxBuf[2] & 0xFF;
-            int dlen = rxBuf[3] & 0xFF;
-            int total = 2 + 1 + 1 + dlen + 1 + 2;
-            if (total > rxBuf.length) {
-                System.arraycopy(rxBuf, 2, rxBuf, 0, rxLen - 2);
-                rxLen -= 2;
-                continue;
-            }
-            if (rxLen < total) return;
-            if ((rxBuf[total - 2] & 0xFF) != 0xAA || (rxBuf[total - 1] & 0xFF) != 0xAA) {
-                System.arraycopy(rxBuf, 2, rxBuf, 0, rxLen - 2);
-                rxLen -= 2;
-                continue;
-            }
-            int cs = cmd ^ dlen;
-            for (int i = 0; i < dlen; i++) cs ^= (rxBuf[4 + i] & 0xFF);
-            boolean csOk = (cs == (rxBuf[4 + dlen] & 0xFF));
-            byte[] payload = new byte[dlen];
-            System.arraycopy(rxBuf, 4, payload, 0, dlen);
-            System.arraycopy(rxBuf, total, rxBuf, 0, rxLen - total);
-            rxLen -= total;
-            if (!csOk) continue;
-
-            if (cmd == 0x1B && dlen >= 1) {
-                int uidLen = payload[0] & 0xFF;
-                if (uidLen == 0) {
-                    holdUidUntilLiftOff = null;
-                    continue;
-                }
-                if (uidLen == 7 && dlen >= 8) {
-                    StringBuilder sb = new StringBuilder(14);
-                    for (int i = 0; i < 7; i++) {
-                        sb.append(String.format(Locale.US, "%02X", payload[1 + i] & 0xFF));
-                    }
-                    String hex = sb.toString();
-                    if (hex.equals(holdUidUntilLiftOff)) continue;
-                    holdUidUntilLiftOff = hex;
-                    String devName = !connectedName.isEmpty() ? connectedName : "B1";
-                    playBeep();
-                    shouldListenNow = false;
-                    stopPollingBadge();
-                    if (listener != null) listener.onB1UidScanned(hex, devName);
-                    return;
-                } else if (uidLen != 7 && dlen >= 1 + uidLen) {
-                    String key = "NON7_" + uidLen;
-                    if (!key.equals(holdUidUntilLiftOff)) {
-                        holdUidUntilLiftOff = key;
-                        if (listener != null) {
-                            listener.onB1Message("偵測到 " + uidLen + "-byte 卡片，請改刷 SITCON 7-byte 會眾名牌", true);
-                        }
-                    }
-                }
-            }
+    /** @return true 表示已讀到名牌並停止輪詢，同批次後續封包丟棄。 */
+    private boolean handleFrame(B1Protocol.Frame f) {
+        B1Protocol.NfcReading r = B1Protocol.parseNfcReply(f);
+        if (r == null) return false;
+        int evt = debouncer.onReading(r, System.currentTimeMillis());
+        if (evt == B1Protocol.BadgeDebouncer.EVT_BADGE) {
+            String devName = !connectedName.isEmpty() ? connectedName : "B1";
+            playBeep();
+            shouldListenNow = false;
+            stopPollingBadge();
+            rxParser.reset();
+            if (listener != null) listener.onB1UidScanned(r.uidHex, devName);
+            return true;
         }
+        if (evt == B1Protocol.BadgeDebouncer.EVT_WRONG_CARD && listener != null) {
+            listener.onB1Message("偵測到 " + r.uidLen + "-byte 卡片，請改刷 SITCON 7-byte 會眾名牌", true);
+        }
+        return false;
     }
 
     private void notifyState() {

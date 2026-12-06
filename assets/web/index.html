@@ -1517,11 +1517,20 @@ dialog::backdrop {
               </div>
             </div>
 
+            <div class="toggle-row">
+              <label class="switch">
+                <input id="s-b1-beep" type="checkbox">
+                <span>B1 出單提示音</span>
+              </label>
+            </div>
+            <p class="hint">B1 收到整張收據時嗶一聲（約開始出紙時），需新版 B1 receipt 韌體；NB55 內建與其他出單機不受影響。</p>
+
             <div class="row" style="margin-top:14px;">
               <button id="btn-bt-pick" type="button" class="btn btn-sm btn-soft">選擇藍牙</button>
               <button id="btn-bt-connect" type="button" class="btn btn-sm btn-primary">連線</button>
               <button id="btn-bt-disconnect" type="button" class="btn btn-sm btn-ghost">中斷</button>
-              <button id="btn-test-print" type="button" class="btn btn-sm btn-soft" style="margin-left:auto;">測試列印</button>
+              <button id="btn-test-beep" type="button" class="btn btn-sm btn-ghost" style="margin-left:auto;">測試蜂鳴器</button>
+              <button id="btn-test-print" type="button" class="btn btn-sm btn-soft">測試列印</button>
             </div>
           </div>
 
@@ -1967,7 +1976,7 @@ dialog::backdrop {
     document.querySelectorAll('#catalog-table-body input, #catalog-table-body button').forEach((el) => {
       el.disabled = !adm;
     });
-    document.querySelectorAll('.pr-mode-btn, .pr-stub-btn, .pr-density-btn').forEach((b) => {
+    document.querySelectorAll('.pr-mode-btn, .pr-stub-btn, .pr-density-btn, #s-b1-beep').forEach((b) => {
       b.disabled = !adm;
     });
     document.querySelectorAll('.admin-only-card').forEach((el) => {
@@ -2368,6 +2377,7 @@ dialog::backdrop {
     document.querySelectorAll('.pr-density-btn').forEach((b) => {
       b.classList.toggle('active', Number(b.dataset.density) === Number(p.density || 3));
     });
+    if ($('s-b1-beep')) $('s-b1-beep').checked = !!p.b1Beep;
 
     const selTp = $('s-terminal-printer');
     if (selTp) {
@@ -2728,6 +2738,15 @@ dialog::backdrop {
   /* ---------- NIIMBOT B1 Web Bluetooth NFC Badge Reader (Continuous Auto-Listen) ---------- */
   const B1_BLE_SERVICE = 'e7810a71-73ae-499d-8c15-faa9aef0c3f2';
   const B1_NFC_POLL_PKT = new Uint8Array([0x55, 0x55, 0x1A, 0x01, 0x55, 0x4E, 0xAA, 0xAA]);
+  // 名牌抬起去抖（與 Android B1Protocol.BadgeDebouncer／iOS 相同）：B1 列印中一律回「無卡」，
+  // 須連續 3 次無卡且距上次讀到該卡 ≥ 10 秒才解除，避免留在 B1 上的名牌被帶入下一位會眾。
+  const B1_LIFT_OFF_EMPTY_POLLS = 3;
+  const B1_MIN_HOLD_MS = 10000;
+  function holdB1Badge(key) {
+    b1Nfc.holdUid = key || '';
+    b1Nfc.holdSeenAt = Date.now();
+    b1Nfc.emptyStreak = 0;
+  }
   const b1Nfc = {
     device: null,
     char: null,
@@ -2736,6 +2755,8 @@ dialog::backdrop {
     polling: false,
     autoListen: true,
     holdUid: '',
+    holdSeenAt: 0,
+    emptyStreak: 0,
     writing: false,
     writeErrors: 0,
     audioCtx: null
@@ -2859,13 +2880,14 @@ dialog::backdrop {
       const cmd = buf[2];
       const dlen = buf[3];
       const total = 2 + 1 + 1 + dlen + 1 + 2;
-      if (total > 128) {
-        buf.splice(0, 2);
+      // 多出的 0x55（B1 不會以 0x55 當指令碼）或長度異常：只丟 1 byte 重新同步
+      if (cmd === 0x55 || total > 128) {
+        buf.splice(0, 1);
         continue;
       }
       if (buf.length < total) return;
       if (buf[total - 2] !== 0xAA || buf[total - 1] !== 0xAA) {
-        buf.splice(0, 2);
+        buf.splice(0, 1);
         continue;
       }
       const pkt = buf.splice(0, total);
@@ -2875,14 +2897,18 @@ dialog::backdrop {
       if (cmd === 0x1B && dlen >= 1) {
         const uidLen = pkt[4];
         if (uidLen === 0) {
-          b1Nfc.holdUid = '';
+          if (b1Nfc.holdUid && ++b1Nfc.emptyStreak >= B1_LIFT_OFF_EMPTY_POLLS
+              && Date.now() - b1Nfc.holdSeenAt >= B1_MIN_HOLD_MS) {
+            holdB1Badge('');
+          }
           continue;
         }
+        b1Nfc.emptyStreak = 0;
         if (uidLen === 7 && dlen >= 8) {
           let hex = '';
           for (let i = 0; i < 7; i++) hex += pkt[5 + i].toString(16).padStart(2, '0').toUpperCase();
-          if (hex === b1Nfc.holdUid) continue;
-          b1Nfc.holdUid = hex;
+          if (hex === b1Nfc.holdUid) { b1Nfc.holdSeenAt = Date.now(); continue; }
+          holdB1Badge(hex);
           const devName = (b1Nfc.device && b1Nfc.device.name) || 'B1';
           playB1Beep();
           stopB1NfcPoll();
@@ -2892,8 +2918,10 @@ dialog::backdrop {
           return;
         } else if (uidLen !== 7 && dlen >= 1 + uidLen) {
           const key = `NON7_${uidLen}`;
-          if (b1Nfc.holdUid !== key) {
-            b1Nfc.holdUid = key;
+          if (b1Nfc.holdUid === key) {
+            b1Nfc.holdSeenAt = Date.now();
+          } else {
+            holdB1Badge(key);
             toast(`偵測到 ${uidLen}-byte 卡片，請改刷 SITCON 7-byte 會眾名牌`, true);
           }
         }
@@ -2985,7 +3013,7 @@ dialog::backdrop {
         b1Nfc.char = target;
       }
       b1Nfc.autoListen = true;
-      b1Nfc.holdUid = '';
+      holdB1Badge('');
       b1Nfc.writeErrors = 0;
       syncB1NfcListenContext();
     } catch (e) {
@@ -3004,7 +3032,7 @@ dialog::backdrop {
         return;
       }
       b1Nfc.autoListen = true;
-      b1Nfc.holdUid = '';
+      holdB1Badge('');
       if ($('attendee-badge').value.trim()) {
         $('attendee-badge').value = '';
         renderBadgeFeedback();
@@ -3200,7 +3228,7 @@ dialog::backdrop {
 
   function resetCart() {
     const prevBadge = normalizeNtagUid($('attendee-badge').value);
-    if (prevBadge) b1Nfc.holdUid = prevBadge;
+    if (prevBadge) holdB1Badge(prevBadge);
     state.cart.clear();
     state.coupon = null;
     state.couponError = '';
@@ -4220,6 +4248,21 @@ dialog::backdrop {
       toast(`本機出單機已設為：${label}`);
     });
   }
+
+  $('s-b1-beep').addEventListener('change', async (e) => {
+    const on = !!e.target.checked;
+    const { data } = await api('/api/printer/config', { method: 'POST', json: { b1Beep: on } });
+    if (data.printer) updatePrinterUI(data.printer);
+    if (!data.ok) { toast(data.error || '設定 B1 出單提示音失敗', true); return; }
+    toast(on ? '已開啟 B1 出單提示音' : '已關閉 B1 出單提示音');
+  });
+
+  $('btn-test-beep').addEventListener('click', async () => {
+    if (state.printerTarget === 'none') { toast('此收銀台設為「不出單」，沒有可測試的出單機', true); return; }
+    const { data } = await api('/api/printer/test-beep', { method: 'POST', json: { printerTarget: state.printerTarget } });
+    if (!data.ok) { toast(data.error || '測試蜂鳴器失敗', true); return; }
+    toast(data.message || '已送出蜂鳴');
+  });
 
   $('btn-test-print').addEventListener('click', async () => {
     const { data } = await api('/api/printer/test', { method: 'POST', json: { label: '收執聯', printerTarget: state.printerTarget } });

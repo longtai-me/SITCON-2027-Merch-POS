@@ -472,6 +472,17 @@ final class POSAPIClient {
         return try await sendJSON(path: "/api/printer/test", method: "POST", payload: Body(label: label, printerTarget: printerTarget), timeout: 15)
     }
 
+    /// 測試 B1 蜂鳴器（不出紙）；由主機對此收銀台的出單路由送出 ESC B。
+    func testBeep(printerTarget: String = "default") async throws -> BasicResponse {
+        struct Body: Encodable { let printerTarget: String }
+        return try await sendJSON(path: "/api/printer/test-beep", method: "POST", payload: Body(printerTarget: printerTarget), timeout: 15)
+    }
+
+    func updatePrinterB1Beep(_ enabled: Bool) async throws -> BasicResponse {
+        struct Body: Encodable { let b1Beep: Bool }
+        return try await sendJSON(path: "/api/printer/config", method: "POST", payload: Body(b1Beep: enabled), timeout: 12)
+    }
+
     func updatePrinterDensity(_ density: Int) async throws -> BasicResponse {
         struct Body: Encodable { let density: Int }
         return try await sendJSON(path: "/api/printer/config", method: "POST", payload: Body(density: density), timeout: 12)

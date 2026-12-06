@@ -2,7 +2,7 @@
 set -e
 cd "$(dirname "$0")"
 
-VERSION="2.7.1"
+VERSION="2.7.2"
 BUNDLE_NAME="SITCON-Merch-POS-v${VERSION}"
 DIST_DIR="dist/${BUNDLE_NAME}"
 ZIP_PATH="dist/${BUNDLE_NAME}.zip"

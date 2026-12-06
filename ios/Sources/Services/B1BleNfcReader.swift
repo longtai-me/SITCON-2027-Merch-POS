@@ -32,8 +32,14 @@ final class B1BleNfcReader: NSObject {
     private var lastAutoConnectAttempt: Date = .distantPast
     private var userInitiatedDisconnect = false
 
-    /// Lift-off debounce: ignore the same UID until at least one empty poll (0x00) is observed.
+    /// Lift-off debounce (same rule as Android `B1Protocol.BadgeDebouncer`): B1 answers "no card" for every poll
+    /// while it is printing, so a single empty reply is not a lift-off. The held UID is released only after
+    /// `liftOffEmptyPolls` consecutive empty replies AND `minHoldSeconds` since the card was last seen.
+    private static let liftOffEmptyPolls = 3
+    private static let minHoldSeconds: TimeInterval = 10
     private var holdUidUntilLiftOff: String?
+    private var holdSeenAt: Date = .distantPast
+    private var emptyStreak = 0
     /// Pause emitting while checkout already has a valid badge or is not on checkout tab.
     private var shouldListenNow = false
 
@@ -100,10 +106,13 @@ final class B1BleNfcReader: NSObject {
     func markBadgeConsumed(_ uid: String?) {
         guard let u = uid, !u.isEmpty else { return }
         holdUidUntilLiftOff = u.uppercased()
+        holdSeenAt = Date()
+        emptyStreak = 0
     }
 
     func clearLiftOffHold() {
         holdUidUntilLiftOff = nil
+        emptyStreak = 0
     }
 
     func startDiscovery() {
@@ -310,14 +319,15 @@ final class B1BleNfcReader: NSObject {
             let cmd = rxBuffer[2]
             let dlen = Int(rxBuffer[3])
             let total = 2 + 1 + 1 + dlen + 1 + 2
-            if total > 128 {
-                rxBuffer.removeFirst(2)
+            // Stray extra 0x55 (B1 never uses 0x55 as a command) or oversized length: resync by ONE byte
+            if cmd == 0x55 || total > 128 {
+                rxBuffer.removeFirst(1)
                 continue
             }
             guard rxBuffer.count >= total else { return }
             let pkt = Array(rxBuffer.prefix(total))
             if pkt[total - 2] != 0xAA || pkt[total - 1] != 0xAA {
-                rxBuffer.removeFirst(2)
+                rxBuffer.removeFirst(1)
                 continue
             }
             rxBuffer.removeFirst(total)
@@ -329,17 +339,27 @@ final class B1BleNfcReader: NSObject {
             if cmd == 0x1B && dlen >= 1 {
                 let uidLen = Int(pkt[4])
                 if uidLen == 0 {
-                    // Card lifted off coil -> ready for same card again if needed
-                    holdUidUntilLiftOff = nil
+                    // Empty poll: card lifted, OR B1 is busy printing (firmware answers "no card" then too)
+                    if holdUidUntilLiftOff != nil {
+                        emptyStreak += 1
+                        if emptyStreak >= Self.liftOffEmptyPolls
+                            && Date().timeIntervalSince(holdSeenAt) >= Self.minHoldSeconds {
+                            holdUidUntilLiftOff = nil
+                            emptyStreak = 0
+                        }
+                    }
                     continue
                 }
+                emptyStreak = 0
                 if uidLen == 7 && dlen >= 8 {
                     let uidBytes = pkt[5..<12]
                     let hex = uidBytes.map { String(format: "%02X", $0) }.joined()
                     if hex == holdUidUntilLiftOff {
+                        holdSeenAt = Date()
                         continue
                     }
                     holdUidUntilLiftOff = hex
+                    holdSeenAt = Date()
                     let devName = connectedName ?? "B1"
                     playSuccessFeedback()
                     shouldListenNow = false
@@ -349,8 +369,11 @@ final class B1BleNfcReader: NSObject {
                     return
                 } else if uidLen != 7 && dlen >= 1 + uidLen {
                     let key = "NON7_\(uidLen)"
-                    if holdUidUntilLiftOff != key {
+                    if holdUidUntilLiftOff == key {
+                        holdSeenAt = Date()
+                    } else {
                         holdUidUntilLiftOff = key
+                        holdSeenAt = Date()
                         onStatusMessage?("偵測到 \(uidLen)-byte 卡片，請改刷 SITCON 7-byte 會眾名牌", true)
                     }
                 }

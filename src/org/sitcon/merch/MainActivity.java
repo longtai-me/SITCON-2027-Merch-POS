@@ -2480,6 +2480,18 @@ public class MainActivity extends Activity {
         }
         cp.addView(dnTrack, mlp(-1, -2, 0, 0, 0, dp(12)));
 
+        // B1 出單提示音（ESC B，需新版 B1 receipt 韌體；只對 B1 藍牙出單機生效）
+        LinearLayout beepRow = new LinearLayout(this);
+        final Button bB1Beep = secondaryButton("");
+        final Button bB1BeepTest = secondaryButton("測試蜂鳴器");
+        bB1Beep.setSingleLine(true); bB1Beep.setTextSize(13f);
+        bB1BeepTest.setSingleLine(true); bB1BeepTest.setTextSize(13f);
+        beepRow.addView(bB1Beep, mlp(0, dp(42), 0, 0, dp(4), 0, 2));
+        beepRow.addView(bB1BeepTest, mlp(0, dp(42), dp(4), 0, 0, 0, 1));
+        cp.addView(beepRow);
+        cp.addView(text("B1 收到整張收據時嗶一聲（約開始出紙時），需新版 B1 receipt 韌體；NB55 內建與其他出單機不受影響。", 11.5f, INK3, false),
+                mlp(-1, -2, 0, dp(4), 0, dp(12)));
+
         LinearLayout btActRow = new LinearLayout(this);
         final Button bBtConn = secondaryButton("連線藍牙");
         final Button bBtDisc = secondaryButton("中斷藍牙");
@@ -2514,6 +2526,10 @@ public class MainActivity extends Activity {
                 dnBtns[i].setTextColor(on ? INK : INK2);
                 dnBtns[i].setTypeface(Typeface.DEFAULT, on ? Typeface.BOLD : Typeface.NORMAL);
             }
+            boolean beepOn = printer.isB1BeepEnabled();
+            bB1Beep.setText(beepOn ? "B1 出單提示音：開啟" : "B1 出單提示音：關閉");
+            bB1Beep.setTextColor(beepOn ? ACCENT : INK);
+            bB1Beep.setBackground(round(beepOn ? ACCENT_BG : SOFT, 10, beepOn ? ACCENT_BORDER : BORDER));
             tvPrtStatus.setText(printer.statusSummary());
             boolean btOn = printer.isBtConnected();
             bBtDisc.setEnabled(btOn);
@@ -2552,6 +2568,32 @@ public class MainActivity extends Activity {
                 }});
             }});
         }};
+        bB1Beep.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            boolean on = !printer.isB1BeepEnabled();
+            printer.setB1BeepEnabled(on);
+            refreshPrtUi.run();
+            toast(on ? "已開啟 B1 出單提示音" : "已關閉 B1 出單提示音");
+        }});
+        bB1BeepTest.setOnClickListener(new View.OnClickListener() { public void onClick(final View v) {
+            if (!ensureBtPerm(new Runnable() { public void run() { onClick(v); } })) return;
+            bB1BeepTest.setEnabled(false);
+            io.submit(new Runnable() { public void run() {
+                String res;
+                try {
+                    String dev = printer.testB1Beep(Printer.MODE_BT);
+                    core.audit(staffName(), "NB55", "PRINTER_TEST_BEEP", dev);
+                    res = "已讓 " + dev + " 響一聲（沒聽到請確認 B1 為新版 receipt 韌體）";
+                } catch (Exception e) {
+                    res = "測試蜂鳴器失敗：" + e.getMessage();
+                }
+                final String fm = res;
+                runOnUiThread(new Runnable() { public void run() {
+                    bB1BeepTest.setEnabled(true);
+                    refreshPrtUi.run();
+                    toast(fm);
+                }});
+            }});
+        }});
         bBtConn.setOnClickListener(new View.OnClickListener() { public void onClick(final View v) {
             if (!ensureBtPerm(new Runnable() { public void run() { onClick(v); } })) return;
             connectBt.run();

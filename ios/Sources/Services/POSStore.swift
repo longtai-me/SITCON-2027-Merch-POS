@@ -1427,6 +1427,35 @@ final class POSStore: ObservableObject {
         }
     }
 
+    func runTestBeep() async {
+        do {
+            let res = try await api.testBeep(printerTarget: printerTarget)
+            markRequestSucceeded()
+            if res.ok {
+                showToast(res.message ?? "已送出蜂鳴")
+            } else {
+                showToast(res.error ?? "測試蜂鳴器失敗", isError: true)
+            }
+        } catch {
+            handleActionError(error)
+        }
+    }
+
+    func updatePrinterB1Beep(_ enabled: Bool) async {
+        do {
+            let res = try await api.updatePrinterB1Beep(enabled)
+            markRequestSucceeded()
+            if res.ok {
+                showToast(enabled ? "已開啟 B1 出單提示音" : "已關閉 B1 出單提示音")
+                await refreshInfo()
+            } else {
+                showToast(res.error ?? "更新 B1 出單提示音失敗", isError: true)
+            }
+        } catch {
+            handleActionError(error)
+        }
+    }
+
     func updatePrinterDensity(_ density: Int) async {
         do {
             let res = try await api.updatePrinterDensity(density)

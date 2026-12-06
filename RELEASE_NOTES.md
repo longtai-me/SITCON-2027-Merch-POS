@@ -1,10 +1,28 @@
-# SITCON 2027 紀念品攤位 POS — 商業發行說明（v2.7.1）
+# SITCON 2027 紀念品攤位 POS — 商業發行說明（v2.7.2）
 
-- **最新版本**：`2.7.1`（`versionCode: 13`）
+- **最新版本**：`2.7.2`（`versionCode: 14`）
 - **套件識別碼**：`org.sitcon.merch`（NB55 主機端）＋ `org.sitcon.merch.client`（通用 Android 收銀端）＋ `org.sitcon.merch.ios`（iOS 原生收銀端）
 - **目標平台**：Android 10+（minSdk 29 / targetSdk 33）、iOS 16+（SwiftUI）與現代桌面／行動瀏覽器
 - **發行簽章**：RSA-4096 獨立正式簽章金鑰（APK Signature Scheme v3）
-- **商業 QA 驗證**：`29 / 29 PASS`（詳見 [docs/QA_REPORT.md](./docs/QA_REPORT.md)）
+- **商業 QA 驗證**：`30 / 30 PASS`（詳見 [docs/QA_REPORT.md](./docs/QA_REPORT.md)）
+
+---
+
+## v2.7.2 NIIMBOT B1 新版 receipt 韌體整合與 B1 相關程式重構（`2026-12-07 00:31 +0800`）
+
+### 重構
+- **共用 B1 協定模組 `shared/src/org/sitcon/merch/b1`**：NB55 `EscPosBtPrinter` 與 Android `LocalBtPrinter` 原本各自重複的 B1 判斷、濃度封包、出單機排序與 ESC/POS 點陣圖編碼，合併為 `B1Protocol` 與 `EscPosRaster` 單一來源（純 Java 核心可於 JVM 單元測試）；Android `B1BleNfcReader` 改用共用的串流封包解析器與名牌去抖。
+- **封包重新同步修正（四端）**：名牌讀卡封包前多出一個 `0x55` 時，舊解析器會一次丟掉 2 bytes 而吃掉真正的封包頭；現在 Android／iOS／Web 一律只丟 1 byte 重新對齊，並略過 `55 55 55` 的錯位。
+
+### 配合新版 B1 receipt 韌體
+- **名牌抬起去抖（Android／iOS／Web）**：B1 列印中韌體一律回報「無卡」，舊版單次「無卡」即解除鎖定，收據印完後仍留在 B1 上的名牌可能被帶入下一位會眾。現改為「連續 3 次無卡且距上次讀到該卡 ≥ 10 秒」才解除；「重刷」按鈕仍可立即解除。
+- **B1 出單提示音（預設關閉）**：主機設定 `b1_beep`（`/api/printer/config` 的 `b1Beep` 欄位、`/api/printer` 狀態回傳 `b1Beep`），開啟後 B1 收到整張收據時嗶一聲（`ESC B 1 1`，約為開始出紙時）；只在連線對象名稱判定為 B1 時附加，NB55 內建與通用出單機不受影響；Android 本機直連同樣遵循。
+- **測試蜂鳴器**：新增 `POST /api/printer/test-beep`（依收銀台出單路由，不出紙，寫入 `PRINTER_TEST_BEEP` 稽核），NB55、Android、iOS、網頁設定頁皆提供按鈕；Android 本機直連時直接對身邊 B1 測試。
+- **相容性**：名牌感應封包（`1A 01 55`）、濃度封包（`0x21`）與 ESC/POS 出單與舊版 SITCON 韌體完全相容；只有蜂鳴功能需要新版 receipt 韌體。
+
+### 測試
+- `qa/CommercialQaRunner.java` 新增 20 項 B1 協定 JVM 測試（封包位元組、BLE 分段與雜訊重組、壞校驗重同步、列印中無卡不放行名牌、ESC/POS 點陣圖結構）；`qa/run_commercial_qa.py` 新增 `QA-B1-01`（總計 **30/30 PASS**）並檢查 NB55／Android／iOS／Web 四端參數一致。
+- 實機：B1-SITCON-1（新版 receipt 韌體）已確認本版依賴的韌體行為（SPP 出單、`ESC B` 蜂鳴、列印中狀態回應、名牌讀卡回應格式）；App 端本版尚未於現場硬體跑完整收銀流程。
 
 ---
 
