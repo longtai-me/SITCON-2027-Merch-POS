@@ -766,12 +766,16 @@ final class POSStore: ObservableObject {
 
     func addCustomItem(name: String, price: Int) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, price >= 0 else {
-            showToast("請輸入有效品名與金額", isError: true)
+        guard !trimmed.isEmpty, price >= 0, price <= 100_000 else {
+            showToast(price > 100_000 ? "自訂商品單價上限為 $100,000" : "請輸入有效品名與金額", isError: true)
             return
         }
         let key = "其他|\(trimmed)|\(price)"
         if let idx = cart.firstIndex(where: { $0.key == key }) {
+            guard cart[idx].qty < 999 else {
+                showToast("單項數量上限為 999 件", isError: true)
+                return
+            }
             cart[idx].qty += 1
         } else {
             cart.append(CartLine(

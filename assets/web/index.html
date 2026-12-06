@@ -1020,7 +1020,7 @@ dialog::backdrop {
   .pos-checkout-footer #btn-checkout { display: none; }
   .cart-card { position: static; }
   .cart-card #btn-checkout { display: none; }
-  .kpi-grid { grid-template-columns: 1fr; gap: 10px; }
+  .kpi-grid, .kpi-grid.kpi-grid-2 { grid-template-columns: 1fr; gap: 10px; }
   .main-wrap { padding: 14px 14px calc(148px + env(safe-area-inset-bottom, 0px)); }
   .card { padding: 15px 16px; }
   .seg-btn { font-size: 12.5px; padding: 8px 2px; }
@@ -1053,7 +1053,9 @@ dialog::backdrop {
 }
 
 @media (max-width: 480px) {
-  .brand-pill { display: none; }
+  .brand-pill:not(#brand-shift-badge) { display: none; }
+  .merch-grid { grid-template-columns: 1fr; }
+  .merch-tile { min-width: 0; }
   #top-terminal { max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 
@@ -2390,8 +2392,13 @@ dialog::backdrop {
       btn.disabled = true;
       btn.textContent = '重連中…';
       try {
-        await refreshInfoOnly(true);
-        if (!state.offline) toast('已恢復與 NB55 主機連線');
+        const ok = await refreshInfoOnly(true);
+        if (ok && !state.offline) {
+          toast('已恢復與 NB55 主機連線');
+          startLiveSync();
+        } else {
+          toast('仍無法連線至 NB55 主機，請檢查 Wi-Fi', true);
+        }
       } finally {
         btn.disabled = false;
         btn.textContent = '立即重連';
@@ -2400,11 +2407,18 @@ dialog::backdrop {
   }
 
   async function refreshInfoOnly(fromLiveSync = true) {
-    const { data } = await api('/api/info');
-    if (!data) return;
-    if (data.needPin) { showPinGate(); return; }
-    if (data.needWebLogin) { clearSession(true); return; }
-    if (data.ok) applyInfo(data, fromLiveSync);
+    const { ok, data } = await api('/api/info');
+    if (!ok || !data) return false;
+    if (data.needPin) { showPinGate(); return false; }
+    if (data.needWebLogin) { clearSession(true); return false; }
+    if (data.ok) {
+      state.hbErrors = 0;
+      state.syncErrors = 0;
+      setSyncStatus('ok');
+      applyInfo(data, fromLiveSync);
+      return true;
+    }
+    return false;
   }
 
   /* ---------- POS: Categories & Merch ---------- */
@@ -3220,6 +3234,7 @@ dialog::backdrop {
       const id = state.previewOrderId;
       if (!id) return;
       const { data } = await api('/api/order/print', { method: 'POST', json: { id, label: '存根聯', printerTarget: state.printerTarget } });
+      $('dlg-preview').close();
       if (data.printer) updatePrinterUI(data.printer);
       if (!data.ok) toast(data.error || '補印存根聯失敗', true);
       else toast(data.message || '存根聯補印完成');

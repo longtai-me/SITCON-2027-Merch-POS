@@ -57,9 +57,9 @@ public class LocalBtPrinter {
     }
 
     private final Context ctx;
-    private BluetoothSocket socket;
-    private InputStream in;
-    private OutputStream out;
+    private volatile BluetoothSocket socket;
+    private volatile InputStream in;
+    private volatile OutputStream out;
     private volatile boolean connected;
     private volatile String deviceName = "";
     private volatile String deviceAddr = "";
@@ -114,11 +114,14 @@ public class LocalBtPrinter {
         return 0;
     }
 
-    public synchronized void disconnect() {
+    public void disconnect() {
         connected = false;
-        if (in != null) { try { in.close(); } catch (Exception ignored) {} in = null; }
-        if (out != null) { try { out.close(); } catch (Exception ignored) {} out = null; }
-        if (socket != null) { try { socket.close(); } catch (Exception ignored) {} socket = null; }
+        InputStream i = this.in; this.in = null;
+        OutputStream o = this.out; this.out = null;
+        BluetoothSocket s = this.socket; this.socket = null;
+        if (i != null) { try { i.close(); } catch (Exception ignored) {} }
+        if (o != null) { try { o.close(); } catch (Exception ignored) {} }
+        if (s != null) { try { s.close(); } catch (Exception ignored) {} }
     }
 
     public synchronized void connect(String savedAddress, StatusListener cb) throws IOException {
@@ -143,7 +146,7 @@ public class LocalBtPrinter {
             }
         }
         if (target == null && bonded != null) {
-            int best = -1;
+            int best = 0;
             for (BluetoothDevice d : bonded) {
                 if (d.getType() == BluetoothDevice.DEVICE_TYPE_LE) continue;
                 int s = printerScore(d.getName());
@@ -151,7 +154,7 @@ public class LocalBtPrinter {
             }
         }
         if (target == null) {
-            throw new IOException("尚未在本機系統藍牙配對任何出單機，請先至系統「設定 → 藍牙」配對");
+            throw new IOException("請先點「選擇本機藍牙」指定要連線的出單機（未偵測到預設印表機名稱）");
         }
 
         deviceName = (target.getName() != null && target.getName().trim().length() > 0) ? target.getName().trim() : target.getAddress();

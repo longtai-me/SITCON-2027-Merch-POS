@@ -21,6 +21,13 @@ struct SettingsView: View {
     @State private var draftStub = false
     @State private var draftWatermark = false
     @State private var isSavingAdmin = false
+    @State private var syncedCatalogBase = ""
+    @State private var syncedCouponsBase = ""
+    @State private var syncedPrefixBase = ""
+    @State private var syncedNb55TermBase = ""
+    @State private var syncedFooterBase = ""
+    @State private var syncedShiftsBase = ""
+    @State private var syncedStaffBase = ""
     @State private var initializedDrafts = false
 
     private let densityLabels = [
@@ -85,8 +92,18 @@ struct SettingsView: View {
             editingTerminal = store.terminalName
             terminalError = nil
             if !initializedDrafts {
-                syncDraftsFromInfo()
+                syncDraftsFromInfo(force: true)
                 initializedDrafts = true
+            } else {
+                syncDraftsFromInfo(force: false)
+            }
+        }
+        .onChange(of: store.info?.rev) { _ in
+            syncDraftsFromInfo(force: false)
+        }
+        .onChange(of: showRestockSheet) { showing in
+            if !showing {
+                syncDraftsFromInfo(force: false)
             }
         }
         .alert("確定要登出嗎？", isPresented: $showLogoutConfirm) {
@@ -292,7 +309,7 @@ struct SettingsView: View {
             Button {
                 Task {
                     await store.reconnectNow(silent: false)
-                    syncDraftsFromInfo()
+                    syncDraftsFromInfo(force: true)
                 }
             } label: {
                 Label("立即重連並同步主機", systemImage: "arrow.triangle.2.circlepath")
@@ -425,17 +442,35 @@ struct SettingsView: View {
 
     // MARK: - Helpers
 
-    private func syncDraftsFromInfo() {
+    private func syncDraftsFromInfo(force: Bool = false) {
         guard let info = store.info else { return }
-        draftPrefix = info.prefix ?? "S27"
-        draftNb55Term = info.nb55Terminal ?? "NB55-主機"
-        draftFooter = info.footer ?? ""
-        draftShifts = info.shiftsRaw ?? (info.shifts?.joined(separator: "\n") ?? "")
-        draftCoupons = info.couponsRaw ?? ""
-        draftCatalog = info.catalogRaw ?? ""
-        draftStaff = info.staffRaw ?? ""
-        draftStub = info.stub ?? false
-        draftWatermark = info.testWatermark ?? false
+        let newPrefix = info.prefix ?? "S27"
+        let newNb55 = info.nb55Terminal ?? "NB55-主機"
+        let newFooter = info.footer ?? ""
+        let newShifts = info.shiftsRaw ?? (info.shifts?.joined(separator: "\n") ?? "")
+        let newCoupons = info.couponsRaw ?? ""
+        let newCatalog = info.catalogRaw ?? ""
+        let newStaff = info.staffRaw ?? ""
+
+        if force || draftPrefix == syncedPrefixBase { draftPrefix = newPrefix }
+        if force || draftNb55Term == syncedNb55TermBase { draftNb55Term = newNb55 }
+        if force || draftFooter == syncedFooterBase { draftFooter = newFooter }
+        if force || draftShifts == syncedShiftsBase { draftShifts = newShifts }
+        if force || draftCoupons == syncedCouponsBase { draftCoupons = newCoupons }
+        if force || draftCatalog == syncedCatalogBase { draftCatalog = newCatalog }
+        if force || draftStaff == syncedStaffBase { draftStaff = newStaff }
+        if force {
+            draftStub = info.stub ?? false
+            draftWatermark = info.testWatermark ?? false
+        }
+
+        syncedPrefixBase = newPrefix
+        syncedNb55TermBase = newNb55
+        syncedFooterBase = newFooter
+        syncedShiftsBase = newShifts
+        syncedCouponsBase = newCoupons
+        syncedCatalogBase = newCatalog
+        syncedStaffBase = newStaff
     }
 
     private func saveAllAdminSettings() async {
@@ -454,7 +489,7 @@ struct SettingsView: View {
         )
         let ok = await store.saveAdminSettings(payload)
         if ok {
-            syncDraftsFromInfo()
+            syncDraftsFromInfo(force: true)
         }
     }
 }

@@ -37,6 +37,7 @@ public class ReceiptRenderer {
         int footerLines = (footer != null && footer.length() > 0) ? (footer.split("\n").length + 2) : 1;
         int estH = Math.max(1200, Math.min(16000, o.lines.size() * 84 + footerLines * 32 + 760));
         ReceiptRenderer x = new ReceiptRenderer(estH);
+        Bitmap out = null;
         try {
             x.y = 0;
             if (logo != null) {
@@ -104,12 +105,12 @@ public class ReceiptRenderer {
             }
             x.y += 4;
             int outH = Math.max(1, Math.min(x.y, x.bmp.getHeight()));
-            Bitmap out = Bitmap.createBitmap(x.bmp, 0, 0, W, outH);
+            out = Bitmap.createBitmap(x.bmp, 0, 0, W, outH);
             applyInkDensity(out, density);
             if (testWatermark) applyWatermark(out, "測試");
             return out;
         } finally {
-            if (!x.bmp.isRecycled()) x.bmp.recycle();
+            if (x.bmp != out && !x.bmp.isRecycled()) x.bmp.recycle();
         }
     }
 
@@ -119,6 +120,7 @@ public class ReceiptRenderer {
 
     public static Bitmap renderDoc(java.util.List<Object[]> ops, Bitmap logo, boolean testWatermark, int density) {
         ReceiptRenderer x = new ReceiptRenderer(Math.min(24000, Math.max(900, ops.size() * 64 + 600)));
+        Bitmap out = null;
         try {
             x.y = 0;
             if (logo != null) { x.c.drawBitmap(logo, (W - logo.getWidth()) / 2f, x.y, null); x.y += logo.getHeight() + 6; }
@@ -147,12 +149,12 @@ public class ReceiptRenderer {
             }
             x.y += 4;
             int outH = Math.max(1, Math.min(x.y, x.bmp.getHeight()));
-            Bitmap out = Bitmap.createBitmap(x.bmp, 0, 0, W, outH);
+            out = Bitmap.createBitmap(x.bmp, 0, 0, W, outH);
             applyInkDensity(out, density);
             if (testWatermark) applyWatermark(out, "測試");
             return out;
         } finally {
-            if (!x.bmp.isRecycled()) x.bmp.recycle();
+            if (x.bmp != out && !x.bmp.isRecycled()) x.bmp.recycle();
         }
     }
 

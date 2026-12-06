@@ -1189,8 +1189,8 @@ public class ClientMainActivity extends Activity {
         JSONObject pObj = info.optJSONObject("printer");
         JSONArray av = pObj != null ? pObj.optJSONArray("availableTargets") : null;
         if (av != null && av.length() > 0) {
-            boolean matched = false;
-            for (int i = 0; i < av.length(); i++) {
+            boolean matched = "local_bt".equals(printerTarget);
+            for (int i = 0; !matched && i < av.length(); i++) {
                 if (printerTarget.equals(av.optJSONObject(i).optString("id", ""))) { matched = true; break; }
             }
             if (!matched) {
@@ -2967,13 +2967,22 @@ public class ClientMainActivity extends Activity {
                 .setView(box)
                 .setPositiveButton("確認作廢", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
+                        final String reasonStr = etReason.getText().toString().trim();
+                        final boolean wantPrint = cbPrint.isChecked();
+                        final boolean useLocalBt = "local_bt".equals(printerTarget);
+                        final String remoteTarget = useLocalBt ? "none" : printerTarget;
                         netExec.execute(new Runnable() {
                             @Override public void run() {
                                 try {
-                                    final JSONObject r = api.voidOrder(id, etReason.getText().toString().trim(), cbPrint.isChecked(), printerTarget);
+                                    final JSONObject r = api.voidOrder(id, reasonStr, wantPrint && !useLocalBt, remoteTarget);
                                     ui.post(new Runnable() {
                                         @Override public void run() {
-                                            toast(r.optBoolean("ok", false) ? r.optString("message", "已作廢") : r.optString("error", "作廢失敗"));
+                                            if (isUiDead()) return;
+                                            boolean ok = r.optBoolean("ok", false);
+                                            toast(ok ? r.optString("message", "已作廢") : r.optString("error", "作廢失敗"));
+                                            if (ok && wantPrint && useLocalBt) {
+                                                printOrderViaLocalBt(id, "作廢單");
+                                            }
                                             loadOrdersBg();
                                             refreshInfoBg();
                                         }
