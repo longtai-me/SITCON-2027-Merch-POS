@@ -429,7 +429,17 @@ struct CartCheckoutCardsContent: View {
                         .font(.subheadline.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(store.cartRequiresBadge && store.badgeUid.isEmpty ? .orange : .accentColor)
+                .tint(store.cartRequiresBadge && !store.isBadgeFormatValid ? .orange : .accentColor)
+            }
+
+            if store.isBadgeFormatValid {
+                Text("✓ 有效名牌（尾碼 ****\(store.normalizedBadgeUid.suffix(4))）")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+            } else if !store.badgeUid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("⚠️ 請輸入 14 位十六進位 UID")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
             }
         }
         .padding(14)

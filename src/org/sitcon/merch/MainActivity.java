@@ -213,6 +213,9 @@ public class MainActivity extends Activity {
         sp = core.sp;
         printer = core.printer;
         logoBw = core.logoBw;
+        if (core.webHostDesired() && !core.isWebRunning()) {
+            WebHostService.start(this);
+        }
         // 安全設計：NB55 網頁主機預設關閉，不於開機或啟動 App 時自動開埠；需用時再於「設定」手動開啟
         nfc = NfcAdapter.getDefaultAdapter(this);
         reloadCatalogAndStock();
@@ -297,6 +300,7 @@ public class MainActivity extends Activity {
             uiHandler.removeCallbacks(idleLockTick);
             uiHandler.postDelayed(idleLockTick, 30000);
         }
+        updateKeepScreenOn();
         core.setWebLoginListener(new AppCore.WebLoginListener() {
             @Override public void onWebLoginStateChanged() {
                 runOnUiThread(new Runnable() {
@@ -343,6 +347,7 @@ public class MainActivity extends Activity {
         uiHandler.removeCallbacks(webHostPollTick);
         uiHandler.removeCallbacks(applyDataChangeTick);
         uiHandler.removeCallbacks(idleLockTick);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (nfc != null) try { nfc.disableReaderMode(this); } catch (Exception ignored) {}
         super.onPause();
     }
@@ -578,12 +583,19 @@ public class MainActivity extends Activity {
         return (currentStaff.name != null && currentStaff.name.length() > 0) ? currentStaff.name : currentStaff.sid;
     }
 
+    void updateKeepScreenOn() {
+        boolean on = currentStaff != null && sp.getBoolean("keep_awake", true);
+        if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
     // ======================= 工作人員登入 =======================
 
     void showLogin() {
         curTab = 5;
         currentStaff = null;
         core.setCurrentStaff(null);
+        updateKeepScreenOn();
         if (activeDialog != null && activeDialog.isShowing()) {
             try { activeDialog.dismiss(); } catch (Exception ignored) {}
         }
@@ -716,6 +728,7 @@ public class MainActivity extends Activity {
         tabBar.setVisibility(View.VISIBLE);
         uiHandler.removeCallbacks(idleLockTick);
         uiHandler.postDelayed(idleLockTick, 30000);
+        updateKeepScreenOn();
         toast("歡迎值班：" + st.name + "（" + roleLabel(st.role) + "）");
         show(0);
     }
@@ -2531,7 +2544,23 @@ public class MainActivity extends Activity {
             rwm.run();
             core.notifyDataChanged(AppCore.REV_SETTINGS);
         }});
-        c3.addView(bWm, mlp(-1, dp(42), 0, 0, 0, dp(2)));
+        c3.addView(bWm, mlp(-1, dp(42), 0, 0, 0, dp(8)));
+
+        final boolean[] keepAwake = {sp.getBoolean("keep_awake", true)};
+        final Button bAwake = secondaryButton("");
+        final Runnable raw = new Runnable() { public void run() {
+            bAwake.setText(keepAwake[0] ? "收銀時保持螢幕常亮：開啟" : "收銀時保持螢幕常亮：關閉");
+            bAwake.setTextColor(keepAwake[0] ? ACCENT : INK);
+            bAwake.setBackground(round(keepAwake[0] ? ACCENT_BG : SOFT, 10, keepAwake[0] ? ACCENT_BORDER : BORDER));
+        }};
+        raw.run();
+        bAwake.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            keepAwake[0] = !keepAwake[0];
+            sp.edit().putBoolean("keep_awake", keepAwake[0]).apply();
+            raw.run();
+            updateKeepScreenOn();
+        }});
+        c3.addView(bAwake, mlp(-1, dp(42), 0, 0, 0, dp(2)));
 
         final EditText etFooter = field(c3, "收據頁尾", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         etFooter.setText(core.footer());

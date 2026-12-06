@@ -80,7 +80,17 @@ final class POSStore: ObservableObject {
     }
     @Published var isSubmittingCheckout = false
     @Published var pendingStubOrder: POSOrder?
+    @Published var pendingBadgeError: String?
     private var activeClientOrderId: String = ""
+
+    var normalizedBadgeUid: String {
+        badgeUid.uppercased().filter { !$0.isWhitespace && $0 != ":" && $0 != "-" }
+    }
+
+    var isBadgeFormatValid: Bool {
+        let norm = normalizedBadgeUid
+        return norm.count == 14 && norm.allSatisfy { $0.isHexDigit }
+    }
 
     // MARK: - Orders & Reports State
     @Published var ordersResponse: OrdersResponse?
@@ -986,7 +996,11 @@ final class POSStore: ObservableObject {
             showToast("購物車為空，請先選擇商品", isError: true)
             return
         }
-        let cleanBadge = badgeUid.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let cleanBadge = normalizedBadgeUid
+        if !cleanBadge.isEmpty && !isBadgeFormatValid {
+            showToast("名牌 UID 格式無效（須為 14 位十六進位 HEX）", isError: true)
+            return
+        }
         if cartRequiresBadge && cleanBadge.isEmpty {
             showToast("購物車含限領商品，請先感應或輸入會眾名牌 UID", isError: true)
             return
@@ -1060,9 +1074,12 @@ final class POSStore: ObservableObject {
             await refreshInfo()
         } catch POSAPIError.untrustedCertificate(let certInfo) {
             pendingCertPrompt = certInfo
-        } catch let POSAPIError.httpError(_, msg, needPin, needWebLogin, _) {
+        } catch let POSAPIError.httpError(_, msg, needPin, needWebLogin, errorCode) {
             if needPin || needWebLogin {
                 handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
+            } else if errorCode == "OPERATOR_SELF_SCAN" || errorCode == "INVALID_NTAG_UID" {
+                badgeUid = ""
+                pendingBadgeError = msg
             } else {
                 showToast(msg, isError: true)
             }
@@ -1112,9 +1129,12 @@ final class POSStore: ObservableObject {
             markRequestSucceeded()
         } catch POSAPIError.untrustedCertificate(let certInfo) {
             pendingCertPrompt = certInfo
-        } catch let POSAPIError.httpError(_, msg, needPin, needWebLogin, _) {
+        } catch let POSAPIError.httpError(_, msg, needPin, needWebLogin, errorCode) {
             if needPin || needWebLogin {
                 handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
+            } else if errorCode == "OPERATOR_SELF_SCAN" || errorCode == "INVALID_NTAG_UID" {
+                badgeUid = ""
+                pendingBadgeError = msg
             } else {
                 showToast(msg, isError: true)
             }
@@ -1153,9 +1173,12 @@ final class POSStore: ObservableObject {
             markRequestSucceeded()
         } catch POSAPIError.untrustedCertificate(let certInfo) {
             pendingCertPrompt = certInfo
-        } catch let POSAPIError.httpError(_, msg, needPin, needWebLogin, _) {
+        } catch let POSAPIError.httpError(_, msg, needPin, needWebLogin, errorCode) {
             if needPin || needWebLogin {
                 handleSessionExpired(needPin: needPin, needWebLogin: needWebLogin)
+            } else if errorCode == "OPERATOR_SELF_SCAN" || errorCode == "INVALID_NTAG_UID" {
+                badgeUid = ""
+                pendingBadgeError = msg
             } else {
                 showToast(msg, isError: true)
             }

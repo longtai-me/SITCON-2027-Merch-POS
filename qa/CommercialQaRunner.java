@@ -122,6 +122,8 @@ public class CommercialQaRunner {
 
         AppCore.CheckoutException ce = new AppCore.CheckoutException("self scan", "OPERATOR_SELF_SCAN");
         check("OPERATOR_SELF_SCAN".equals(ce.errorCode), "CheckoutException errorCode failed");
+        AppCore.CheckoutException ceNoEff = new AppCore.CheckoutException("zero discount", "COUPON_NO_EFFECT");
+        check("COUPON_NO_EFFECT".equals(ceNoEff.errorCode), "CheckoutException COUPON_NO_EFFECT errorCode failed");
         AppCore.ApiConflictException ace = new AppCore.ApiConflictException("mismatch", "CONFLICT_STOCK_MISMATCH", line);
         check("CONFLICT_STOCK_MISMATCH".equals(ace.errorCode) && ace.currentItem == line, "ApiConflictException failed");
         check("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".equals(AppCore.sha256Hex(new byte[0])),

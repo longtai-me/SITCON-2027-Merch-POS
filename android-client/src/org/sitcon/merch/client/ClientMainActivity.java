@@ -1792,16 +1792,26 @@ public class ClientMainActivity extends Activity {
         final Runnable updateInlineBadge = new Runnable() {
             @Override public void run() {
                 if (liveBadgeTextInDialog == null) return;
-                String curBadge = etBadge.getText().toString().trim();
-                if (!curBadge.isEmpty()) {
-                    liveBadgeTextInDialog.setText("✓ 已感應／輸入名牌：" + curBadge);
+                String raw = etBadge.getText().toString().trim();
+                String norm = raw.replaceAll("[\\s:-]", "").toUpperCase(Locale.US);
+                boolean valid = norm.matches("[0-9A-F]{14}");
+                if (valid) {
+                    badgeUid = norm;
+                    liveBadgeTextInDialog.setText("✓ 有效名牌（尾碼 ****" + norm.substring(10) + "）");
                     liveBadgeTextInDialog.setTextColor(C_ACCENT);
                     liveBadgeTextInDialog.setBackground(roundBg(C_ACCENT_SOFT, 8, C_ACCENT));
+                } else if (!raw.isEmpty()) {
+                    badgeUid = "";
+                    liveBadgeTextInDialog.setText("⚠️ 請輸入 14 位十六進位 UID");
+                    liveBadgeTextInDialog.setTextColor(C_ORANGE);
+                    liveBadgeTextInDialog.setBackground(roundBg(0xFFFEF3C7, 8, C_ORANGE));
                 } else if (cartRequiresBadge()) {
+                    badgeUid = "";
                     liveBadgeTextInDialog.setText("⚠️ 含限領商品，請靠手機背面感應名牌");
                     liveBadgeTextInDialog.setTextColor(C_ORANGE);
                     liveBadgeTextInDialog.setBackground(roundBg(0xFFFEF3C7, 8, C_ORANGE));
                 } else {
+                    badgeUid = "";
                     liveBadgeTextInDialog.setText("尚未感應（選填）");
                     liveBadgeTextInDialog.setTextColor(C_MUTED);
                     liveBadgeTextInDialog.setBackground(roundBg(C_BG, 8, C_BORDER));
@@ -1813,7 +1823,6 @@ public class ClientMainActivity extends Activity {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
-                badgeUid = s == null ? "" : s.toString().trim().toUpperCase(Locale.US);
                 updateInlineBadge.run();
             }
         });
@@ -2624,10 +2633,21 @@ public class ClientMainActivity extends Activity {
                     ui.post(new Runnable() {
                         @Override public void run() {
                             restoreBtn.run();
+                            if (isUiDead()) return;
                             if (ahe.needPin || ahe.needWebLogin) {
                                 if (dlg != null && dlg.isShowing()) dlg.dismiss();
                                 handleSessionExpired(ahe.needPin, ahe.getMessage());
-                            } else toast("結帳失敗：" + ahe.getMessage());
+                            } else if ("OPERATOR_SELF_SCAN".equals(ahe.errorCode) || "INVALID_NTAG_UID".equals(ahe.errorCode)) {
+                                badgeUid = "";
+                                if (liveBadgeEditInDialog != null) liveBadgeEditInDialog.setText("");
+                                new AlertDialog.Builder(ClientMainActivity.this)
+                                        .setTitle("名牌無效")
+                                        .setMessage(ahe.getMessage())
+                                        .setPositiveButton("重新感應", null)
+                                        .show();
+                            } else {
+                                toast("結帳失敗：" + ahe.getMessage());
+                            }
                         }
                     });
                 } catch (final Exception e) {

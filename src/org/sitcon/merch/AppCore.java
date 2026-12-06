@@ -497,6 +497,8 @@ public class AppCore {
     }
 
     public boolean isWebRunning() { return webRunning && webServer != null && webServer.isRunning(); }
+    public boolean webHostDesired() { return sp.getBoolean("web_host_desired", false); }
+    public void setWebHostDesired(boolean on) { sp.edit().putBoolean("web_host_desired", on).apply(); }
     public boolean isWebTlsActive() { return isWebRunning() && webServer.isTlsActive(); }
     public int getWebPort() { return webPort; }
     public String getWebError() { return webError; }
@@ -1666,6 +1668,9 @@ public class AppCore {
             if (couponCode.length() > 0) {
                 CouponResult cr = evalCoupon(couponCode, subtotal);
                 if (!cr.ok) throw new CheckoutException(cr.error, "COUPON_INVALID");
+                if (cr.discount <= 0) {
+                    throw new CheckoutException("折扣碼 " + cr.code + " 對此訂單無可折抵金額，請移除後再結帳", "COUPON_NO_EFFECT");
+                }
                 discount = cr.discount;
                 appliedCode = cr.code;
             }

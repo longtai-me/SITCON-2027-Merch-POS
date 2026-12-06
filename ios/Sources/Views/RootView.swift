@@ -81,6 +81,19 @@ struct RootView: View {
         } message: { prompt in
             Text("確認將目前班別由「\(prompt.prevShift)」切換至「\(prompt.nextShift)」？交班後新結帳訂單將歸入 \(prompt.nextShift)。")
         }
+        .alert(
+            "名牌無效",
+            isPresented: Binding(
+                get: { store.pendingBadgeError != nil },
+                set: { if !$0 { store.pendingBadgeError = nil } }
+            )
+        ) {
+            Button("重新感應", role: .cancel) {
+                store.pendingBadgeError = nil
+            }
+        } message: {
+            Text(store.pendingBadgeError ?? "")
+        }
     }
 }
 

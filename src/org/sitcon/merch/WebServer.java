@@ -979,6 +979,10 @@ public class WebServer {
                 JSONObject j = bodyJson(req, in, sock, MAX_BODY_BYTES);
                 AppCore.CouponResult cr = core.evalCoupon(j.optString("code", ""), j.optInt("subtotal", 0));
                 if (!cr.ok) { sendJson(out, 400, errJson(cr.error)); return; }
+                if (cr.discount <= 0) {
+                    sendJson(out, 400, errJson("折扣碼 " + cr.code + " 對此訂單無可折抵金額", "COUPON_NO_EFFECT"));
+                    return;
+                }
                 sendJson(out, 200, new JSONObject()
                         .put("ok", true).put("code", cr.code).put("label", cr.label)
                         .put("discount", cr.discount).put("used", cr.used).put("maxUses", cr.maxUses));

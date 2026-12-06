@@ -44,6 +44,7 @@ public class WebHostService extends Service {
     private final AtomicBoolean stopped = new AtomicBoolean(false);
 
     public static void start(Context c) {
+        AppCore.get(c).setWebHostDesired(true);
         Intent it = new Intent(c, WebHostService.class);
         it.setAction(ACTION_START);
         if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(it);
@@ -59,7 +60,9 @@ public class WebHostService extends Service {
     }
 
     public static void stopHost(Context c) {
-        AppCore.get(c).stopWebServer();
+        AppCore core = AppCore.get(c);
+        core.setWebHostDesired(false);
+        core.stopWebServer();
         c.stopService(new Intent(c, WebHostService.class));
     }
 
@@ -74,11 +77,16 @@ public class WebHostService extends Service {
         final AppCore core = AppCore.get(this);
         if (ACTION_STOP.equals(action)) {
             stopped.set(true);
+            core.setWebHostDesired(false);
             unregisterNsd();
             releaseLocks();
             core.stopWebServer();
             core.notifyDataChanged(AppCore.REV_SETTINGS);
             stopForeground(true);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (intent == null && !core.webHostDesired()) {
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -119,7 +127,7 @@ public class WebHostService extends Service {
                 }
             }
         });
-        return START_NOT_STICKY;
+        return START_STICKY;
     }
 
     @Override public void onDestroy() {
