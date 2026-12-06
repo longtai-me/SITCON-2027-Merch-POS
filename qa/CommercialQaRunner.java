@@ -104,6 +104,24 @@ public class CommercialQaRunner {
                 && "1D76300030000001".equals(hex(java.util.Arrays.copyOfRange(esc, 5, 13)))
                 && (esc[13] & 0xFF) == 0xFF && esc[14] == 0
                 && "1B64041D564200".equals(hex(java.util.Arrays.copyOfRange(esc, esc.length - 7, esc.length))), "EscPosRaster structure mismatch"); n++;
+        // BLE 直連：24 列一帶（收銀端每帶以 DLE EOT 等回覆；帶中間不可插入查詢）
+        byte[] ble = EscPosRaster.encode(w, h, EscPosRaster.BLE_BAND_ROWS, new EscPosRaster.RowSource() {
+            @Override public void getRows(int[] dst, int y0, int rows) {
+                for (int r = 0; r < rows; r++) for (int x = 0; x < w; x++) dst[r * w + x] = ((y0 + r) % 2 == 0) ? 0xFF000000 : 0xFFFFFFFF;
+            }
+        });
+        check(ble.length == 5 + 12 * (8 + 24 * 48) + (8 + 12 * 48) + 7, "BLE band length mismatch: " + ble.length); n++;
+        int bands = 0, rowsSeen = 0, off = 5;
+        while (off + 8 <= ble.length && (ble[off] & 0xFF) == 0x1D && ble[off + 1] == 'v' && ble[off + 2] == '0') {
+            int bw = (ble[off + 4] & 0xFF) | ((ble[off + 5] & 0xFF) << 8), bh = (ble[off + 6] & 0xFF) | ((ble[off + 7] & 0xFF) << 8);
+            check(bw == 48 && bh <= EscPosRaster.BLE_BAND_ROWS, "BLE band header wrong"); 
+            if ((rowsSeen % 2) == 0) check((ble[off + 8] & 0xFF) == 0xFF, "BLE band row parity lost");
+            rowsSeen += bh; bands++; off += 8 + bw * bh;
+        }
+        check(bands == 13 && rowsSeen == h && off == ble.length - 7, "BLE band walk mismatch"); n++;
+        boolean badArg = false;
+        try { EscPosRaster.encode(w, 1, 0, null); } catch (IllegalArgumentException e) { badArg = true; }
+        check(badArg, "bandRows=0 must be rejected"); n++;
         System.out.println("B1_QA=PASS");
         System.out.println("B1_CHECKS=" + n);
     }

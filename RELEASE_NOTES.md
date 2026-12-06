@@ -25,6 +25,7 @@
 - **結帳頁看不到商品（NB55 與 Android 收銀端）**：`148d7b6` 將商品卡高度改為 `MATCH_PARENT`，放在高度 `WRAP_CONTENT` 的列中、且卡片內容區為 0 高＋weight，整列塌成約 2px，商品卡全部看不見。改回 `WRAP_CONTENT`（卡片仍有 96dp 最小高度），QA 加入版面守門。
 
 ### 測試
+- **iPhone／網頁單一 BLE 連線出單＋讀名牌（`local_ble`）**：B1-SITCON-1 新韌體把 BLE 寫入也送進 ESC/POS 引擎（`55 55` 原生封包照舊交給原廠，包含被切段的封包與韌體更新封包），回覆改從 BLE notify 送出。主機新增 `GET /api/order/escpos?id=&label=` 與 `GET /api/printer/test-escpos?label=`，回傳與預覽同一張收據的 58mm ESC/POS 點陣資料（24 列一帶）。iOS 與網頁設定新增「本機 BLE 直連 B1」：結帳、存根聯、補印、作廢單與測試頁都由收銀端以讀名牌的同一條 BLE 連線送到 B1；B1 的 BLE 沒有流量控制，所以每送完一帶以 `DLE EOT 1` 等回覆再送下一帶，並先查離線／缺紙；列印時暫停名牌輪詢，多張依序排隊。報表仍由主機印。iPhone 不支援經典藍牙 SPP，所以只有這個方式。
 - `qa/CommercialQaRunner.java` 新增 20 項 B1 協定 JVM 測試（封包位元組、BLE 分段與雜訊重組、壞校驗重同步、名牌感應即帶入與非會眾卡提示、ESC/POS 點陣圖結構）；`qa/run_commercial_qa.py` 新增 `QA-B1-01`（總計 **30/30 PASS**）並檢查 NB55／Android／iOS／Web 四端參數一致。
 - 實機：B1-SITCON-1（新版 receipt 韌體）已確認本版依賴的韌體行為（SPP 出單、`ESC B` 蜂鳴、列印中狀態回應、名牌讀卡回應格式）；App 端本版尚未於現場硬體跑完整收銀流程。
 

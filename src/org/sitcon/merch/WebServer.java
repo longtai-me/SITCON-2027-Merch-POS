@@ -4,6 +4,7 @@ import android.graphics.Bitmap;
 import android.util.Log;
 
 import org.json.JSONArray;
+import org.sitcon.merch.b1.EscPosRaster;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -1014,6 +1015,26 @@ public class WebServer {
                 return;
             }
 
+            // 收銀端 BLE 直連 B1（iOS / 網頁）：與預覽同一張收據，直接回傳 58mm ESC/POS 點陣資料（不含濃度與蜂鳴，由收銀端依主機設定附加）
+            if ("GET".equals(req.method) && "/api/order/escpos".equals(req.path)) {
+                long id = parseLong(req.query.get("id"));
+                Db.Order o = core.db.getOrder(id);
+                if (o == null) { sendJson(out, 404, errJson("找不到訂單")); return; }
+                String fallback = o.voided ? "作廢單" : "收執聯";
+                String label = AppCore.normalizeReceiptLabel(req.query.get("label"), fallback);
+                String f = AppCore.isStubLabel(label) ? "" : core.footer();
+                sendEscPos(out, ReceiptRenderer.render(o, label, AppCore.ORG, f, core.logoBw, core.testWatermarkEnabled(), core.printer.getDensity()));
+                return;
+            }
+            if ("GET".equals(req.method) && "/api/printer/test-escpos".equals(req.path)) {
+                String label = AppCore.normalizeReceiptLabel(req.query.get("label"), "收執聯");
+                Db.Order o = buildTestOrder(session.name);
+                core.audit(session.name, req.clientIp, "PRINTER_TEST_LOCAL", label);
+                sendEscPos(out, ReceiptRenderer.render(o, label, AppCore.ORG, AppCore.isStubLabel(label) ? "" : core.footer(),
+                        core.logoBw, core.testWatermarkEnabled(), core.printer.getDensity()));
+                return;
+            }
+
             if ("POST".equals(req.method) && "/api/order/print".equals(req.path)) {
                 JSONObject j = bodyJson(req, in, sock, MAX_BODY_BYTES);
                 long id = j.optLong("id", 0);
@@ -1263,18 +1284,7 @@ public class WebServer {
                     return;
                 }
                 String label = AppCore.normalizeReceiptLabel(j.optString("label", "收執聯"), "收執聯");
-                Db.Order o = new Db.Order();
-                o.no = core.prefix() + "-TEST";
-                o.ts = System.currentTimeMillis();
-                o.method = "現金";
-                o.cashier = session.name;
-                o.lines.add(new Db.Line("周邊小物", "主題 42 貼紙組", 100, 1));
-                o.subtotal = 100;
-                o.couponCode = "SITCON42";
-                o.discount = 42;
-                o.total = 58;
-                o.paid = 100;
-                o.changeAmt = 42;
+                Db.Order o = buildTestOrder(session.name);
                 boolean isStubCall = AppCore.isStubLabel(label);
                 Printer.PrintResult pr1;
                 try {
@@ -2536,6 +2546,29 @@ public class WebServer {
 
     private void sendAsset(OutputStream out, String assetPath, String mime) throws IOException {
         sendBytes(out, 200, "OK", mime, loadAssetCached(assetPath), null);
+    }
+
+    /** 測試頁用的固定示範訂單（/api/printer/test 與 /api/printer/test-escpos 共用）。 */
+    private Db.Order buildTestOrder(String cashier) {
+        Db.Order o = new Db.Order();
+        o.no = core.prefix() + "-TEST";
+        o.ts = System.currentTimeMillis();
+        o.method = "現金";
+        o.cashier = cashier;
+        o.lines.add(new Db.Line("周邊小物", "主題 42 貼紙組", 100, 1));
+        o.subtotal = 100;
+        o.couponCode = "SITCON42";
+        o.discount = 42;
+        o.total = 58;
+        o.paid = 100;
+        o.changeAmt = 42;
+        return o;
+    }
+
+    private void sendEscPos(OutputStream out, Bitmap bmp) throws IOException {
+        byte[] payload;
+        try { payload = EscPosRaster.encode(bmp, EscPosRaster.BLE_BAND_ROWS); } finally { bmp.recycle(); }
+        sendBytes(out, 200, "OK", "application/octet-stream", payload, null);
     }
 
     private void sendBitmapPng(OutputStream out, Bitmap bmp) throws IOException {

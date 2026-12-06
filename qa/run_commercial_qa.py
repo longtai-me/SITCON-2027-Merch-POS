@@ -167,6 +167,15 @@ def main() -> None:
     assert '"/api/printer/test-beep"' in b1_ws and '.put("b1Beep"' in b1_ws and 'j.has("b1Beep")' in b1_ws
     assert "/api/printer/test-beep" in b1_web and "/api/printer/test-beep" in read_text("ios/Sources/Services/POSAPIClient.swift")
     assert "/api/printer/test-beep" in read_text("android-client/src/org/sitcon/merch/client/PosApiClient.java")
+    # BLE 直連出單（iOS／網頁）：主機回傳 24 列一帶的 ESC/POS，收銀端依點陣帶切段並以 DLE EOT 節流
+    assert '"/api/order/escpos"' in b1_ws and '"/api/printer/test-escpos"' in b1_ws and "EscPosRaster.BLE_BAND_ROWS" in b1_ws
+    for name, src in (("iOS", b1_ios), ("Web", b1_web)):
+        assert ("splitEscPosSegments" in src) and ("0x10, 0x04" in src), f"{name} BLE print must pace by DLE EOT per band"
+    _store = read_text("ios/Sources/Services/POSStore.swift")
+    assert 'static let localBleTarget = "local_ble"' in _store and 'usesLocalBle ? "none" : printerTarget' in _store
+    assert "hostPrinterTarget()" in b1_web and "'local_ble'" in b1_web
+    assert "/api/order/escpos" in read_text("ios/Sources/Services/POSAPIClient.swift") and "/api/order/escpos" in b1_web
+    subprocess.check_call(["node", os.path.join(ROOT, "qa/web_b1_ble_split_test.js"), os.path.join(ROOT, "assets/web/index.html")])
     record("QA-B1-01", "B1 Firmware", "NIIMBOT B1 receipt 韌體協定共用模組、名牌感應與出單提示音",
            f"{b1_checks} 項 JVM 測試（封包／分段解析／壞校驗重同步／名牌感應即帶入／ESC/POS 點陣圖）＋ NB55／Android／iOS／Web 四端一致")
 

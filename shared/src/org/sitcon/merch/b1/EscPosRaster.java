@@ -14,6 +14,8 @@ public final class EscPosRaster {
     public static final int HEAD_DOTS = 384;
     public static final int ROW_BYTES = HEAD_DOTS / 8; // 48
     public static final int BAND_ROWS = 256;
+    /** BLE 直連 B1 用的點陣帶高度：B1 的 BLE 沒有流量控制，收銀端每送完一帶就以 DLE EOT 等回覆（實機驗證 24 列 = 1152 B）。 */
+    public static final int BLE_BAND_ROWS = 24;
 
     /** 依序提供 ARGB 像素列：將第 y0 列起共 rows 列寫入 dst（每列寬 w）。 */
     public interface RowSource {
@@ -21,8 +23,12 @@ public final class EscPosRaster {
     }
 
     public static byte[] encode(final Bitmap bmp) {
+        return encode(bmp, BAND_ROWS);
+    }
+
+    public static byte[] encode(final Bitmap bmp, int bandRows) {
         final int w = bmp.getWidth();
-        return encode(w, bmp.getHeight(), new RowSource() {
+        return encode(w, bmp.getHeight(), bandRows, new RowSource() {
             @Override public void getRows(int[] dst, int y0, int rows) {
                 bmp.getPixels(dst, 0, w, 0, y0, w, rows);
             }
@@ -31,17 +37,22 @@ public final class EscPosRaster {
 
     /** B1 蜂鳴（ESC B）不在此附加：須連線後確認對方是 B1 才送，見 {@link B1Protocol#escBeepOnce()}。 */
     public static byte[] encode(int w, int h, RowSource src) {
+        return encode(w, h, BAND_ROWS, src);
+    }
+
+    public static byte[] encode(int w, int h, int bandRows, RowSource src) {
+        if (bandRows < 1 || bandRows > BAND_ROWS) throw new IllegalArgumentException("bandRows");
         int xOff = (w - HEAD_DOTS) / 2;
         ByteArrayOutputStream bo = new ByteArrayOutputStream(h * ROW_BYTES + 128);
         // ESC @（初始化；B1 ESC/POS 韌體同時切換為連續收據紙模式）＋ ESC a 1（置中）
         bo.write(0x1B); bo.write('@');
         bo.write(0x1B); bo.write('a'); bo.write(1);
 
-        int[] strip = new int[w * BAND_ROWS];
-        byte[] band = new byte[BAND_ROWS * ROW_BYTES];
+        int[] strip = new int[w * bandRows];
+        byte[] band = new byte[bandRows * ROW_BYTES];
         int y0 = 0;
         while (y0 < h) {
-            int bh = Math.min(BAND_ROWS, h - y0);
+            int bh = Math.min(bandRows, h - y0);
             src.getRows(strip, y0, bh);
             for (int row = 0; row < bh; row++) {
                 int rowStart = row * w;

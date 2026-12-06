@@ -267,17 +267,32 @@ final class POSStore: ObservableObject {
         currentStaff.isAdmin
     }
 
+    /// 本機 BLE 直連 B1：同一條 BLE 連線讀名牌＋出單（需支援 BLE 出單的新版 B1 receipt 韌體）。
+    static let localBleTarget = "local_ble"
+
+    var usesLocalBle: Bool { printerTarget == Self.localBleTarget }
+
     var availablePrinterTargets: [PrinterTargetOption] {
-        if let list = info?.printer?.availableTargets, !list.isEmpty {
-            return list
+        var list: [PrinterTargetOption]
+        if let l = info?.printer?.availableTargets, !l.isEmpty {
+            list = l
+        } else {
+            list = [
+                PrinterTargetOption(id: "default", label: "跟隨主機預設"),
+                PrinterTargetOption(id: "nb55", label: "NB55 內建熱感印表機"),
+                PrinterTargetOption(id: "b1", label: "主機預設藍牙出單機"),
+                PrinterTargetOption(id: "none", label: "不出單（僅記帳）")
+            ]
         }
-        return [
-            PrinterTargetOption(id: "default", label: "跟隨主機預設"),
-            PrinterTargetOption(id: "nb55", label: "NB55 內建熱感印表機"),
-            PrinterTargetOption(id: "b1", label: "主機預設藍牙出單機"),
-            PrinterTargetOption(id: "none", label: "不出單（僅記帳）")
-        ]
+        if b1NfcReader.hasSavedDevice || usesLocalBle {
+            let name = b1NfcReader.savedDeviceName ?? "B1"
+            list.append(PrinterTargetOption(id: Self.localBleTarget, label: "本機 BLE 直連（\(name)）"))
+        }
+        return list
     }
+
+    /// 主機端看到的出單目標：本機 BLE 直連時，訂單由主機只記帳（none），收據由本機送到 B1。
+    private var hostPrinterTarget: String { usesLocalBle ? "none" : printerTarget }
 
     var currentShift: String {
         let s = (info?.currentShift ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -675,7 +690,7 @@ final class POSStore: ObservableObject {
         if let methods = newInfo.methods, !methods.isEmpty, !methods.contains(paymentMethod) {
             paymentMethod = methods[0]
         }
-        if let avail = newInfo.printer?.availableTargets, !avail.isEmpty,
+        if !usesLocalBle, let avail = newInfo.printer?.availableTargets, !avail.isEmpty,
            !avail.contains(where: { $0.id == printerTarget }) {
             printerTarget = "default"
         }
@@ -1156,7 +1171,7 @@ final class POSStore: ObservableObject {
             clientOrderId: activeClientOrderId,
             badgeUid: cleanBadge,
             terminal: terminalName.trimmingCharacters(in: .whitespacesAndNewlines),
-            printerTarget: printerTarget,
+            printerTarget: hostPrinterTarget,
             paymentRef: cleanRef,
             transferAccount: cleanRef
         )
@@ -1187,7 +1202,12 @@ final class POSStore: ObservableObject {
             showToast(msg, isError: hasWarn)
             clearCart()
             syncDataVersion &+= 1
-            if res.stub == true {
+            let localBle = usesLocalBle && res.deduplicated != true
+            if localBle {
+                let oid = order.id
+                Task { @MainActor [weak self] in _ = await self?.printOrderViaLocalBle(id: oid, label: "收執聯") }
+            }
+            if res.stub == true || (localBle && info?.stub == true) {
                 // Delay presenting stub sheet until any active mobile cart sheet finishes dismissing
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 380_000_000)
@@ -1229,6 +1249,7 @@ final class POSStore: ObservableObject {
     }
 
     func printOrder(id: Int64, label: String) async -> Bool {
+        if usesLocalBle { return await printOrderViaLocalBle(id: id, label: label) }
         do {
             let res = try await api.printOrder(id: id, label: label, printerTarget: printerTarget)
             markRequestSucceeded()
@@ -1274,10 +1295,13 @@ final class POSStore: ObservableObject {
 
     func voidOrder(id: Int64, reason: String, printReceipt: Bool) async -> Bool {
         do {
-            let res = try await api.voidOrder(id: id, reason: reason, print: printReceipt, printerTarget: printerTarget)
+            let res = try await api.voidOrder(id: id, reason: reason, print: printReceipt && !usesLocalBle, printerTarget: hostPrinterTarget)
             markRequestSucceeded()
             if res.ok {
                 showToast(res.message ?? "已作廢訂單")
+                if printReceipt && usesLocalBle {
+                    Task { @MainActor [weak self] in _ = await self?.printOrderViaLocalBle(id: id, label: "作廢單") }
+                }
                 syncDataVersion &+= 1
                 await loadOrders()
                 await refreshInfo()
@@ -1342,7 +1366,7 @@ final class POSStore: ObservableObject {
                 terminal: terminal,
                 cashFloat: isAdmin ? cashFloat : nil,
                 countedCash: countedCash,
-                printerTarget: printerTarget
+                printerTarget: usesLocalBle ? "default" : printerTarget
             )
             markRequestSucceeded()
             if res.ok {
@@ -1412,6 +1436,10 @@ final class POSStore: ObservableObject {
     }
 
     func runTestPrint() async {
+        if usesLocalBle {
+            _ = await runLocalBleJob(label: "測試頁") { [api] in try await api.fetchTestEscPos() }
+            return
+        }
         do {
             let res = try await api.testPrint(printerTarget: printerTarget)
             markRequestSucceeded()
@@ -1426,6 +1454,16 @@ final class POSStore: ObservableObject {
     }
 
     func runTestBeep() async {
+        if usesLocalBle {
+            guard await ensureLocalBleLink() else { return }
+            do {
+                try await b1NfcReader.testBeep()
+                showToast("已讓 \(b1NfcReader.connectedName ?? "B1") 響一聲（BLE 直連）")
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+            return
+        }
         do {
             let res = try await api.testBeep(printerTarget: printerTarget)
             markRequestSucceeded()
@@ -1437,6 +1475,59 @@ final class POSStore: ObservableObject {
         } catch {
             handleActionError(error)
         }
+    }
+
+    // MARK: - Local BLE direct printing (B1 receipt firmware)
+
+    private var localBleChain: Task<Bool, Never>?
+
+    func printOrderViaLocalBle(id: Int64, label: String) async -> Bool {
+        await runLocalBleJob(label: label) { [api] in try await api.fetchOrderEscPos(orderId: id, label: label) }
+    }
+
+    /// Jobs run one after another (receipt, then stub) on the same BLE link that reads badges.
+    private func runLocalBleJob(label: String, fetch: @escaping () async throws -> Data) async -> Bool {
+        let prev = localBleChain
+        let job = Task { @MainActor [weak self] () -> Bool in
+            _ = await prev?.value
+            guard let self else { return false }
+            guard await self.ensureLocalBleLink() else { return false }
+            let dev = self.b1NfcReader.connectedName ?? "B1"
+            do {
+                let payload = try await fetch()
+                self.markRequestSucceeded()
+                try await self.b1NfcReader.printEscPos(
+                    payload,
+                    density: self.info?.printer?.density,
+                    beep: self.info?.printer?.b1Beep ?? false
+                )
+                self.showToast("✓ 已由 \(dev) 印出\(label)（BLE 直連）")
+                return true
+            } catch let e as B1BlePrintError {
+                self.showToast("\(label)列印失敗：\(e.localizedDescription)", isError: true)
+                return false
+            } catch {
+                self.handleActionError(error)
+                return false
+            }
+        }
+        localBleChain = job
+        return await job.value
+    }
+
+    /// Reconnects the saved B1 over BLE if needed (up to ~8 s).
+    private func ensureLocalBleLink() async -> Bool {
+        if b1NfcReader.isLinkReady { return true }
+        guard b1NfcReader.quickActivateOrReconnect() else {
+            showToast("尚未選擇 B1，請先於結帳頁「選擇 B1」以 BLE 連線", isError: true)
+            return false
+        }
+        for _ in 0..<40 {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            if b1NfcReader.isLinkReady { return true }
+        }
+        showToast("無法以 BLE 連線 B1，請確認 B1 已開機且未被其他裝置連線", isError: true)
+        return false
     }
 
     func updatePrinterB1Beep(_ enabled: Bool) async {

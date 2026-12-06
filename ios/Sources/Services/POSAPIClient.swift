@@ -388,6 +388,35 @@ final class POSAPIClient {
         return data
     }
 
+    /// 58mm raster ESC/POS bytes of an order receipt, for BLE direct printing to a B1 (`local_ble`).
+    func fetchOrderEscPos(orderId: Int64, label: String) async throws -> Data {
+        var comps = URLComponents()
+        comps.path = "/api/order/escpos"
+        comps.queryItems = [
+            URLQueryItem(name: "id", value: "\(orderId)"),
+            URLQueryItem(name: "label", value: label)
+        ]
+        return try await fetchEscPos(path: comps.string ?? "/api/order/escpos?id=\(orderId)")
+    }
+
+    /// Host test receipt as ESC/POS bytes, for BLE direct printing.
+    func fetchTestEscPos(label: String = "收執聯") async throws -> Data {
+        var comps = URLComponents()
+        comps.path = "/api/printer/test-escpos"
+        comps.queryItems = [URLQueryItem(name: "label", value: label)]
+        return try await fetchEscPos(path: comps.string ?? "/api/printer/test-escpos")
+    }
+
+    private func fetchEscPos(path: String) async throws -> Data {
+        let req = try makeRequest(path: path, timeout: 15)
+        let (data, http) = try await performRaw(req)
+        guard (200...299).contains(http.statusCode), !data.isEmpty else {
+            let msg = http.statusCode == 404 ? "主機版本過舊或找不到訂單（需 v2.7.2 以上）" : "無法取得收據列印資料（HTTP \(http.statusCode)）"
+            throw POSAPIError.httpError(status: http.statusCode, message: msg, needPin: false, needWebLogin: false, errorCode: nil)
+        }
+        return data
+    }
+
     func printOrder(id: Int64, label: String, printerTarget: String = "default") async throws -> PrintOrderResponse {
         struct Body: Encodable {
             let id: Int64

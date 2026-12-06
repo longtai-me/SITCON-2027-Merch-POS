@@ -9,9 +9,23 @@ struct DiscoveredB1Device: Identifiable, Equatable {
     let rssi: Int
 }
 
-/// Reads 7-byte ISO 14443-A (NTAG213/215/216) attendee badge UIDs via NIIMBOT B1's built-in NFC coil over BLE.
-/// Supports continuous auto-listen while on Checkout, auto-reconnect to the last used B1, and lift-off debounce
-/// so a badge left on the printer after checkout never accidentally fills the next attendee's order.
+enum B1BlePrintError: LocalizedError {
+    case notConnected, busy, noReply, offline, paperOut, writeFailed(String)
+    var errorDescription: String? {
+        switch self {
+        case .notConnected: return "B1 未以 BLE 連線，請先於結帳頁「選擇 B1」連線"
+        case .busy: return "B1 正在列印上一張，請稍候"
+        case .noReply: return "B1 沒有回應狀態查詢（請確認為支援 BLE 出單的新版 receipt 韌體）"
+        case .offline: return "B1 離線或上蓋開啟"
+        case .paperOut: return "B1 缺紙，請裝入 58mm 感熱紙"
+        case .writeFailed(let m): return "BLE 傳送失敗：\(m)"
+        }
+    }
+}
+
+/// Reads 7-byte ISO 14443-A (NTAG213/215/216) attendee badge UIDs via NIIMBOT B1's built-in NFC coil over BLE,
+/// and (new receipt firmware) prints ESC/POS receipts over the same BLE link — one connection for both.
+/// Supports continuous auto-listen while on Checkout and auto-reconnect to the last used B1.
 @MainActor
 final class B1BleNfcReader: NSObject {
     nonisolated static let serviceUUID = CBUUID(string: "E7810A71-73AE-499D-8C15-FAA9AEF0C3F2")
@@ -38,6 +52,11 @@ final class B1BleNfcReader: NSObject {
     private var warnedCardLen = 0
     /// Pause emitting while checkout already has a valid badge or is not on checkout tab.
     private var shouldListenNow = false
+
+    /// BLE ESC/POS print in progress: badge polling pauses (B1 would answer "no card" anyway).
+    private(set) var isPrinting = false
+    private var writeWaiter: CheckedContinuation<Void, Error>?
+    private var statusWaiter: CheckedContinuation<UInt8?, Never>?
 
     private(set) var isScanningDevices = false
     private(set) var isPollingBadge = false
@@ -212,6 +231,7 @@ final class B1BleNfcReader: NSObject {
 
     func disconnect(forget: Bool = false) {
         userInitiatedDisconnect = true
+        failPrintWaiters(B1BlePrintError.notConnected)
         stopPollingInternal()
         stopDiscovery()
         pendingAutoConnectId = nil
@@ -238,9 +258,11 @@ final class B1BleNfcReader: NSObject {
         onStateChanged?()
     }
 
+    var isLinkReady: Bool { activePeripheral?.state == .connected && txRxChar != nil }
+
     private func syncPollingState() {
-        let ready = (activePeripheral?.state == .connected && txRxChar != nil)
-        let wantPoll = ready && autoListenEnabled && shouldListenNow
+        let ready = isLinkReady
+        let wantPoll = ready && autoListenEnabled && shouldListenNow && !isPrinting
         if wantPoll && !isPollingBadge {
             rxBuffer.removeAll()
             isPollingBadge = true
@@ -273,6 +295,114 @@ final class B1BleNfcReader: NSObject {
         }
         let writeType: CBCharacteristicWriteType = ch.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
         p.writeValue(Self.pollPacket, for: ch, type: writeType)
+    }
+
+    // MARK: - BLE ESC/POS printing (B1 receipt firmware routes BLE writes into its ESC/POS engine)
+
+    /// Prints a 58 mm raster ESC/POS job (from NB55 `/api/order/escpos`). Pacing: the B1 has no BLE flow control,
+    /// so after every raster band (≤ 24 rows from the host) we wait for a `DLE EOT 1` reply before sending more.
+    func printEscPos(_ payload: Data, density: Int?, beep: Bool) async throws {
+        guard !isPrinting else { throw B1BlePrintError.busy }
+        guard isLinkReady else { throw B1BlePrintError.notConnected }
+        isPrinting = true
+        stopPollingInternal()
+        onStateChanged?()
+        defer {
+            isPrinting = false
+            syncPollingState()
+            onStateChanged?()
+        }
+        try? await Task.sleep(nanoseconds: 150_000_000) // let an in-flight badge poll reply land
+        guard let s1 = await queryStatus(1, timeout: 1.5) else { throw B1BlePrintError.noReply }
+        if (s1 & 0x93) == 0x12 && (s1 & 0x08) != 0 { throw B1BlePrintError.offline }
+        if let s4 = await queryStatus(4, timeout: 1.0), (s4 & 0x93) == 0x12 && (s4 & 0x60) == 0x60 {
+            throw B1BlePrintError.paperOut
+        }
+        if let d = density {
+            let v = UInt8(max(1, min(5, d)))
+            try await writeAll(Data([0x55, 0x55, 0x21, 0x01, v, 0x21 ^ 0x01 ^ v, 0xAA, 0xAA]))
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        for seg in Self.splitEscPosSegments(payload) {
+            try await writeAll(seg)
+            guard await queryStatus(1, timeout: 6.0) != nil else { throw B1BlePrintError.noReply }
+        }
+        if beep {
+            try await writeAll(Data([0x1B, 0x42, 0x01, 0x01]))
+            _ = await queryStatus(1, timeout: 2.0)
+        }
+    }
+
+    /// Beep once without printing (ESC B 1 1).
+    func testBeep() async throws {
+        guard !isPrinting else { throw B1BlePrintError.busy }
+        guard isLinkReady else { throw B1BlePrintError.notConnected }
+        isPrinting = true
+        stopPollingInternal()
+        defer { isPrinting = false; syncPollingState(); onStateChanged?() }
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        try await writeAll(Data([0x1B, 0x42, 0x01, 0x01]))
+        guard await queryStatus(1, timeout: 2.0) != nil else { throw B1BlePrintError.noReply }
+    }
+
+    /// Splits a host raster job at `GS v 0` band boundaries (a DLE EOT inside image data would be printed as dots).
+    nonisolated static func splitEscPosSegments(_ d: Data) -> [Data] {
+        let b = [UInt8](d)
+        var out: [Data] = []
+        var start = 0, i = 0
+        while i < b.count {
+            if i + 8 <= b.count && b[i] == 0x1D && b[i + 1] == 0x76 && b[i + 2] == 0x30 {
+                let w = Int(b[i + 4]) | (Int(b[i + 5]) << 8)
+                let h = Int(b[i + 6]) | (Int(b[i + 7]) << 8)
+                let end = min(b.count, i + 8 + w * h)
+                out.append(Data(b[start..<end]))
+                start = end
+                i = end
+            } else {
+                i += 1
+            }
+        }
+        if start < b.count { out.append(Data(b[start..<b.count])) }
+        return out
+    }
+
+    private func writeAll(_ data: Data) async throws {
+        guard let p = activePeripheral, p.state == .connected, let ch = txRxChar else { throw B1BlePrintError.notConnected }
+        let chunk = max(20, min(180, p.maximumWriteValueLength(for: .withoutResponse)))
+        var off = 0
+        while off < data.count {
+            let n = min(chunk, data.count - off)
+            let part = data.subdata(in: off..<(off + n))
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                writeWaiter = c
+                p.writeValue(part, for: ch, type: .withResponse)
+            }
+            off += n
+        }
+    }
+
+    private func queryStatus(_ n: UInt8, timeout: TimeInterval) async -> UInt8? {
+        guard let p = activePeripheral, p.state == .connected, let ch = txRxChar else { return nil }
+        statusWaiter?.resume(returning: nil)
+        statusWaiter = nil
+        let timer = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            guard !Task.isCancelled, let self, let w = self.statusWaiter else { return }
+            self.statusWaiter = nil
+            w.resume(returning: nil)
+        }
+        defer { timer.cancel() }
+        return await withCheckedContinuation { (c: CheckedContinuation<UInt8?, Never>) in
+            statusWaiter = c
+            p.writeValue(Data([0x10, 0x04, n]), for: ch, type: .withResponse)
+        }
+    }
+
+    private func failPrintWaiters(_ err: Error) {
+        writeWaiter?.resume(throwing: err)
+        writeWaiter = nil
+        statusWaiter?.resume(returning: nil)
+        statusWaiter = nil
     }
 
     private func playSuccessFeedback() {
@@ -435,6 +565,7 @@ extension B1BleNfcReader: CBCentralManagerDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             guard self.activePeripheral?.identifier == id else { return }
+            self.failPrintWaiters(B1BlePrintError.notConnected)
             self.stopPollingInternal()
             self.activePeripheral = nil
             self.txRxChar = nil
@@ -500,12 +631,28 @@ extension B1BleNfcReader: CBPeripheralDelegate {
         }
     }
 
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        let id = peripheral.identifier
+        let msg = error?.localizedDescription
+        Task { @MainActor [weak self] in
+            guard let self, self.activePeripheral?.identifier == id, let w = self.writeWaiter else { return }
+            self.writeWaiter = nil
+            if let msg { w.resume(throwing: B1BlePrintError.writeFailed(msg)) } else { w.resume() }
+        }
+    }
+
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         let id = peripheral.identifier
         guard error == nil, let data = characteristic.value, !data.isEmpty else { return }
         let bytes = Array(data)
         Task { @MainActor [weak self] in
             guard let self, self.activePeripheral?.identifier == id else { return }
+            // ESC/POS real-time status reply: a single byte notification (native replies start with 55 55).
+            if bytes.count == 1, let w = self.statusWaiter {
+                self.statusWaiter = nil
+                w.resume(returning: bytes[0])
+                return
+            }
             self.rxBuffer.append(contentsOf: bytes)
             if self.rxBuffer.count > 256 {
                 self.rxBuffer.removeFirst(self.rxBuffer.count - 128)
