@@ -129,6 +129,7 @@
   ]
 }
 ```
+> **說明**：`byCategory[].total` 為各分類商品之**銷售毛額**（依有效訂單逐列以 `單價 × 數量` 加總，未扣除整單折扣碼折抵），因此各分類加總可能大於實收 `allStats.total`。
 
 ### 5.2 查詢所有商品或單一 SKU 即時庫存
 - 全部商品：`GET /api/v1/inventory`（需要 `inventory:read`）
@@ -167,7 +168,7 @@
   ]
 }
 ```
-> 單筆亦支援直接傳 `{"cat":"服飾","name":"...","delta":20,"expectedRemaining":38,"reason":"..."}`。`delta` 為非零整數（`±9999`）；若提供 `expectedRemaining` 或 `expectedStockLimit` 且與現況不符，將全批原子退回並回傳 `HTTP 409`（`errorCode: "CONFLICT_STOCK_MISMATCH"` 與最新 `currentItem`）。
+> 單筆亦支援直接傳 `{"cat":"服飾","name":"...","delta":20,"expectedRemaining":38,"reason":"..."}`。`delta` 為非零整數（`±9999`），調整後 `stockLimit` 上限為 `1,000,000`。**同一批次不可重複調整相同商品**（無論以 `sku` 或 `cat+name` 指定到同一品項），重複將全批原子退回並回傳 `HTTP 400`。若提供 `expectedRemaining` 或 `expectedStockLimit` 且與現況不符，將全批原子退回並回傳 `HTTP 409`（`errorCode: "CONFLICT_STOCK_MISMATCH"` 與最新 `currentItem`）。
 
 ### 5.4 設定單一商品價格／絕對庫存／每人限領或新增商品
 `PUT /api/v1/inventory/item`（需要 `inventory:write`；支援 `Idempotency-Key`、`expectedRemaining`、`expectedStockLimit`、`perBadgeLimit`）
@@ -251,6 +252,7 @@
 事件類型包含 `ORDER_CREATED`、`ORDER_VOIDED`、`INVENTORY_CHANGED`、`COUPONS_CHANGED`（SQLite 保留最新 5,000 筆），系統會依金鑰 Scope 自動過濾事件與欄位，並回傳 `nextSinceId` 供下一次輪詢接續。
 
 `ORDER_CREATED` 事件 payload 固定包含 `orderNo`、`deliveryId`（`"pos-" + orderNo`，供下游冪等發放）、`ts`、`total`、`hasBadge`；若結帳時感應會眾 NTAG 名牌，會附帶去識別化 `badgeHash`，僅在 NB55 手動開啟 **「大地遊戲 NTAG 橋接」** 時才會額外附帶 14 位大寫十六進位 `badgeUid`，搭配 [examples/game_bridge.mjs](./examples/game_bridge.mjs) 即可直接對接 `sitcon-tw/2027-game` 的 `remotePacks` 與 `boothComplete`。
+> **隱私與維運取捨**：為避免明文個資落地，明文 `badgeUid` 僅暫存於 NB55 記憶體 **10 分鐘**（主機重啟亦立即清空）；若橋接程式停機或遊戲 API 連續失敗超過 10 分鐘，後續輪詢之事件將不再附帶 `badgeUid`（該期間訂單須改由人工補發）。另訂單作廢（`ORDER_VOIDED`）不會自動回收已發放之卡包。
 
 ---
 

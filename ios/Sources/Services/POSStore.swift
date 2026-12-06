@@ -1067,7 +1067,7 @@ final class POSStore: ObservableObject {
                 showToast(msg, isError: true)
             }
         } catch {
-            showToast(error.localizedDescription, isError: true)
+            showToast("無法確認結帳結果（\(error.localizedDescription)），請先至「紀錄」確認是否已入帳；若未入帳可保持內容不變直接重試（不會重複扣款）", isError: true)
         }
     }
 

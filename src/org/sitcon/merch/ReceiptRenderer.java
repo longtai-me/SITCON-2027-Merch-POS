@@ -23,9 +23,18 @@ public class ReceiptRenderer {
     private ReceiptRenderer() { this(2400); }
 
     private ReceiptRenderer(int maxH) {
-        bmp = Bitmap.createBitmap(W, maxH, Bitmap.Config.ARGB_8888);
-        bmp.eraseColor(Color.WHITE);
-        c = new Canvas(bmp);
+        this(maxH, false);
+    }
+
+    private ReceiptRenderer(int maxH, boolean measureOnly) {
+        if (measureOnly) {
+            bmp = null;
+            c = null;
+        } else {
+            bmp = Bitmap.createBitmap(W, Math.max(1, maxH), Bitmap.Config.ARGB_8888);
+            bmp.eraseColor(Color.WHITE);
+            c = new Canvas(bmp);
+        }
         p.setColor(Color.BLACK);
     }
 
@@ -118,43 +127,54 @@ public class ReceiptRenderer {
         return renderDoc(ops, logo, testWatermark, Printer.DEFAULT_DENSITY);
     }
 
+    private static void drawDocOps(ReceiptRenderer x, java.util.List<Object[]> ops, Bitmap logo, int maxHeightLimit) {
+        x.y = 0;
+        if (logo != null) {
+            if (x.c != null) x.c.drawBitmap(logo, (W - logo.getWidth()) / 2f, x.y, null);
+            x.y += logo.getHeight() + 6;
+        }
+        int lastSolidIdx = -1;
+        for (int i = ops.size() - 1; i >= 0; i--) {
+            if ("solid".equals(ops.get(i)[0])) { lastSolidIdx = i; break; }
+        }
+        boolean truncated = false;
+        for (int i = 0; i < ops.size(); i++) {
+            if (!truncated && lastSolidIdx > i && x.y > maxHeightLimit - 420) {
+                x.wrap("（細項過多已截斷，完整明細請匯出 CSV）", 18);
+                truncated = true;
+                i = lastSolidIdx - 1;
+                continue;
+            }
+            Object[] o = ops.get(i);
+            String k = (String) o[0];
+            if (k.equals("center")) x.center((String) o[1], ((Number) o[2]).floatValue(), (Boolean) o[3]);
+            else if (k.equals("left")) x.left((String) o[1], ((Number) o[2]).floatValue());
+            else if (k.equals("kv")) x.kv((String) o[1], (String) o[2], ((Number) o[3]).floatValue(), (Boolean) o[4]);
+            else if (k.equals("wrap")) x.wrap((String) o[1], ((Number) o[2]).floatValue());
+            else if (k.equals("dash")) x.dash();
+            else if (k.equals("solid")) x.solid();
+            else if (k.equals("gap")) x.y += ((Number) o[1]).intValue();
+            if (x.y > maxHeightLimit - 40) break;
+        }
+        x.y += 4;
+    }
+
     public static Bitmap renderDoc(java.util.List<Object[]> ops, Bitmap logo, boolean testWatermark, int density) {
-        ReceiptRenderer x = new ReceiptRenderer(Math.min(24000, Math.max(900, ops.size() * 64 + 600)));
-        Bitmap out = null;
+        final int MAX_DOC_H = 24000;
+        // 兩階段零複製渲染：先無點陣圖量測精確高度，再單次配置目標 Bitmap（消除 37MB×2 雙份峰值）
+        ReceiptRenderer m = new ReceiptRenderer(0, true);
+        drawDocOps(m, ops, logo, MAX_DOC_H);
+        int exactH = Math.max(1, Math.min(m.y, MAX_DOC_H));
+
+        ReceiptRenderer x = new ReceiptRenderer(exactH, false);
         try {
-            x.y = 0;
-            if (logo != null) { x.c.drawBitmap(logo, (W - logo.getWidth()) / 2f, x.y, null); x.y += logo.getHeight() + 6; }
-            int lastSolidIdx = -1;
-            for (int i = ops.size() - 1; i >= 0; i--) {
-                if ("solid".equals(ops.get(i)[0])) { lastSolidIdx = i; break; }
-            }
-            boolean truncated = false;
-            for (int i = 0; i < ops.size(); i++) {
-                if (!truncated && lastSolidIdx > i && x.y > x.bmp.getHeight() - 420) {
-                    x.wrap("（細項過多已截斷，完整明細請匯出 CSV）", 18);
-                    truncated = true;
-                    i = lastSolidIdx - 1;
-                    continue;
-                }
-                Object[] o = ops.get(i);
-                String k = (String) o[0];
-                if (k.equals("center")) x.center((String) o[1], ((Number) o[2]).floatValue(), (Boolean) o[3]);
-                else if (k.equals("left")) x.left((String) o[1], ((Number) o[2]).floatValue());
-                else if (k.equals("kv")) x.kv((String) o[1], (String) o[2], ((Number) o[3]).floatValue(), (Boolean) o[4]);
-                else if (k.equals("wrap")) x.wrap((String) o[1], ((Number) o[2]).floatValue());
-                else if (k.equals("dash")) x.dash();
-                else if (k.equals("solid")) x.solid();
-                else if (k.equals("gap")) x.y += ((Number) o[1]).intValue();
-                if (x.y > x.bmp.getHeight() - 40) break;
-            }
-            x.y += 4;
-            int outH = Math.max(1, Math.min(x.y, x.bmp.getHeight()));
-            out = Bitmap.createBitmap(x.bmp, 0, 0, W, outH);
-            applyInkDensity(out, density);
-            if (testWatermark) applyWatermark(out, "測試");
-            return out;
-        } finally {
-            if (x.bmp != out && !x.bmp.isRecycled()) x.bmp.recycle();
+            drawDocOps(x, ops, logo, MAX_DOC_H);
+            applyInkDensity(x.bmp, density);
+            if (testWatermark) applyWatermark(x.bmp, "測試");
+            return x.bmp;
+        } catch (RuntimeException e) {
+            if (x.bmp != null && !x.bmp.isRecycled()) x.bmp.recycle();
+            throw e;
         }
     }
 
@@ -349,7 +369,7 @@ public class ReceiptRenderer {
 
     void center(String s, float size, boolean bold) {
         font(size, bold); p.setTextAlign(Paint.Align.CENTER);
-        c.drawText(fit(s, W - 2 * M), W / 2f, y + base(size), p);
+        if (c != null) c.drawText(fit(s, W - 2 * M), W / 2f, y + base(size), p);
         y += Math.round(size * 1.3f);
     }
 
@@ -375,8 +395,10 @@ public class ReceiptRenderer {
 
     void leftAt(float xPos, String s, float size, boolean bold) {
         font(size, bold); p.setTextAlign(Paint.Align.LEFT);
-        float drawX = opticalLeftX(s, xPos);
-        c.drawText(fit(s, W - M - drawX), drawX, y + base(size), p);
+        if (c != null) {
+            float drawX = opticalLeftX(s, xPos);
+            c.drawText(fit(s, W - M - drawX), drawX, y + base(size), p);
+        }
         y += Math.round(size * 1.3f);
     }
 
@@ -390,12 +412,14 @@ public class ReceiptRenderer {
 
     void kvAt(float xPos, String k, String v, float size, boolean bold) {
         font(size, bold);
-        float vw = p.measureText(v);
-        p.setTextAlign(Paint.Align.RIGHT);
-        c.drawText(v, W - M, y + base(size), p);
-        p.setTextAlign(Paint.Align.LEFT);
-        float drawX = opticalLeftX(k, xPos);
-        c.drawText(fit(k, Math.max(20f, W - M - drawX - vw - 12f)), drawX, y + base(size), p);
+        if (c != null) {
+            float vw = p.measureText(v);
+            p.setTextAlign(Paint.Align.RIGHT);
+            c.drawText(v, W - M, y + base(size), p);
+            p.setTextAlign(Paint.Align.LEFT);
+            float drawX = opticalLeftX(k, xPos);
+            c.drawText(fit(k, Math.max(20f, W - M - drawX - vw - 12f)), drawX, y + base(size), p);
+        }
         y += Math.round(size * 1.3f);
     }
 
@@ -418,7 +442,7 @@ public class ReceiptRenderer {
             while (st < para.length()) {
                 int n = p.breakText(para, st, para.length(), true, W - 2 * M, null);
                 if (n <= 0) n = 1;
-                c.drawText(para, st, st + n, M, y + base(size), p);
+                if (c != null) c.drawText(para, st, st + n, M, y + base(size), p);
                 y += Math.round(size * 1.3f);
                 st += n;
             }
@@ -432,7 +456,7 @@ public class ReceiptRenderer {
             while (st < para.length()) {
                 int n = p.breakText(para, st, para.length(), true, W - 2 * M, null);
                 if (n <= 0) n = 1;
-                c.drawText(para, st, st + n, W / 2f, y + base(size), p);
+                if (c != null) c.drawText(para, st, st + n, W / 2f, y + base(size), p);
                 y += Math.round(size * 1.3f);
                 st += n;
             }
@@ -447,26 +471,33 @@ public class ReceiptRenderer {
 
     void dash() {
         y += 6;
-        Paint d = new Paint(); d.setColor(Color.BLACK); d.setStrokeWidth(2);
-        d.setPathEffect(new DashPathEffect(new float[]{8, 6}, 0));
-        c.drawLine(M, y, W - M, y, d);
+        if (c != null) {
+            Paint d = new Paint(); d.setColor(Color.BLACK); d.setStrokeWidth(2);
+            d.setPathEffect(new DashPathEffect(new float[]{8, 6}, 0));
+            c.drawLine(M, y, W - M, y, d);
+        }
         y += 10;
     }
 
     void solid() {
         y += 6;
-        Paint d = new Paint(); d.setColor(Color.BLACK); d.setStrokeWidth(3);
-        c.drawLine(M, y, W - M, y, d);
+        if (c != null) {
+            Paint d = new Paint(); d.setColor(Color.BLACK); d.setStrokeWidth(3);
+            c.drawLine(M, y, W - M, y, d);
+        }
         y += 10;
     }
 
     void box(String s, float size) {
         font(size, true); p.setTextAlign(Paint.Align.CENTER);
-        float tw = p.measureText(s) + 40, h = size * 1.5f;
-        Paint d = new Paint(); d.setColor(Color.BLACK); d.setStyle(Paint.Style.STROKE); d.setStrokeWidth(4);
-        c.drawRect((W - tw) / 2f, y, (W + tw) / 2f, y + h, d);
-        Paint.FontMetrics fm = p.getFontMetrics();
-        c.drawText(s, W / 2f, y + h / 2f - (fm.ascent + fm.descent) / 2f, p);
+        float h = size * 1.5f;
+        if (c != null) {
+            float tw = p.measureText(s) + 40;
+            Paint d = new Paint(); d.setColor(Color.BLACK); d.setStyle(Paint.Style.STROKE); d.setStrokeWidth(4);
+            c.drawRect((W - tw) / 2f, y, (W + tw) / 2f, y + h, d);
+            Paint.FontMetrics fm = p.getFontMetrics();
+            c.drawText(s, W / 2f, y + h / 2f - (fm.ascent + fm.descent) / 2f, p);
+        }
         y += Math.round(h) + 6;
     }
 }

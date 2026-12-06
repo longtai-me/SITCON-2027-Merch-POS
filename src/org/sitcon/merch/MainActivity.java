@@ -93,6 +93,7 @@ public class MainActivity extends Activity {
     Bitmap logoBw;
     NfcAdapter nfc;
     final ExecutorService io = Executors.newSingleThreadExecutor();
+    final ExecutorService dbExec = Executors.newSingleThreadExecutor();
     final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     Runnable pendingBtAction;
     AlertDialog activeDialog;
@@ -345,7 +346,7 @@ public class MainActivity extends Activity {
         super.onPause();
     }
 
-    @Override protected void onDestroy() { io.shutdown(); super.onDestroy(); }
+    @Override protected void onDestroy() { io.shutdown(); dbExec.shutdown(); super.onDestroy(); }
 
     @SuppressWarnings("deprecation")
     @Override public void onBackPressed() {
@@ -370,13 +371,23 @@ public class MainActivity extends Activity {
         if (isFinishing() || currentStaff == null) return;
         if ((flags & AppCore.REV_STAFF) != 0) {
             Db.Staff latest = db.staff(currentStaff.sid);
+            LinkedHashSet<String> allowedList = core.staffList();
             if (latest == null || latest.card == null || latest.card.trim().length() == 0) {
                 toast("此人員帳號或卡片授權已變更，請重新感應卡片登入");
                 showLogin();
                 return;
             }
+            if (!allowedList.isEmpty() && !allowedList.contains(latest.sid)) {
+                toast("您的帳號已移出授權人員名單，系統已自動登出");
+                showLogin();
+                return;
+            }
             boolean roleChanged = !latest.role.equals(currentStaff.role);
+            boolean nameChanged = latest.name != null && !latest.name.equals(currentStaff.name);
             currentStaff = latest;
+            if ((roleChanged || nameChanged) && tvStaff != null) {
+                tvStaff.setText("● " + currentStaff.name + (currentStaff.isAdmin() ? "" : " · 收銀員"));
+            }
             if (roleChanged && curTab == 2) show(2);
         }
         if ((flags & AppCore.REV_SETTINGS) != 0) refreshHeaderShift();
@@ -907,7 +918,12 @@ public class MainActivity extends Activity {
         String nm = bName.getText().toString().trim();
         if (sid.length() == 0) { toast("請輸入代號"); return; }
         if (nm.length() == 0) nm = sid;
-        core.bindStaffCard(sid, nm, bindUid, bindTargetRole);
+        try {
+            core.bindStaffCard(sid, nm, bindUid, bindTargetRole);
+        } catch (Exception e) {
+            toast(e.getMessage() != null ? e.getMessage() : "綁定失敗");
+            return;
+        }
         LinkedHashSet<String> list = core.staffList();
         list.add(sid);
         core.saveStaffList(list);
@@ -1521,22 +1537,40 @@ public class MainActivity extends Activity {
                         if (currentStaff == null) { toast("已逾時鎖定，請重新感應卡片登入"); return; }
                         if (submitted[0]) return;
                         submitted[0] = true;
-                        AppCore.CheckoutOutcome outcome;
-                        try {
-                            int paidArg = "現金".equals(methodSnap) && etPaid.getText().toString().trim().length() > 0 ? finalPaid : 0;
-                            outcome = core.createOrderAtomic(lines, methodSnap, couponSnap, paidArg,
-                                    etNote.getText().toString().trim(), staffName(), false, orderKey, badgeUidSnap,
-                                    core.currentShift(), core.nb55TerminalName(), transferAcct);
-                        } catch (Exception e) {
-                            submitted[0] = false;
-                            toast(e.getMessage() != null ? e.getMessage() : "結帳失敗");
-                            reloadCatalogAndStock();
-                            rebuildItems();
-                            return;
-                        }
-                        reloadCatalogAndStock();
-                        clearCheckoutForm();
-                        if (!outcome.deduplicated) printOrder(outcome.order, false);
+                        final int paidArg = "現金".equals(methodSnap) && etPaid.getText().toString().trim().length() > 0 ? finalPaid : 0;
+                        final String noteSnap = etNote.getText().toString().trim();
+                        final String actorSnap = staffName();
+                        final String shiftSnap = core.currentShift();
+                        final String termSnap = core.nb55TerminalName();
+                        toast("結帳入帳中…");
+                        dbExec.submit(new Runnable() {
+                            @Override public void run() {
+                                try {
+                                    final AppCore.CheckoutOutcome outcome = core.createOrderAtomic(
+                                            lines, methodSnap, couponSnap, paidArg,
+                                            noteSnap, actorSnap, false, orderKey, badgeUidSnap,
+                                            shiftSnap, termSnap, transferAcct);
+                                    runOnUiThread(new Runnable() {
+                                        @Override public void run() {
+                                            if (isFinishing() || isDestroyed()) return;
+                                            reloadCatalogAndStock();
+                                            clearCheckoutForm();
+                                            if (!outcome.deduplicated) printOrder(outcome.order, false);
+                                        }
+                                    });
+                                } catch (final Exception e) {
+                                    runOnUiThread(new Runnable() {
+                                        @Override public void run() {
+                                            submitted[0] = false;
+                                            if (isFinishing() || isDestroyed()) return;
+                                            toast(e.getMessage() != null ? e.getMessage() : "結帳失敗");
+                                            reloadCatalogAndStock();
+                                            rebuildItems();
+                                        }
+                                    });
+                                }
+                            }
+                        });
                     }
                 })
                 .setNegativeButton("返回修改", null).create()).show();
@@ -3535,13 +3569,38 @@ public class MainActivity extends Activity {
                         .setPositiveButton("確認還原", new DialogInterface.OnClickListener() {
                             public void onClick(DialogInterface d, int w) {
                                 if (currentStaff == null || !isAdminStaff()) { toast("權限不足或已鎖定，請重新感應管理員卡片"); return; }
-                                try {
-                                    String msg = core.restoreFullBackupJson(rawJson, staffName(), "NB55");
-                                    reloadCatalogAndStock();
-                                    qty.clear(); extras.clear(); curCat = 0;
-                                    alert("還原完成", msg);
-                                    if (curTab == 2) show(2);
-                                } catch (Exception ex) { alert("還原失敗", String.valueOf(ex.getMessage())); }
+                                final String actorSnap = staffName();
+                                final AlertDialog prog = trackDialog(new AlertDialog.Builder(MainActivity.this)
+                                        .setTitle("還原完整備份")
+                                        .setMessage("正在寫入資料庫並重建快取，請勿關閉 App…")
+                                        .setCancelable(false)
+                                        .create());
+                                prog.show();
+                                dbExec.submit(new Runnable() {
+                                    @Override public void run() {
+                                        try {
+                                            final String msg = core.restoreFullBackupJson(rawJson, actorSnap, "NB55");
+                                            runOnUiThread(new Runnable() {
+                                                @Override public void run() {
+                                                    try { if (prog.isShowing()) prog.dismiss(); } catch (Exception ignored) {}
+                                                    if (isFinishing() || isDestroyed()) return;
+                                                    reloadCatalogAndStock();
+                                                    qty.clear(); extras.clear(); curCat = 0;
+                                                    alert("還原完成", msg);
+                                                    if (curTab == 2) show(2);
+                                                }
+                                            });
+                                        } catch (final Exception ex) {
+                                            runOnUiThread(new Runnable() {
+                                                @Override public void run() {
+                                                    try { if (prog.isShowing()) prog.dismiss(); } catch (Exception ignored) {}
+                                                    if (isFinishing() || isDestroyed()) return;
+                                                    alert("還原失敗", String.valueOf(ex.getMessage()));
+                                                }
+                                            });
+                                        }
+                                    }
+                                });
                             }
                         }).setNegativeButton("取消", null).show());
             } catch (Exception e) { alert("讀取備份失敗", String.valueOf(e.getMessage())); }

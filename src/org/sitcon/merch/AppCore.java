@@ -310,6 +310,7 @@ public class AppCore {
             new java.util.concurrent.ArrayBlockingQueue<Runnable>(128),
             new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
     private int ordersSinceAutoBackup = 0;
+    private final java.util.concurrent.atomic.AtomicBoolean autoBackupInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final int AUTO_BACKUP_ORDER_INTERVAL = 10;
     private static final long AUTO_BACKUP_TIME_INTERVAL_MS = 15 * 60 * 1000L;
     private static final int AUTO_BACKUP_MAX_FILES = 10;
@@ -650,9 +651,51 @@ public class AppCore {
         bindStaffCard(sid, name, rawUid, role);
     }
 
-    public void bindStaffCard(String sid, String name, String rawUid, String role) {
-        String finalRole = (db.adminCardCount() == 0) ? Db.ROLE_ADMIN : role;
-        db.upsertStaff(sid, name, hashCardUid(rawUid), finalRole);
+    public void bindStaffCard(String sidRaw, String name, String rawUid, String role) {
+        String sid = sidRaw == null ? "" : sidRaw.trim().toUpperCase(Locale.US);
+        if (sid.length() == 0) throw new IllegalArgumentException("請輸入人員代號");
+        String cardHash = hashCardUid(rawUid);
+        if (cardHash.length() == 0) throw new IllegalArgumentException("無效的卡片 UID");
+        synchronized (checkoutLock) {
+            int adminCards = db.adminCardCount();
+            Db.Staff existingTarget = db.staff(sid);
+            Db.Staff prevHolder = db.staffByCard(cardHash);
+            String finalRole;
+            if (adminCards == 0) {
+                finalRole = Db.ROLE_ADMIN;
+            } else if (role != null && role.trim().length() > 0) {
+                finalRole = Db.normalizeRole(role, Db.ROLE_CASHIER);
+            } else if (existingTarget != null) {
+                finalRole = Db.normalizeRole(existingTarget.role, Db.ROLE_CASHIER);
+            } else {
+                finalRole = Db.ROLE_CASHIER;
+            }
+
+            boolean targetWasBoundAdmin = existingTarget != null && existingTarget.isAdmin()
+                    && existingTarget.card != null && existingTarget.card.trim().length() > 0;
+            boolean cardHeldByOtherAdmin = prevHolder != null && !prevHolder.sid.equalsIgnoreCase(sid) && prevHolder.isAdmin();
+            int nextAdminCards = adminCards
+                    - (targetWasBoundAdmin ? 1 : 0)
+                    - (cardHeldByOtherAdmin ? 1 : 0)
+                    + (Db.ROLE_ADMIN.equals(finalRole) ? 1 : 0);
+            if (cardHeldByOtherAdmin && adminCards <= 1) {
+                throw new IllegalStateException("此卡為最後一位管理員的卡片，無法轉綁給他人（請先新增備用管理員卡）");
+            }
+            if (nextAdminCards < 1) {
+                throw new IllegalStateException("至少需保留 1 位已綁 NFC 卡的管理員，無法降級或轉綁最後管理員卡");
+            }
+
+            db.upsertStaff(sid, name, cardHash, finalRole);
+            if (prevHolder != null && !prevHolder.sid.equalsIgnoreCase(sid)) {
+                revokeWebSessionsForStaff(prevHolder.sid);
+            }
+            if (existingTarget != null && existingTarget.isAdmin() && !Db.ROLE_ADMIN.equals(finalRole)) {
+                revokeWebSessionsForStaff(sid);
+            }
+            if (currentStaff != null && sid.equalsIgnoreCase(currentStaff.sid)) {
+                currentStaff.role = finalRole;
+            }
+        }
         notifyDataChanged(REV_STAFF);
     }
 
@@ -1463,11 +1506,14 @@ public class AppCore {
                     Db.Order existing = db.getOrder(prev.orderId);
                     if (existing != null) return new CheckoutOutcome(existing, true);
                 }
-                // 持久化檢查：即使 NB55 重啟或背景清除記憶體，仍能防止同筆訂單重複入帳並嚴格核對內容一致
+                // 持久化檢查：即使 NB55 重啟或背景清除記憶體，仍能防止同筆訂單重複入帳並嚴格核對內容一致（含現金實收）
                 Db.Order persisted = db.getOrderByClientOrderId(idemp);
                 if (persisted != null) {
+                    boolean paidMatch = !"現金".equals(validMethod)
+                            || (paidInput <= 0 ? (persisted.paid == persisted.total) : (persisted.paid == paidInput));
                     boolean match = validMethod.equals(persisted.method)
                             && couponCode.equals(persisted.couponCode == null ? "" : persisted.couponCode)
+                            && paidMatch
                             && persisted.lines.size() == rawLines.size();
                     if (match) {
                         for (int idx = 0; idx < rawLines.size(); idx++) {
@@ -2639,66 +2685,87 @@ public class AppCore {
     }
 
     private String exportFullBackupJsonInternal(String actor, String source, boolean recordAudit) throws Exception {
+        // 僅於鎖內快速截取一致快照，JSON 組裝與縮排序列化一律在鎖外執行，避免長鎖拖累 NB55 / 網頁結帳
+        final long exportedAt;
+        final String snapPrefix, snapCatalog, snapCoupons, snapFooter, snapStaffRaw, snapShiftsRaw, snapCurShift, snapNb55Term;
+        final boolean snapStub, snapWm;
+        final int snapCashFloat;
+        final List<Db.Staff> snapStaff;
+        final List<Db.Order> snapOrders;
         synchronized (checkoutLock) {
-            JSONObject root = new JSONObject();
-            root.put("schema", "sitcon-merch-backup-v1");
-            root.put("org", ORG);
-            root.put("exportedAt", System.currentTimeMillis());
-
-            JSONObject cfg = new JSONObject();
-            cfg.put("prefix", prefix());
-            cfg.put("catalog", catalogRaw());
-            cfg.put("coupons", couponsRaw());
-            cfg.put("footer", footer());
-            cfg.put("stub", stubEnabled());
-            cfg.put("testWatermark", testWatermarkEnabled());
-            cfg.put("cashFloat", cashFloat());
-            cfg.put("staffRaw", sp.getString("staff_list", ""));
-            cfg.put("shiftsRaw", shiftsRaw());
-            cfg.put("currentShift", currentShift());
-            cfg.put("nb55Terminal", nb55TerminalName());
-            root.put("settings", cfg);
-
-            JSONArray stArr = new JSONArray();
-            for (Db.Staff s : db.allStaff()) {
-                stArr.put(new JSONObject()
-                        .put("sid", s.sid)
-                        .put("name", s.name == null ? s.sid : s.name)
-                        .put("role", s.role == null ? Db.ROLE_CASHIER : s.role));
-            }
-            root.put("staff", stArr);
-
-            List<Db.Order> all = db.query(null, 0, 0);
-            JSONArray ordArr = new JSONArray();
-            for (int i = all.size() - 1; i >= 0; i--) {
-                Db.Order o = all.get(i);
-                JSONArray ls = new JSONArray();
-                for (Db.Line l : o.lines) {
-                    JSONObject lo = new JSONObject().put("c", l.cat).put("n", l.name).put("p", l.price).put("q", l.qty);
-                    if (l.sku != null && l.sku.length() > 0) lo.put("s", l.sku);
-                    ls.put(lo);
-                }
-                ordArr.put(new JSONObject()
-                        .put("no", o.no).put("ts", o.ts).put("method", o.method)
-                        .put("cashier", o.cashier).put("note", o.note).put("couponCode", o.couponCode)
-                        .put("subtotal", o.subtotal).put("discount", o.discount).put("total", o.total)
-                        .put("paid", o.paid).put("changeAmt", o.changeAmt)
-                        .put("voided", o.voided).put("voidReason", o.voidReason)
-                        .put("voidBy", o.voidBy).put("voidAt", o.voidAt)
-                        .put("badgeHash", o.badgeHash == null ? "" : o.badgeHash)
-                        .put("clientOrderId", o.clientOrderId == null ? "" : o.clientOrderId)
-                        .put("shift", o.shift == null ? "" : o.shift)
-                        .put("terminal", o.terminal == null ? "" : o.terminal)
-                        .put("transferAccount", o.transferAccount == null ? "" : o.transferAccount)
-                        .put("lines", ls));
-            }
-            root.put("orders", ordArr);
-
-            if (recordAudit) {
-                audit(actor, source, "BACKUP_EXPORT", "匯出完整備份（" + all.size() + " 筆訂單）");
-            }
-            return root.toString(2);
+            exportedAt = System.currentTimeMillis();
+            snapPrefix = prefix();
+            snapCatalog = catalogRaw();
+            snapCoupons = couponsRaw();
+            snapFooter = footer();
+            snapStub = stubEnabled();
+            snapWm = testWatermarkEnabled();
+            snapCashFloat = cashFloat();
+            snapStaffRaw = sp.getString("staff_list", "");
+            snapShiftsRaw = shiftsRaw();
+            snapCurShift = currentShift();
+            snapNb55Term = nb55TerminalName();
+            snapStaff = db.allStaff();
+            snapOrders = db.query(null, 0, 0);
         }
+
+        JSONObject root = new JSONObject();
+        root.put("schema", "sitcon-merch-backup-v1");
+        root.put("org", ORG);
+        root.put("exportedAt", exportedAt);
+
+        JSONObject cfg = new JSONObject();
+        cfg.put("prefix", snapPrefix);
+        cfg.put("catalog", snapCatalog);
+        cfg.put("coupons", snapCoupons);
+        cfg.put("footer", snapFooter);
+        cfg.put("stub", snapStub);
+        cfg.put("testWatermark", snapWm);
+        cfg.put("cashFloat", snapCashFloat);
+        cfg.put("staffRaw", snapStaffRaw);
+        cfg.put("shiftsRaw", snapShiftsRaw);
+        cfg.put("currentShift", snapCurShift);
+        cfg.put("nb55Terminal", snapNb55Term);
+        root.put("settings", cfg);
+
+        JSONArray stArr = new JSONArray();
+        for (Db.Staff s : snapStaff) {
+            stArr.put(new JSONObject()
+                    .put("sid", s.sid)
+                    .put("name", s.name == null ? s.sid : s.name)
+                    .put("role", s.role == null ? Db.ROLE_CASHIER : s.role));
+        }
+        root.put("staff", stArr);
+
+        JSONArray ordArr = new JSONArray();
+        for (int i = snapOrders.size() - 1; i >= 0; i--) {
+            Db.Order o = snapOrders.get(i);
+            JSONArray ls = new JSONArray();
+            for (Db.Line l : o.lines) {
+                JSONObject lo = new JSONObject().put("c", l.cat).put("n", l.name).put("p", l.price).put("q", l.qty);
+                if (l.sku != null && l.sku.length() > 0) lo.put("s", l.sku);
+                ls.put(lo);
+            }
+            ordArr.put(new JSONObject()
+                    .put("no", o.no).put("ts", o.ts).put("method", o.method)
+                    .put("cashier", o.cashier).put("note", o.note).put("couponCode", o.couponCode)
+                    .put("subtotal", o.subtotal).put("discount", o.discount).put("total", o.total)
+                    .put("paid", o.paid).put("changeAmt", o.changeAmt)
+                    .put("voided", o.voided).put("voidReason", o.voidReason)
+                    .put("voidBy", o.voidBy).put("voidAt", o.voidAt)
+                    .put("badgeHash", o.badgeHash == null ? "" : o.badgeHash)
+                    .put("clientOrderId", o.clientOrderId == null ? "" : o.clientOrderId)
+                    .put("shift", o.shift == null ? "" : o.shift)
+                    .put("terminal", o.terminal == null ? "" : o.terminal)
+                    .put("transferAccount", o.transferAccount == null ? "" : o.transferAccount)
+                    .put("lines", ls));
+        }
+        root.put("orders", ordArr);
+
+        if (recordAudit) {
+            audit(actor, source, "BACKUP_EXPORT", "匯出完整備份（" + snapOrders.size() + " 筆訂單）");
+        }
+        return root.toString(2);
     }
 
     // ---------- 自動滾動備份（每 10 筆訂單或每 15 分鐘背景寫入，保留最新 10 份快照） ----------
@@ -2748,9 +2815,14 @@ public class AppCore {
             if (due) ordersSinceAutoBackup = 0;
         }
         if (!due) return;
+        if (!autoBackupInFlight.compareAndSet(false, true)) return;
         autoBackupExec.submit(new Runnable() {
             @Override public void run() {
-                runAutoBackupNow();
+                try {
+                    runAutoBackupNow();
+                } finally {
+                    autoBackupInFlight.set(false);
+                }
             }
         });
     }
@@ -3383,7 +3455,8 @@ public class AppCore {
             List<Integer> nextLimits = new ArrayList<Integer>();
             StringBuilder detail = new StringBuilder();
 
-            // 第一階段：驗證所有項目與樂觀鎖，確保發生 409/400 時不會產生部分寫入
+            // 第一階段：驗證所有項目與樂觀鎖，確保發生 409/400 時不會產生部分寫入（禁止同批次重複商品覆蓋）
+            Set<Db.Line> seenTargets = Collections.newSetFromMap(new java.util.IdentityHashMap<Db.Line, Boolean>());
             for (StockAdjustment adj : adjs) {
                 String skuWant = Db.sanitizeSku(adj.sku);
                 String nm = (adj.name != null && adj.name.trim().length() > 0) ? validateSafeField(adj.name, "商品名稱", 80) : "";
@@ -3413,6 +3486,9 @@ public class AppCore {
                     }
                 }
                 if (target == null) throw new IllegalArgumentException("找不到商品：" + label);
+                if (!seenTargets.add(target)) {
+                    throw new IllegalArgumentException("同一批次不可重複調整相同商品：" + target.name);
+                }
                 int sold = soldForItem(soldMap, target);
                 int curRem = target.stockLimit < 0 ? -1 : Math.max(0, target.stockLimit - sold);
                 if (adj.expectedRemaining != null && curRem != adj.expectedRemaining.intValue()) {
@@ -3426,6 +3502,9 @@ public class AppCore {
                             "CONFLICT_STOCK_MISMATCH", target);
                 }
                 int nextLimit = (target.stockLimit < 0) ? Math.max(sold, sold + adj.delta) : Math.max(sold, target.stockLimit + adj.delta);
+                if (nextLimit > 1000000) {
+                    throw new IllegalArgumentException(target.name + " 調整後庫存上限不可超過 1,000,000");
+                }
                 targets.add(target);
                 nextLimits.add(Integer.valueOf(nextLimit));
             }

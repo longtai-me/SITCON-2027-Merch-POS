@@ -140,6 +140,7 @@ public class ClientMainActivity extends Activity {
     private String couponLabel = "";
     private int couponDiscount = 0;
     private String activeClientOrderId = "";
+    private boolean checkoutOutcomeUncertain = false;
     private boolean submittingCheckout = false;
     private TextView liveBadgeTextInDialog;
     private EditText liveBadgeEditInDialog;
@@ -291,7 +292,7 @@ public class ClientMainActivity extends Activity {
         approvalPolling.set(false);
         stopBackgroundLoops();
         discovery.stop();
-        if (localBtPrinter != null) localBtPrinter.disconnect();
+        if (localBtPrinter != null) localBtPrinter.forceDisconnect();
         ui.removeCallbacksAndMessages(null);
         netExec.shutdownNow();
         super.onDestroy();
@@ -1312,16 +1313,24 @@ public class ClientMainActivity extends Activity {
                 if (stockLimit >= 0 && next > rem) { toast("「" + name + "」庫存僅剩 " + rem); return; }
                 if (perBadge > 0 && next > perBadge) { toast("「" + name + "」每人限領 " + perBadge + " 件"); return; }
                 l.qty = next;
-                activeClientOrderId = "";
+                resetOrderKeyOnCartChange();
                 revalidateCouponIfNeeded(null);
                 renderMainScreen();
                 return;
             }
         }
         cart.add(new CartLine(key, cat, name, sku, price, 1, stockLimit, perBadge, rem));
-        activeClientOrderId = "";
+        resetOrderKeyOnCartChange();
         revalidateCouponIfNeeded(null);
         renderMainScreen();
+    }
+
+    private void resetOrderKeyOnCartChange() {
+        if (checkoutOutcomeUncertain) {
+            checkoutOutcomeUncertain = false;
+            toast("⚠ 已變更購物車並重設交易序號，請先確認「紀錄」避免重複入帳");
+        }
+        activeClientOrderId = "";
     }
 
     private void updateCartQty(String key, int delta) {
@@ -1336,8 +1345,8 @@ public class ClientMainActivity extends Activity {
                 if (l.perBadgeLimit > 0 && next > l.perBadgeLimit) { toast("每人限領 " + l.perBadgeLimit + " 件"); return; }
                 l.qty = next;
             }
-            activeClientOrderId = "";
-            if (cart.isEmpty()) { couponCode = ""; couponLabel = ""; couponDiscount = 0; }
+            resetOrderKeyOnCartChange();
+            if (cart.isEmpty()) { couponCheckSeq++; couponCode = ""; couponLabel = ""; couponDiscount = 0; }
             else revalidateCouponIfNeeded(null);
             renderMainScreen();
             return;
@@ -1352,8 +1361,8 @@ public class ClientMainActivity extends Activity {
         for (int i = 0; i < cart.size(); i++) {
             if (cart.get(i).key.equals(key)) {
                 cart.remove(i);
-                activeClientOrderId = "";
-                if (cart.isEmpty()) { couponCode = ""; couponLabel = ""; couponDiscount = 0; }
+                resetOrderKeyOnCartChange();
+                if (cart.isEmpty()) { couponCheckSeq++; couponCode = ""; couponLabel = ""; couponDiscount = 0; }
                 else revalidateCouponIfNeeded(afterCoupon);
                 renderMainScreen();
                 return;
@@ -1367,6 +1376,7 @@ public class ClientMainActivity extends Activity {
         couponCode = ""; couponLabel = ""; couponDiscount = 0;
         cashPaidText = ""; paymentRef = ""; orderNote = ""; badgeUid = "";
         activeClientOrderId = "";
+        checkoutOutcomeUncertain = false;
         if (authenticated) renderMainScreen();
     }
 
@@ -2581,7 +2591,7 @@ public class ClientMainActivity extends Activity {
                             String chMsg = (ord != null && "現金".equals(ord.optString("method", "")) && chAmt > 0) ? (" · 找零 " + money(chAmt)) : "";
                             String perr = res.optString("printError", "");
                             String serr = res.optString("stubError", "");
-                            String fnote = res.optString("failoverNote", "");
+                            String fnote = useLocalBt ? "" : res.optString("failoverNote", "");
                             if (res.optBoolean("deduplicated", false)) {
                                 toast("已還原先前結帳單 " + no);
                             } else if (!perr.isEmpty()) {
@@ -2624,7 +2634,21 @@ public class ClientMainActivity extends Activity {
                     ui.post(new Runnable() {
                         @Override public void run() {
                             restoreBtn.run();
-                            toast("結帳失敗：" + e.getMessage());
+                            if (isUiDead()) return;
+                            checkoutOutcomeUncertain = true;
+                            new AlertDialog.Builder(ClientMainActivity.this)
+                                    .setTitle("無法確認結帳結果")
+                                    .setMessage("連線中斷或逾時（" + e.getMessage() + "），主機可能已完成入帳。\n\n"
+                                            + "請先到「紀錄」確認是否已建立訂單；若尚未入帳，請保持購物車不變直接重按結帳（原交易序號已保留，不會重複扣款）。")
+                                    .setPositiveButton("前往紀錄確認", new DialogInterface.OnClickListener() {
+                                        @Override public void onClick(DialogInterface d, int w) {
+                                            activeTab = TAB_ORDERS;
+                                            renderMainScreen();
+                                            loadOrdersBg();
+                                        }
+                                    })
+                                    .setNegativeButton("留在結帳頁", null)
+                                    .show();
                         }
                     });
                 }

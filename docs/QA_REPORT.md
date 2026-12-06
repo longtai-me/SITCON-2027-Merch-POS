@@ -1,11 +1,11 @@
 # SITCON 2027 紀念品攤位 POS — 標準化商業測試報告（v2.5.2）
 
-- **測試執行時間**：`2026-12-06 14:56:03`
+- **測試執行時間**：`2026-12-06 15:24:13`
 - **受測版本**：`org.sitcon.merch` v2.5.2（`versionCode: 12`）
-- **正式發行檔**：`sitcon-merch-release.apk`（`283,465` bytes）
-- **APK SHA-256**：`52a81ac9ef76a31846da7e39ed8a828e2dc2f9355aee4e51fb13a95c25704d18`
+- **正式發行檔**：`sitcon-merch-release.apk`（`287,561` bytes）
+- **APK SHA-256**：`1f56d203cc94922cd847342b8e181fe96fe4497e48a60b230e4304b63ede61fc`
 - **正式簽章憑證 SHA-256**：`855e4a2cc84808e6b7d2ba2909478fd62f65526d2da10273787aff7d04087da9`
-- **測試結果總計**：**28 / 28 PASS（100% 通過，0 失敗）**
+- **測試結果總計**：**29 / 29 PASS（100% 通過，0 失敗）**
 
 ---
 
@@ -13,7 +13,7 @@
 
 | 測試編號 | 測試分類 | 測試項目 | 驗證結果 | 實測佐證 |
 | --- | --- | --- | --- | --- |
-| `QA-PKG-01` | Packaging | Release APK 檔案存在與雜湊計算 | **PASS** | 283,465 bytes, SHA-256=52a81ac9ef76a318... |
+| `QA-PKG-01` | Packaging | Release APK 檔案存在與雜湊計算 | **PASS** | 287,561 bytes, SHA-256=1f56d203cc94922c... |
 | `QA-PKG-02` | Packaging | APK 4-byte zipalign 對齊檢查 | **PASS** | Verification successful |
 | `QA-PKG-03` | Packaging | 正式簽章金鑰驗證（RSA-4096 / APK v3） | **PASS** | CN=SITCON 2027 Merch POS, cert=855e4a2cc84808e6... |
 | `QA-PKG-04` | Packaging | Manifest 版本與商業合規（v2.5.2 / non-debuggable） | **PASS** | org.sitcon.merch v2.5.2 (code 12), minSdk 29 / targetSdk 33 |
@@ -38,6 +38,7 @@
 | `QA-SFT-01` | Shift & Terminal | 無限班別交班、收銀台分帳、詳細總報表（含作廢人員）與轉帳帳戶驗證 | **PASS** | Schema v7 / 班A→班B→...→班AA 無限延伸 / 僅班別報表提示交班 / 紀錄顯示 X 班營業 |
 | `QA-OPS-01` | Ops & Perf | 3 秒心跳離線偵測、依收銀員統計、LINE Pay 交易編號、庫存快取與表格目錄編輯器驗證 | **PASS** | /api/ping 3s / byCashier / LINE Pay+轉帳交易編號 / O(1) 庫存快取 / 表格編輯器 |
 | `QA-SEC-03` | Security Matrix | 第三輪白箱安全稽核（10 項＋5 項複驗收尾）全數驗證 | **PASS** | 全 Fail-Closed / 雙端 RBAC 對齊 / 舊機升級自動清理 / SQLite v8 原子冪等 / TLS 看門狗 |
+| `QA-SEC-04` | Security & Reliability | 第四輪深審修復（綁卡防降級、批次去重、離鎖備份、雙端逾時提示與藍牙安全） | **PASS** | 8 項跨主機／Android／iOS 修復全數命中驗證 |
 | `QA-WEB-01` | Frontend & Docs | 網頁 POS 前端 JS 語法與零前端憑證檢查 | **PASS** | node --check PASS, zero sessionStorage tokens |
 | `QA-DOC-01` | Frontend & Docs | 官方 Python / Node.js 參考 SDK 語法檢查 | **PASS** | py_compile + node --check PASS |
 | `QA-DOC-02` | Frontend & Docs | 商業文件套件完整性檢查（手冊／API／OpenAPI 3.1／發行說明／AGENTS.md） | **PASS** | 5 份正式文件與 12 個 OpenAPI 路徑契約一致 |

@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.util.Log;
 
 import java.io.IOException;
 import java.util.List;
@@ -25,6 +26,7 @@ import java.util.concurrent.TimeUnit;
  * - "same"：僅供存根聯使用，表示與收執聯相同印表機。
  */
 public class Printer {
+    private static final String TAG = "SitconPrinter";
     static final String DESC = "net.nyx.printerservice.print.IPrinterService";
     static final int TX_PRINT_BITMAP = 11, TX_PAPER_OUT = 21;
 
@@ -411,7 +413,11 @@ public class Printer {
         int r = printBitmap(b, bmp);
         if (r != 0) throw new Nb55PrintException(r);
         int r2 = call(b, TX_PAPER_OUT);
-        if (r2 != 0) throw new Nb55PrintException(r2);
+        if (r2 != 0) {
+            // 收據點陣圖已實際印完，進紙異常絕不觸發自動切換藍牙重印第二張
+            Log.w(TAG, "NB55 TX_PAPER_OUT returned non-zero after bitmap printed: " + r2);
+            lastPrintNote = "（NB55 已印出，進紙異常：" + explain(r2) + "，請手動撕紙）";
+        }
     }
 
     public static final int DEFAULT_DENSITY = 3; // 1=極淡, 2=偏淡, 3=標準(推薦預設), 4=偏濃, 5=極濃
@@ -553,7 +559,8 @@ public class Printer {
                     printViaNb55(bmp);
                     preferBtInAuto = false;
                     lastPrintedVia = MODE_NB55;
-                    lastPrintNote = "（藍牙異常：" + errMsg(btErr) + "，已自動切回 NB55 內建印出）";
+                    String nbNote = lastPrintNote;
+                    lastPrintNote = "（藍牙異常：" + errMsg(btErr) + "，已自動切回 NB55 內建印出）" + (nbNote != null ? nbNote : "");
                     return 0;
                 } catch (Exception nbErr) {
                     throw new Exception("經典藍牙失敗（" + errMsg(btErr) + "）；自動切回 NB55 內建也失敗（" + errMsg(nbErr) + "）");

@@ -350,6 +350,20 @@ def main() -> None:
     assert "AbortSignal.timeout(10000)" in gb_src and "startsWith('https://')" in gb_src
     record("QA-SEC-03", "Security Matrix", "第三輪白箱安全稽核（10 項＋5 項複驗收尾）全數驗證", "全 Fail-Closed / 雙端 RBAC 對齊 / 舊機升級自動清理 / SQLite v8 原子冪等 / TLS 看門狗")
 
+    # 4th-round hardening & client/printer/UI-thread fixes
+    cmj = read_text("android-client/src/org/sitcon/merch/client/ClientMainActivity.java")
+    lbtj = read_text("android-client/src/org/sitcon/merch/client/LocalBtPrinter.java")
+    ios_store = read_text("ios/Sources/Services/POSStore.swift")
+    assert "nextAdminCards < 1" in ac and "此卡為最後一位管理員的卡片，無法轉綁給他人" in ac
+    assert "同一批次不可重複調整相同商品" in ac and "autoBackupInFlight" in ac and "paidMatch" in ac
+    assert "dbExec" in ma and "allowedList.contains(latest.sid)" in ma
+    assert "lastPrintNote" in prj and "connectWatchdog" in btj and "connectSocketWithTimeout" in btj
+    assert "measureOnly" in rrj and "drawDocOps" in rrj
+    assert "無法確認結帳結果" in cmj and "checkoutOutcomeUncertain" in cmj
+    assert "createRfcommSocketToServiceRecord" in lbtj and "pendingDisconnect" in lbtj and "connectWatchdog" in lbtj
+    assert "無法確認結帳結果" in ios_store
+    record("QA-SEC-04", "Security & Reliability", "第四輪深審修復（綁卡防降級、批次去重、離鎖備份、雙端逾時提示與藍牙安全）", "8 項跨主機／Android／iOS 修復全數命中驗證")
+
     # =========================================================================
     # SUITE 5: Frontend Syntax, SDK Syntax & Commercial Documentation QA
     # =========================================================================
@@ -380,6 +394,7 @@ def main() -> None:
     relnotes = read_text("RELEASE_NOTES.md")
     assert "openapi: 3.1.0" in openapi and "version: 2.5.2" in openapi
     assert "CONFLICT_STOCK_MISMATCH" in openapi and "perBadgeLimit" in openapi and "expectedRemaining" in openapi and "sku:" in openapi
+    assert "同一批次不可重複調整相同商品" in openapi and "銷售毛額" in openapi
     for path_key in [
         "/api/v1/health:", "/api/v1/summary:", "/api/v1/inventory:", "/api/v1/inventory/item:",
         "/api/v1/inventory/adjust:", "/api/v1/inventory/catalog:", "/api/v1/coupons:",
@@ -388,7 +403,9 @@ def main() -> None:
     ]:
         assert path_key in openapi, f"Missing OpenAPI path: {path_key}"
     assert "RESERVED_INTERFACE" in apidoc and "CONFLICT_STOCK_MISMATCH" in apidoc and "game_bridge.mjs" in apidoc
+    assert "同一批次不可重複調整相同商品" in apidoc and "銷售毛額" in apidoc
     assert "首次安裝與安全初始化 SOP" in manual and "現場故障排除" in manual and "NTAG213/215/216" in manual
+    assert "大地遊戲橋接維運須知" in manual and "10 分鐘" in manual
     assert "2.2.0" in relnotes
     record("QA-DOC-02", "Frontend & Docs", "商業文件套件完整性檢查（手冊／API／OpenAPI 3.1／發行說明／AGENTS.md）", "5 份正式文件與 12 個 OpenAPI 路徑契約一致")
 

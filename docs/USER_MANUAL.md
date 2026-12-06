@@ -169,6 +169,7 @@ adb -d install -r sitcon-pos-client-release.apk    # Android 10+ 收銀端
 - **外部 API（`/api/v1/*`）與 2027 大地遊戲橋接**：
   - 預設關閉，僅能於 NB55 **設定 → 外部整合 API（/api/v1）** 開啟、輪替／撤銷金鑰、設定 IP 白名單與 Scope，並支援樂觀鎖（`409 CONFLICT_STOCK_MISMATCH`）與寫入冪等鍵。
   - 若需串接 `sitcon-tw/2027-game` 消費自動發放卡包（`remotePacks`）或完成攤位任務（`boothComplete`），於 NB55 外部 API 卡片確認開啟 **大地遊戲 NTAG 橋接** 後，執行 `examples/game_bridge.mjs` 即可安全對接。
+  - **大地遊戲橋接維運須知**：基於名牌隱私保護，明文 `badgeUid` 僅暫存於 NB55 記憶體 **10 分鐘**，且主機重啟會立即清空（絕不落地寫入 SQLite）。若橋接程式停機或遊戲 API 連續失敗超過 10 分鐘，後續輪詢到的事件將不再附帶 `badgeUid`（該批訂單卡包無法自動補發，須改由人工補發）；另訂單作廢（`ORDER_VOIDED`）亦**不會**自動回收已發放的遊戲卡包，現場退單時請視需要另行處理。
   - 完整端點規格與範例請參閱 [API.md](../API.md)、[openapi-v1.yaml](./openapi-v1.yaml) 與 `examples/`。
 
 ---

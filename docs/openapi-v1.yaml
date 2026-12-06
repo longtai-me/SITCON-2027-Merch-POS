@@ -98,11 +98,12 @@ paths:
                   allStats: { $ref: "#/components/schemas/OrderStats" }
                   byCategory:
                     type: array
+                    description: 各分類品項銷售毛額彙總（以單價 × 數量加總，未扣除整單折扣碼折抵；加總可能大於實收 allStats.total）
                     items:
                       type: object
                       properties:
                         name: { type: string }
-                        total: { type: integer }
+                        total: { type: integer, description: "分類銷售毛額（未扣整單折扣）" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
@@ -203,6 +204,7 @@ paths:
     post:
       tags: [Inventory]
       summary: 批次增減商品庫存（支援單筆與批次原子更新、樂觀鎖與冪等鍵）
+      description: 同一批次不可重複調整相同商品（重複將全批原子拒絕並回傳 HTTP 400）；調整後 stockLimit 上限為 1,000,000。
       parameters:
         - name: Idempotency-Key
           in: header
@@ -259,7 +261,9 @@ paths:
                   updated:
                     type: array
                     items: { $ref: "#/components/schemas/InventoryItem" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
 
   /api/v1/inventory/catalog:
     put:
@@ -451,6 +455,7 @@ paths:
     get:
       tags: [Sync]
       summary: 拉取式增量同步事件流（ORDER_CREATED / ORDER_VOIDED / INVENTORY_CHANGED / COUPONS_CHANGED）
+      description: 啟用「大地遊戲 NTAG 橋接」時，ORDER_CREATED 附帶的明文 badgeUid 僅暫存於 NB55 記憶體 10 分鐘（主機重啟清空）；超過 10 分鐘或重啟後輪詢將不再附帶 badgeUid。ORDER_VOIDED 不會自動回收已發放的卡包。
       parameters:
         - name: sinceId
           in: query
@@ -477,7 +482,7 @@ paths:
     get:
       tags: [Reserved]
       summary: "[預留接口] 主動事件推送 Webhook 訂閱管理"
-      description: 目前回傳 `501 Not Implemented`（`code: RESERVED_INTERFACE`）；事件同步請優先使用 `GET /api/v1/events`。
+      description: "目前回傳 `501 Not Implemented`（`code: RESERVED_INTERFACE`）；事件同步請優先使用 `GET /api/v1/events`。"
       responses:
         "501": { $ref: "#/components/responses/ReservedInterface" }
     post:
@@ -490,7 +495,7 @@ paths:
     post:
       tags: [Reserved]
       summary: "[預留接口] 外部第三方金流（LINE Pay / 行動支付）回調與狀態查詢介面"
-      description: 目前回傳 `501 Not Implemented`（`code: RESERVED_INTERFACE`），預留供後續串接線上支付回調。
+      description: "目前回傳 `501 Not Implemented`（`code: RESERVED_INTERFACE`），預留供後續串接線上支付回調。"
       responses:
         "501": { $ref: "#/components/responses/ReservedInterface" }
 

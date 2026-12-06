@@ -51,9 +51,19 @@ public class EscPosBtPrinter {
     }
 
     private final Context ctx;
-    private BluetoothSocket socket;
-    private InputStream in;
-    private OutputStream out;
+    private static final long CONNECT_TIMEOUT_MS = 5000L;
+    private static final java.util.concurrent.ScheduledExecutorService connectWatchdog =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(new java.util.concurrent.ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "BtConnectWatchdog");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+    private volatile BluetoothSocket socket;
+    private volatile BluetoothSocket connectingSocket;
+    private volatile InputStream in;
+    private volatile OutputStream out;
     private volatile boolean connected;
     private volatile String deviceName = "";
     private volatile String deviceAddr = "";
@@ -111,9 +121,14 @@ public class EscPosBtPrinter {
 
     public synchronized void disconnect() {
         connected = false;
-        if (in != null) { try { in.close(); } catch (Exception ignored) {} in = null; }
-        if (out != null) { try { out.close(); } catch (Exception ignored) {} out = null; }
-        if (socket != null) { try { socket.close(); } catch (Exception ignored) {} socket = null; }
+        BluetoothSocket cs = this.connectingSocket;
+        if (cs != null) closeQuiet(cs);
+        InputStream i = this.in; this.in = null;
+        OutputStream o = this.out; this.out = null;
+        BluetoothSocket s = this.socket; this.socket = null;
+        if (i != null) { try { i.close(); } catch (Exception ignored) {} }
+        if (o != null) { try { o.close(); } catch (Exception ignored) {} }
+        if (s != null) { try { s.close(); } catch (Exception ignored) {} }
     }
 
     public boolean isBondedAddress(String addr) {
@@ -176,6 +191,26 @@ public class EscPosBtPrinter {
         connectDevice(adapter, target, cb);
     }
 
+    private void connectSocketWithTimeout(final BluetoothSocket sock) throws IOException {
+        connectingSocket = sock;
+        final java.util.concurrent.atomic.AtomicBoolean timedOut = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.ScheduledFuture<?> wd = connectWatchdog.schedule(new Runnable() {
+            @Override public void run() {
+                timedOut.set(true);
+                closeQuiet(sock);
+            }
+        }, CONNECT_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        try {
+            sock.connect();
+        } catch (IOException e) {
+            if (timedOut.get()) throw new IOException("藍牙連線逾時（5 秒）", e);
+            throw e;
+        } finally {
+            wd.cancel(false);
+            if (connectingSocket == sock) connectingSocket = null;
+        }
+    }
+
     private void connectDevice(BluetoothAdapter adapter, BluetoothDevice dev, StatusListener cb) throws IOException {
         String name = dev.getName();
         deviceName = (name != null && name.trim().length() > 0) ? name.trim() : dev.getAddress();
@@ -190,7 +225,7 @@ public class EscPosBtPrinter {
         // 1. Standard secure RFCOMM SPP (UUID 00001101)
         try {
             sock = dev.createRfcommSocketToServiceRecord(SPP_UUID);
-            sock.connect();
+            connectSocketWithTimeout(sock);
         } catch (IOException e) {
             lastErr = e;
             closeQuiet(sock);
@@ -201,7 +236,7 @@ public class EscPosBtPrinter {
         if (sock == null) {
             try {
                 sock = dev.createInsecureRfcommSocketToServiceRecord(SPP_UUID);
-                sock.connect();
+                connectSocketWithTimeout(sock);
             } catch (IOException e) {
                 lastErr = e;
                 closeQuiet(sock);
@@ -214,7 +249,7 @@ public class EscPosBtPrinter {
             try {
                 Method m = dev.getClass().getMethod("createRfcommSocket", int.class);
                 sock = (BluetoothSocket) m.invoke(dev, 1);
-                if (sock != null) sock.connect();
+                if (sock != null) connectSocketWithTimeout(sock);
             } catch (Exception e) {
                 closeQuiet(sock);
                 sock = null;

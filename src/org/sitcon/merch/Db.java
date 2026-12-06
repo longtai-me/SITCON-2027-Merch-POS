@@ -443,7 +443,10 @@ public class Db extends SQLiteOpenHelper {
         return st;
     }
 
-    /** 僅讀取有效訂單之 lines 欄位統計各分類營收，避免載入整份訂單紀錄。 */
+    /**
+     * 僅讀取有效訂單之 lines 欄位統計各分類品項毛額（單價 × 數量），避免載入整份訂單紀錄。
+     * 注意：此處為未扣除整單折扣碼折抵的毛額，因此各分類加總可能大於實收 total。
+     */
     public Map<String, Integer> validCategoryTotals() {
         Map<String, Integer> byCat = new java.util.LinkedHashMap<String, Integer>();
         Cursor c = getReadableDatabase().rawQuery("SELECT lines FROM merch_order WHERE voided=0", null);
