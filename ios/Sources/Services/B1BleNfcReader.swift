@@ -24,7 +24,7 @@ final class B1BleNfcReader: NSObject {
     private var peripheralsById: [UUID: CBPeripheral] = [:]
     private var activePeripheral: CBPeripheral?
     private var txRxChar: CBCharacteristic?
-    private var rxBuffer = Data()
+    private var rxBuffer: [UInt8] = []
     private var pollTimer: Timer?
     private var pendingAutoConnectId: UUID?
     private var pendingStartScanAfterPowerOn = false
@@ -255,19 +255,30 @@ final class B1BleNfcReader: NSObject {
 
     private func parseRxBuffer() {
         while true {
-            guard let headRange = rxBuffer.range(of: Data([0x55, 0x55])) else {
-                if rxBuffer.count > 1 { rxBuffer = rxBuffer.suffix(1) }
+            var head = -1
+            if rxBuffer.count >= 2 {
+                for i in 0..<(rxBuffer.count - 1) {
+                    if rxBuffer[i] == 0x55 && rxBuffer[i + 1] == 0x55 {
+                        head = i
+                        break
+                    }
+                }
+            }
+            if head < 0 {
+                if rxBuffer.count > 1 {
+                    rxBuffer = [rxBuffer[rxBuffer.count - 1]]
+                }
                 return
             }
-            if headRange.lowerBound > rxBuffer.startIndex {
-                rxBuffer.removeSubrange(rxBuffer.startIndex..<headRange.lowerBound)
+            if head > 0 {
+                rxBuffer.removeFirst(head)
             }
             guard rxBuffer.count >= 7 else { return }
             let cmd = rxBuffer[2]
             let dlen = Int(rxBuffer[3])
             let total = 2 + 1 + 1 + dlen + 1 + 2
             guard rxBuffer.count >= total else { return }
-            let pkt = rxBuffer.prefix(total)
+            let pkt = Array(rxBuffer.prefix(total))
             if pkt[total - 2] != 0xAA || pkt[total - 1] != 0xAA {
                 rxBuffer.removeFirst(2)
                 continue
@@ -436,9 +447,13 @@ extension B1BleNfcReader: CBPeripheralDelegate {
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard error == nil, let data = characteristic.value, !data.isEmpty else { return }
+        let bytes = Array(data)
         Task { @MainActor [weak self] in
             guard let self else { return }
-            self.rxBuffer.append(data)
+            self.rxBuffer.append(contentsOf: bytes)
+            if self.rxBuffer.count > 256 {
+                self.rxBuffer.removeFirst(self.rxBuffer.count - 128)
+            }
             self.parseRxBuffer()
         }
     }
