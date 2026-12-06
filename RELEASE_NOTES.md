@@ -18,7 +18,8 @@
 - **名牌感應即帶入（Android／iOS／Web）**：會眾名牌只要被 B1 感應到就帶入名牌欄，不再要求先拿開；結帳後名牌仍在 B1 上會直接帶入下一筆（名牌欄有值時本來就暫停輪詢）。非會眾卡（悠遊卡等）同一種長度只提示一次，直到讀到「無卡」。
 - **B1 出單提示音（預設關閉）**：主機設定 `b1_beep`（`/api/printer/config` 的 `b1Beep` 欄位、`/api/printer` 狀態回傳 `b1Beep`），開啟後 B1 收到整張收據時嗶一聲（`ESC B 1 1`，約為開始出紙時）；只在連線對象名稱判定為 B1 時附加，NB55 內建與通用出單機不受影響；Android 本機直連同樣遵循。
 - **測試蜂鳴器**：新增 `POST /api/printer/test-beep`（依收銀台出單路由，不出紙，寫入 `PRINTER_TEST_BEEP` 稽核），NB55、Android、iOS、網頁設定頁皆提供按鈕；Android 本機直連時直接對身邊 B1 測試。
-- **相容性**：名牌感應封包（`1A 01 55`）、濃度封包（`0x21`）與 ESC/POS 出單與舊版 SITCON 韌體完全相容；只有蜂鳴功能需要新版 receipt 韌體。
+- **Android 收銀端單一連線出單＋讀名牌**：實測 B1 在 BLE 連線期間完全不回應經典藍牙 page（`PAGE_TIMEOUT`），所以 BLE 名牌感應與本機 SPP 直連出單無法同時連線。新版 receipt 韌體的 ESC/POS 引擎閒置時會把原生 `55 55 1A 01 55` 封包交給原廠處理並從 SPP 回覆卡號，因此本機直連出單機為 B1 時，`B1BleNfcReader` 改走 `LocalBtPrinter.pollB1Badge()`（與出單共用同一把鎖，不會交錯），完全不開 BLE；介面、提示音與名牌判斷與 BLE 模式相同。
+- **相容性**：BLE 名牌感應封包（`1A 01 55`）、濃度封包（`0x21`）與 ESC/POS 出單與舊版 SITCON 韌體完全相容；蜂鳴功能與經 SPP 讀名牌需要新版 receipt 韌體。
 
 ### 修正
 - **結帳頁看不到商品（NB55 與 Android 收銀端）**：`148d7b6` 將商品卡高度改為 `MATCH_PARENT`，放在高度 `WRAP_CONTENT` 的列中、且卡片內容區為 0 高＋weight，整列塌成約 2px，商品卡全部看不見。改回 `WRAP_CONTENT`（卡片仍有 96dp 最小高度），QA 加入版面守門。

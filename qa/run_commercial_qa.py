@@ -157,6 +157,11 @@ def main() -> None:
     for name, src in (("iOS", b1_ios), ("Web", b1_web), ("Android", b1_and)):
         assert "holdUid" not in src and "markBadgeConsumed" not in src, f"{name} must not hold consumed badges"
     assert "warnedCardLen" in b1_ios and "warnedLen" in b1_web
+    # 本機直連 B1：名牌走同一條 SPP（B1 在 BLE 連線期間不接受 SPP）
+    _lbt = read_text("android-client/src/org/sitcon/merch/client/LocalBtPrinter.java")
+    _cma = read_text("android-client/src/org/sitcon/merch/client/ClientMainActivity.java")
+    assert "public synchronized B1Protocol.NfcReading pollB1Badge(" in _lbt and "B1Protocol.nfcPollFrame()" in _lbt
+    assert "public void setSppSource(" in b1_and and "b1BleNfc.setSppSource(spp ? sppBadgeLink : null" in _cma
     assert "0x55, 0x55, 0x1A, 0x01, 0x55, 0x4E, 0xAA, 0xAA" in b1_ios and "0x55, 0x55, 0x1A, 0x01, 0x55, 0x4E, 0xAA, 0xAA" in b1_web
     assert 'sp.getBoolean("b1_beep", false)' in b1_prn, "B1 beep must default OFF"
     assert '"/api/printer/test-beep"' in b1_ws and '.put("b1Beep"' in b1_ws and 'j.has("b1Beep")' in b1_ws

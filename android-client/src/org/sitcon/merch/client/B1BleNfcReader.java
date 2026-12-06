@@ -33,10 +33,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Reads 7-byte ISO 14443-A (NTAG213/215/216) attendee badge UIDs via NIIMBOT B1's built-in NFC coil over BLE.
- * Supports continuous auto-listen while on Checkout, automatic reconnect, lift-off debounce, and audio beep feedback.
+ * Reads 7-byte ISO 14443-A (NTAG213/215/216) attendee badge UIDs via NIIMBOT B1's built-in NFC coil.
+ * Two sources: BLE (default), or — when the same B1 is this device's local SPP receipt printer — the printer's own
+ * SPP link ({@link #setSppSource}). B1's radio refuses classic connections while BLE is connected, so with a local B1
+ * printer one SPP link both prints and reads badges and BLE stays off.
+ * Supports continuous auto-listen while on Checkout, automatic reconnect, and audio beep feedback.
  */
 public final class B1BleNfcReader {
     public static final UUID SERVICE_UUID = UUID.fromString(B1Protocol.BLE_SERVICE_UUID);
@@ -86,6 +92,20 @@ public final class B1BleNfcReader {
     private ToneGenerator activeTone;
 
     private final B1Protocol.FrameParser rxParser = new B1Protocol.FrameParser();
+
+    /** 由本機 SPP 出單連線代為讀卡（單一連線）。 */
+    public interface SppBadgeLink {
+        boolean isLinkUp();
+        /** 讀一次卡號；null = 無回覆。連不上時拋例外。於背景執行緒呼叫。 */
+        B1Protocol.NfcReading pollBadge() throws Exception;
+    }
+
+    private volatile SppBadgeLink sppLink;
+    private volatile String sppName = "";
+    private final AtomicBoolean sppInFlight = new AtomicBoolean(false);
+    private volatile long sppRetryAfterMs = 0L;
+    private static final long SPP_RETRY_BACKOFF_MS = 4000L;
+    private final ExecutorService sppExec = Executors.newSingleThreadExecutor();
 
     private final Map<String, DiscoveredB1> discoveredMap = new LinkedHashMap<String, DiscoveredB1>();
 
@@ -319,10 +339,13 @@ public final class B1BleNfcReader {
     }
 
     public boolean isConnected() {
+        SppBadgeLink link = sppLink;
+        if (link != null) return link.isLinkUp();
         return gatt != null && txRxChar != null && !connectedAddr.isEmpty();
     }
 
     public boolean isConnecting() {
+        if (sppLink != null) return sppInFlight.get() && !sppLink.isLinkUp();
         return connecting;
     }
 
@@ -354,6 +377,7 @@ public final class B1BleNfcReader {
     }
 
     public String getConnectedName() {
+        if (sppLink != null) return sppName.isEmpty() ? "B1" : sppName;
         return connectedName;
     }
 
@@ -418,6 +442,7 @@ public final class B1BleNfcReader {
 
     private void connectInternal(String address, String name, boolean isAuto) {
         if (address == null || address.isEmpty()) return;
+        if (sppLink != null) { syncPollingState(); return; }
         stopDiscovery();
         if (address.equalsIgnoreCase(connectedAddr) && (isConnected() || connecting)) {
             syncPollingState();
@@ -452,7 +477,7 @@ public final class B1BleNfcReader {
     }
 
     private void syncPollingState() {
-        boolean wantPoll = isConnected() && autoListenEnabled && shouldListenNow;
+        boolean wantPoll = (sppLink != null || isConnected()) && autoListenEnabled && shouldListenNow;
         if (wantPoll && !pollingBadge) {
             rxParser.reset();
             pollingBadge = true;
@@ -481,6 +506,8 @@ public final class B1BleNfcReader {
     }
 
     public void close() {
+        sppLink = null;
+        sppExec.shutdownNow();
         disconnect();
         releaseTone();
         ui.removeCallbacksAndMessages(null);
@@ -526,8 +553,65 @@ public final class B1BleNfcReader {
         } catch (Exception ignored) {}
     }
 
+    /**
+     * 切換讀卡來源：link 非 null 時改走本機 SPP 出單連線並關閉 BLE；null 時回到 BLE。可重複呼叫。
+     */
+    public void setSppSource(SppBadgeLink link, String name) {
+        boolean wasSpp = sppLink != null;
+        sppLink = link;
+        sppName = name == null ? "" : name.trim();
+        if (link != null && !wasSpp) {
+            stopDiscovery();
+            closeInternal();
+            sppRetryAfterMs = 0L;
+            notifyState();
+        } else if (link == null && wasSpp) {
+            ui.removeCallbacks(pollTick);
+            pollingBadge = false;
+            notifyState();
+        }
+        syncPollingState();
+    }
+
+    public boolean isSppMode() {
+        return sppLink != null;
+    }
+
+    private void sendPollSpp(final SppBadgeLink link) {
+        if (System.currentTimeMillis() < sppRetryAfterMs) return;
+        if (!sppInFlight.compareAndSet(false, true)) return;
+        sppExec.execute(new Runnable() {
+            @Override public void run() {
+                B1Protocol.NfcReading r = null;
+                boolean failed = false;
+                try {
+                    r = link.pollBadge();
+                } catch (Exception e) {
+                    failed = true;
+                    sppRetryAfterMs = System.currentTimeMillis() + SPP_RETRY_BACKOFF_MS;
+                } finally {
+                    sppInFlight.set(false);
+                }
+                final B1Protocol.NfcReading fr = r;
+                final boolean ff = failed;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (sppLink != link) return;
+                        if (fr != null && pollingBadge) handleReading(fr, sppName.isEmpty() ? "B1" : sppName);
+                        if (ff) notifyState();
+                    }
+                });
+            }
+        });
+    }
+
     @SuppressWarnings("deprecation")
     private void sendPollOnce() {
+        SppBadgeLink link = sppLink;
+        if (link != null) {
+            sendPollSpp(link);
+            return;
+        }
         BluetoothGatt g = gatt;
         BluetoothGattCharacteristic ch = txRxChar;
         if (g == null || ch == null) {
@@ -564,9 +648,13 @@ public final class B1BleNfcReader {
     private boolean handleFrame(B1Protocol.Frame f) {
         B1Protocol.NfcReading r = B1Protocol.parseNfcReply(f);
         if (r == null) return false;
+        return handleReading(r, !connectedName.isEmpty() ? connectedName : "B1");
+    }
+
+    /** BLE 與 SPP 共用的讀卡結果處理（於 UI 執行緒）。@return true 表示已帶入名牌並停止輪詢。 */
+    private boolean handleReading(B1Protocol.NfcReading r, String devName) {
         int evt = debouncer.onReading(r);
         if (evt == B1Protocol.BadgeDebouncer.EVT_BADGE) {
-            String devName = !connectedName.isEmpty() ? connectedName : "B1";
             playBeep();
             shouldListenNow = false;
             stopPollingBadge();

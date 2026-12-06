@@ -1,5 +1,7 @@
 package org.sitcon.merch.client;
 
+import org.sitcon.merch.b1.B1Protocol;
+
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -352,13 +354,27 @@ public class ClientMainActivity extends Activity {
         return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
+    /** 本機直連出單機是 B1 時，名牌改由同一條 SPP 連線讀取（B1 在 BLE 連線期間不接受 SPP，不能兩條同時連）。 */
+    private final B1BleNfcReader.SppBadgeLink sppBadgeLink = new B1BleNfcReader.SppBadgeLink() {
+        @Override public boolean isLinkUp() { return localBtPrinter != null && localBtPrinter.isConnected(); }
+        @Override public B1Protocol.NfcReading pollBadge() throws Exception {
+            return localBtPrinter.pollB1Badge(localBtAddr);
+        }
+    };
+
+    private boolean useSppBadgeLink() {
+        return "local_bt".equals(printerTarget) && !localBtAddr.isEmpty() && B1Protocol.isB1Name(localBtName);
+    }
+
     private void syncB1NfcContext() {
         if (b1BleNfc == null) return;
+        boolean spp = useSppBadgeLink() && hasBtPermissions();
+        b1BleNfc.setSppSource(spp ? sppBadgeLink : null, localBtName);
         boolean active = authenticated && activeTab == TAB_CHECKOUT && !submittingCheckout && !localBtPrinting && !isUiDead();
         boolean badgeEmpty = (liveBadgeEditInDialog != null)
                 ? liveBadgeEditInDialog.getText().toString().trim().isEmpty()
                 : badgeUid.isEmpty();
-        if (active && b1BleNfc.isAutoListenEnabled() && !b1BleNfc.isConnected() && !b1BleNfc.isConnecting()
+        if (!spp && active && b1BleNfc.isAutoListenEnabled() && !b1BleNfc.isConnected() && !b1BleNfc.isConnecting()
                 && !b1NfcAddr.isEmpty() && hasBtPermissions()) {
             b1BleNfc.autoConnectWithBackoff(b1NfcAddr, b1NfcName);
         }
@@ -479,7 +495,9 @@ public class ClientMainActivity extends Activity {
                 b1NfcPickerListBox = new LinearLayout(ClientMainActivity.this);
                 b1NfcPickerListBox.setOrientation(LinearLayout.VERTICAL);
                 box.addView(b1NfcPickerListBox);
-                TextView tip = tv("連線後點「B1 感應」並將會眾名牌貼近 B1 機身感應區，不影響藍牙收據列印。", 12, C_MUTED, false);
+                TextView tip = tv(useSppBadgeLink()
+                        ? "本機已直連 B1 出單：名牌直接由同一條藍牙出單連線讀取，不需要另外連線（B1 無法同時接受兩種藍牙連線）。"
+                        : "連線後點「B1 感應」並將會眾名牌貼近 B1 機身感應區。", 12, C_MUTED, false);
                 tip.setPadding(0, dp(10), 0, 0);
                 box.addView(tip);
 
@@ -542,7 +560,7 @@ public class ClientMainActivity extends Activity {
                     badgeUid = "";
                     liveBadgeEditInDialog.setText("");
                 }
-                if (b1BleNfc.isConnected()) {
+                if (b1BleNfc.isSppMode() || b1BleNfc.isConnected()) {
                     syncB1NfcContext();
                 } else if (!b1NfcAddr.isEmpty()) {
                     b1BleNfc.connect(b1NfcAddr, b1NfcName);

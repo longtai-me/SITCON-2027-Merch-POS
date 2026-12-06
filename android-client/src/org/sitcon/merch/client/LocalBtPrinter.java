@@ -288,6 +288,40 @@ public class LocalBtPrinter {
         return new byte[0];
     }
 
+    private final B1Protocol.FrameParser badgeParser = new B1Protocol.FrameParser();
+
+    /**
+     * 經同一條 SPP 連線讀一次 B1 的 NFC 卡號（單一連線同時出單與讀名牌）。
+     * B1 receipt 韌體的 ESC/POS 引擎閒置時會把原生 55 55 封包交給原廠處理，回覆同樣從 SPP 回來；
+     * 列印中韌體回「無卡」。與出單共用同一把鎖，所以輪詢與出單不會交錯。
+     * @return 讀卡結果；對象不是 B1 或逾時沒有回覆時為 null。連不上時拋出 IOException。
+     */
+    public synchronized B1Protocol.NfcReading pollB1Badge(String savedAddress) throws IOException {
+        String wantAddr = savedAddress == null ? "" : savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
+        boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
+        if (!isConnected() || addrMismatch) connect(savedAddress, null);
+        if (!isNiimbotB1()) return null;
+        try {
+            drainInput();
+            badgeParser.reset();
+            out.write(B1Protocol.nfcPollFrame());
+            out.flush();
+            long deadline = System.currentTimeMillis() + 600L;
+            while (System.currentTimeMillis() < deadline) {
+                byte[] chunk = readReply(deadline - System.currentTimeMillis());
+                if (chunk.length == 0) break;
+                for (B1Protocol.Frame f : badgeParser.feed(chunk)) {
+                    B1Protocol.NfcReading r = B1Protocol.parseNfcReply(f);
+                    if (r != null) return r;
+                }
+            }
+            return null;
+        } catch (IOException e) {
+            closeActiveStreams();
+            throw e;
+        }
+    }
+
     private byte[] queryDleEot(int n, long timeoutMs) throws IOException {
         drainInput();
         out.write(new byte[]{0x10, 0x04, (byte) n});
