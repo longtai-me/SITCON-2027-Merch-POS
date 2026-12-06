@@ -17,9 +17,9 @@
   --ink: #18181B;
   --ink-2: #52525B;
   --muted: #71717A;
-  --btn-primary-bg: #18181B;
+  --btn-primary-bg: #15803D;
   --btn-primary-fg: #FFFFFF;
-  --btn-primary-hover: #27272A;
+  --btn-primary-hover: #166534;
 
   --accent: #15803D;
   --accent-bg: #ECFDF3;
@@ -49,9 +49,9 @@
   --ink: #F4F4F5;
   --ink-2: #C4C4CC;
   --muted: #8E9099;
-  --btn-primary-bg: #F4F4F5;
-  --btn-primary-fg: #111214;
-  --btn-primary-hover: #E4E4E7;
+  --btn-primary-bg: #22C55E;
+  --btn-primary-fg: #052E16;
+  --btn-primary-hover: #4ADE80;
 
   --accent: #4ADE80;
   --accent-bg: rgba(74, 222, 128, 0.12);
@@ -117,10 +117,10 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .brand-pill {
   font-size: 11.5px;
   font-weight: 700;
-  background: var(--soft);
-  color: var(--ink-2);
-  border: 1px solid var(--border);
-  padding: 2px 8px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  padding: 2px 9px;
   border-radius: 999px;
   margin-top: 3px;
   white-space: nowrap;
@@ -167,8 +167,8 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .nav-tab:hover { color: var(--ink); }
 .nav-tab[aria-selected="true"] {
   background: var(--surface);
-  color: var(--ink);
-  border-color: var(--border);
+  color: var(--accent);
+  border-color: var(--accent-border);
   font-weight: 700;
   box-shadow: var(--shadow);
 }
@@ -423,9 +423,9 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 }
 .input { height: 40px; }
 .input:focus, .textarea:focus {
-  outline: 2px solid var(--ink);
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
-  border-color: var(--ink);
+  border-color: var(--accent);
 }
 .textarea { min-height: 96px; resize: vertical; line-height: 1.5; }
 .field { margin-bottom: 14px; }
@@ -502,10 +502,14 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   flex-direction: column;
   justify-content: space-between;
   gap: 12px;
-  transition: border-color 0.12s, background 0.12s;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.12s, background 0.12s, transform 0.08s;
 }
-.merch-tile.selected { border-color: var(--accent-border); background: var(--accent-bg); }
-.merch-tile.soldout { opacity: 0.5; background: var(--soft); }
+.merch-tile:hover:not(.soldout) { border-color: var(--accent-border); }
+.merch-tile:active:not(.soldout) { transform: scale(0.99); }
+.merch-tile.selected { border-color: var(--accent); background: var(--accent-bg); }
+.merch-tile.soldout { opacity: 0.5; background: var(--soft); cursor: not-allowed; }
 .merch-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .merch-name { font-weight: 700; font-size: 14.5px; line-height: 1.35; }
 .stock-badge {
@@ -558,7 +562,36 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 }
 .merch-tile.selected .step-qty { color: var(--accent); }
 
-/* ---------- Cash Input (No quick amount buttons) ---------- */
+/* ---------- Cash Input & Quick Amount Chips ---------- */
+.cash-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.cash-chip {
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12.5px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.cash-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+.offline-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
 .cash-box {
   background: var(--soft);
   border: 1px solid var(--border);
@@ -945,7 +978,7 @@ dialog::backdrop {
     position: fixed; left: 0; right: 0; bottom: 0; height: calc(56px + env(safe-area-inset-bottom, 0px)); z-index: 38;
     background: var(--surface);
     border-top: 1px solid var(--border);
-    display: grid; grid-template-columns: repeat(3, 1fr);
+    display: grid; grid-template-columns: repeat(4, 1fr);
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
   .mobile-tab {
@@ -954,7 +987,7 @@ dialog::backdrop {
     display: flex; align-items: center; justify-content: center;
   }
   .mobile-tab[aria-selected="true"] {
-    color: var(--ink); font-weight: 800; box-shadow: inset 0 2px 0 var(--ink);
+    color: var(--accent); font-weight: 800; box-shadow: inset 0 2.5px 0 var(--accent);
   }
   .toast-region { bottom: calc(128px + env(safe-area-inset-bottom, 0px)); right: 12px; left: 12px; max-width: none; }
 }
@@ -995,7 +1028,7 @@ dialog::backdrop {
         <span class="brand-sep"></span>
         <span class="brand-year">2027</span>
       </div>
-      <span class="brand-pill">紀念品</span>
+      <span class="brand-pill">收銀端</span>
     </div>
     <h1 class="auth-title">輸入存取碼</h1>
     <form id="pin-form">
@@ -1016,7 +1049,7 @@ dialog::backdrop {
         <span class="brand-sep"></span>
         <span class="brand-year">2027</span>
       </div>
-      <span class="brand-pill">紀念品</span>
+      <span class="brand-pill">收銀端</span>
     </div>
     <h1 class="auth-title">工作人員登入</h1>
 
@@ -1047,12 +1080,13 @@ dialog::backdrop {
         <svg class="brand-svg" viewBox="0 0 99 28" width="85" height="24" preserveAspectRatio="xMidYMid meet" aria-label="SITCON"><use href="#sitcon-wm"/></svg>
         <span class="brand-sep"></span>
         <span class="brand-year">2027</span>
-        <span class="brand-pill">紀念品</span>
+        <span class="brand-pill">收銀端</span>
       </div>
 
       <nav class="nav-tabs" role="tablist" aria-label="主導覽">
         <button class="nav-tab" role="tab" data-tab="pos" aria-selected="true">結帳</button>
         <button class="nav-tab" role="tab" data-tab="orders" aria-selected="false">紀錄</button>
+        <button class="nav-tab" role="tab" data-tab="report" aria-selected="false">報表</button>
         <button class="nav-tab" role="tab" data-tab="settings" aria-selected="false">設定</button>
       </nav>
 
@@ -1073,7 +1107,10 @@ dialog::backdrop {
   </header>
 
   <main class="main-wrap">
-    <div id="offline-banner" class="callout err hidden" role="alert" style="margin:0 0 14px;">⚠ 與 NB55 主機連線中斷，已暫時鎖定結帳以避免重複入帳或庫存錯帳；正在自動重連…</div>
+    <div id="offline-banner" class="callout err offline-bar hidden" role="alert" style="margin:0 0 14px;">
+      <span>⚠ 與 NB55 主機連線中斷，已暫時鎖定結帳以避免重複入帳或庫存錯帳；正在自動重連…</span>
+      <button id="btn-offline-reconnect" type="button" class="btn btn-sm btn-danger">立即重連</button>
+    </div>
     <!-- ========== Tab 0: POS Checkout ========== -->
     <section id="tab-pos">
       <div class="pos-grid">
@@ -1106,7 +1143,7 @@ dialog::backdrop {
             </div>
             <div id="method-pills" class="seg-track" style="grid-template-columns:repeat(4,minmax(0,1fr));" role="radiogroup" aria-label="付款方式"></div>
 
-            <!-- 現金實收：僅單一實收金額輸入欄 -->
+            <!-- 現金實收：實收金額輸入欄＋快速金額按鈕 -->
             <div id="cash-box" class="cash-box">
               <div class="field" style="margin-bottom:0;">
                 <label for="cash-paid">實收金額</label>
@@ -1116,6 +1153,12 @@ dialog::backdrop {
                     <input id="cash-paid" class="input cash-input" type="number" inputmode="numeric" min="0" step="1" placeholder="留空＝剛剛好">
                   </div>
                   <div id="change-readout" class="change-readout hidden"></div>
+                </div>
+                <div class="cash-quick-row" role="group" aria-label="快速實收金額">
+                  <button type="button" class="cash-chip" data-cash-quick="exact">剛好</button>
+                  <button type="button" class="cash-chip" data-cash-quick="100">$100</button>
+                  <button type="button" class="cash-chip" data-cash-quick="500">$500</button>
+                  <button type="button" class="cash-chip" data-cash-quick="1000">$1,000</button>
                 </div>
               </div>
             </div>
@@ -1542,6 +1585,7 @@ dialog::backdrop {
   <nav class="mobile-nav" role="tablist" aria-label="行動版主導覽">
     <button class="mobile-tab" role="tab" data-tab="pos" aria-selected="true">結帳</button>
     <button class="mobile-tab" role="tab" data-tab="orders" aria-selected="false">紀錄</button>
+    <button class="mobile-tab" role="tab" data-tab="report" aria-selected="false">報表</button>
     <button class="mobile-tab" role="tab" data-tab="settings" aria-selected="false">設定</button>
   </nav>
 </div>
@@ -2241,13 +2285,13 @@ dialog::backdrop {
 
   /* ---------- Navigation ---------- */
   function switchTab(tab) {
+    if (state.submitting) return;
     state.tab = tab;
     const map = { pos: 'tab-pos', orders: 'tab-orders', settings: 'tab-settings', report: 'tab-report' };
     Object.entries(map).forEach(([k, id]) => $(id).classList.toggle('hidden', k !== tab));
 
-    const navKey = tab === 'report' ? 'orders' : tab;
     document.querySelectorAll('[data-tab]').forEach((b) => {
-      b.setAttribute('aria-selected', b.dataset.tab === navKey ? 'true' : 'false');
+      b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false');
     });
     $('mobile-bar').classList.toggle('hidden', tab !== 'pos');
 
@@ -2258,6 +2302,20 @@ dialog::backdrop {
   document.querySelectorAll('[data-tab]').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
+  if ($('btn-offline-reconnect')) {
+    $('btn-offline-reconnect').addEventListener('click', async () => {
+      const btn = $('btn-offline-reconnect');
+      btn.disabled = true;
+      btn.textContent = '重連中…';
+      try {
+        await refreshInfoOnly(true);
+        if (!state.offline) toast('已恢復與 NB55 主機連線');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '立即重連';
+      }
+    });
+  }
 
   async function refreshInfoOnly(fromLiveSync = true) {
     const { data } = await api('/api/info');
@@ -2328,7 +2386,7 @@ dialog::backdrop {
         ? '<span class="merch-price free">$0 兌換</span>'
         : `<span class="merch-price">$${fmt(it.price)}</span>`;
 
-      return `<div class="merch-tile${qty > 0 ? ' selected' : ''}${soldOut ? ' soldout' : ''}">
+      return `<div class="merch-tile${qty > 0 ? ' selected' : ''}${soldOut ? ' soldout' : ''}" data-tile-idx="${idx}">
         <div class="merch-top">
           <div class="merch-name">${esc(it.name)}</div>
           ${badgeHtml}
@@ -2344,8 +2402,17 @@ dialog::backdrop {
       </div>`;
     }).join('');
 
+    grid.querySelectorAll('.merch-tile').forEach((tile) => {
+      tile.addEventListener('click', (e) => {
+        if (e.target.closest('.step-btn')) return;
+        const it = cat.items[Number(tile.dataset.tileIdx)];
+        if (it) adjustItem(it, 1);
+      });
+    });
+
     grid.querySelectorAll('.step-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
         const it = cat.items[Number(btn.dataset.idx)];
         adjustItem(it, btn.dataset.act === 'inc' ? 1 : -1);
       });
@@ -2353,6 +2420,7 @@ dialog::backdrop {
   }
 
   function adjustItem(it, delta) {
+    if (state.submitting) return;
     const k = itemKey(it.cat, it.name, it.sku);
     const cur = state.cart.get(k);
     const nextQty = (cur ? cur.qty : 0) + delta;
@@ -2567,6 +2635,14 @@ dialog::backdrop {
   }
 
   $('cash-paid').addEventListener('input', () => renderCart());
+  document.querySelectorAll('[data-cash-quick]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (state.submitting) return;
+      const v = btn.dataset.cashQuick;
+      $('cash-paid').value = (v === 'exact') ? '' : v;
+      renderCart();
+    });
+  });
 
   function renderCart() {
     const listEl = $('cart-list');
