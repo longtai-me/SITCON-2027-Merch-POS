@@ -12,10 +12,11 @@ import android.bluetooth.BluetoothProfile;
 import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
-import android.bluetooth.le.ScanFilter;
 import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
 import android.content.Context;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -32,7 +33,7 @@ import java.util.UUID;
 
 /**
  * Reads 7-byte ISO 14443-A (NTAG213/215/216) attendee badge UIDs via NIIMBOT B1's built-in NFC coil over BLE.
- * Ideal for NFC-less Android tablets (e.g. Redmi Pad Pro) or phones using a nearby B1 printer.
+ * Supports continuous auto-listen while on Checkout, automatic reconnect, lift-off debounce, and audio beep feedback.
  */
 public final class B1BleNfcReader {
     public static final UUID SERVICE_UUID = UUID.fromString("e7810a71-73ae-499d-8c15-faa9aef0c3f2");
@@ -40,6 +41,7 @@ public final class B1BleNfcReader {
     private static final byte[] POLL_PACKET = new byte[]{
             0x55, 0x55, 0x1A, 0x01, 0x55, 0x4E, (byte) 0xAA, (byte) 0xAA
     };
+    private static final long POLL_INTERVAL_MS = 420L;
 
     public static final class DiscoveredB1 {
         public final String address;
@@ -67,10 +69,12 @@ public final class B1BleNfcReader {
     private BluetoothLeScanner scanner;
     private boolean scanningDevices = false;
     private boolean pollingBadge = false;
-    private boolean autoPollOnReady = false;
+    private boolean connecting = false;
+    private boolean autoListenEnabled = true;
+    private boolean shouldListenNow = false;
+    private String holdUidUntilLiftOff = null;
     private String connectedAddr = "";
     private String connectedName = "";
-    private long pollDeadlineMs = 0L;
 
     private final byte[] rxBuf = new byte[256];
     private int rxLen = 0;
@@ -80,13 +84,8 @@ public final class B1BleNfcReader {
     private final Runnable pollTick = new Runnable() {
         @Override public void run() {
             if (!pollingBadge) return;
-            if (System.currentTimeMillis() > pollDeadlineMs) {
-                stopPollingBadge();
-                if (listener != null) listener.onB1Message("B1 感應逾時，請再按一次「B1 感應」並貼近感應區", false);
-                return;
-            }
             sendPollOnce();
-            ui.postDelayed(this, 250);
+            ui.postDelayed(this, POLL_INTERVAL_MS);
         }
     };
 
@@ -134,6 +133,7 @@ public final class B1BleNfcReader {
                 ui.post(new Runnable() {
                     @Override public void run() {
                         if (g != gatt) return;
+                        connecting = false;
                         try {
                             g.discoverServices();
                         } catch (SecurityException e) {
@@ -149,11 +149,7 @@ public final class B1BleNfcReader {
                             try { g.close(); } catch (Exception ignored) {}
                             return;
                         }
-                        boolean wasPending = autoPollOnReady;
                         closeInternal();
-                        if (wasPending && listener != null) {
-                            listener.onB1Message("無法連線至 B1 藍牙感應器，請確認 B1 已開機", true);
-                        }
                         notifyState();
                     }
                 });
@@ -204,21 +200,16 @@ public final class B1BleNfcReader {
                     if (g != gatt) return;
                     txRxChar = targetChar;
                     notifyState();
-                    if (autoPollOnReady && !waitDesc) {
-                        autoPollOnReady = false;
+                    if (!waitDesc) {
                         ui.postDelayed(new Runnable() {
                             @Override public void run() {
-                                if (isConnected() && !pollingBadge) startPollingBadge(15000L);
+                                if (g == gatt) syncPollingState();
                             }
-                        }, 200);
-                    } else if (autoPollOnReady) {
-                        // Safety fallback in case stack doesn't fire onDescriptorWrite
+                        }, 180);
+                    } else {
                         ui.postDelayed(new Runnable() {
                             @Override public void run() {
-                                if (g == gatt && autoPollOnReady && isConnected() && !pollingBadge) {
-                                    autoPollOnReady = false;
-                                    startPollingBadge(15000L);
-                                }
+                                if (g == gatt && !pollingBadge) syncPollingState();
                             }
                         }, 600);
                     }
@@ -230,10 +221,7 @@ public final class B1BleNfcReader {
             ui.post(new Runnable() {
                 @Override public void run() {
                     if (g != gatt) return;
-                    if (autoPollOnReady && isConnected() && !pollingBadge) {
-                        autoPollOnReady = false;
-                        startPollingBadge(15000L);
-                    }
+                    syncPollingState();
                 }
             });
         }
@@ -275,8 +263,37 @@ public final class B1BleNfcReader {
         return gatt != null && txRxChar != null && !connectedAddr.isEmpty();
     }
 
+    public boolean isConnecting() {
+        return connecting;
+    }
+
     public boolean isPolling() {
         return pollingBadge;
+    }
+
+    public boolean isAutoListenEnabled() {
+        return autoListenEnabled;
+    }
+
+    public void setAutoListenEnabled(boolean enabled) {
+        autoListenEnabled = enabled;
+        syncPollingState();
+        notifyState();
+    }
+
+    public void updateListenContext(boolean active, boolean currentBadgeEmpty) {
+        shouldListenNow = active && currentBadgeEmpty;
+        syncPollingState();
+    }
+
+    public void markBadgeConsumed(String uid) {
+        if (uid != null && !uid.isEmpty()) {
+            holdUidUntilLiftOff = uid.toUpperCase(Locale.US);
+        }
+    }
+
+    public void clearLiftOffHold() {
+        holdUidUntilLiftOff = null;
     }
 
     public boolean isScanningDevices() {
@@ -315,9 +332,6 @@ public final class B1BleNfcReader {
         stopDiscovery();
         discoveredMap.clear();
         scanner = sc;
-        // NOTE: NIIMBOT B1 BLE advertising packet only includes Flags + Complete Local Name ("B1-..."),
-        // NOT the 128-bit GATT service UUID (which appears only after GATT service discovery).
-        // Therefore we scan without a ServiceUuid ScanFilter and filter by name/UUID in onScanResult.
         ScanSettings settings = new ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
                 .build();
@@ -341,24 +355,21 @@ public final class B1BleNfcReader {
         notifyState();
     }
 
-    public void connect(String address, String name, boolean autoPoll) {
+    public void connect(String address, String name) {
         if (address == null || address.isEmpty()) return;
         stopDiscovery();
-        if (isConnected() && address.equalsIgnoreCase(connectedAddr)) {
-            if (autoPoll) startPollingBadge(15000L);
+        if (address.equalsIgnoreCase(connectedAddr) && (isConnected() || connecting)) {
+            syncPollingState();
             return;
         }
         BluetoothAdapter ad = adapter();
-        if (ad == null || !ad.isEnabled()) {
-            if (listener != null) listener.onB1Message("請先開啟藍牙", true);
-            return;
-        }
+        if (ad == null || !ad.isEnabled()) return;
         closeInternal();
         try {
             BluetoothDevice dev = ad.getRemoteDevice(address);
             connectedAddr = address;
             connectedName = (name != null && !name.isEmpty()) ? name : "NIIMBOT B1";
-            autoPollOnReady = autoPoll;
+            connecting = true;
             gatt = dev.connectGatt(ctx, false, gattCb, BluetoothDevice.TRANSPORT_LE);
             notifyState();
         } catch (Exception e) {
@@ -368,17 +379,19 @@ public final class B1BleNfcReader {
         }
     }
 
-    public void startPollingBadge(long timeoutMs) {
-        if (!isConnected()) {
-            if (listener != null) listener.onB1Message("尚未連線 B1 感應器", true);
-            return;
+    private void syncPollingState() {
+        boolean wantPoll = isConnected() && autoListenEnabled && shouldListenNow;
+        if (wantPoll && !pollingBadge) {
+            rxLen = 0;
+            pollingBadge = true;
+            notifyState();
+            ui.removeCallbacks(pollTick);
+            ui.post(pollTick);
+        } else if (!wantPoll && pollingBadge) {
+            ui.removeCallbacks(pollTick);
+            pollingBadge = false;
+            notifyState();
         }
-        stopPollingBadge();
-        rxLen = 0;
-        pollingBadge = true;
-        pollDeadlineMs = System.currentTimeMillis() + timeoutMs;
-        notifyState();
-        ui.post(pollTick);
     }
 
     public void stopPollingBadge() {
@@ -403,7 +416,7 @@ public final class B1BleNfcReader {
     private void closeInternal() {
         ui.removeCallbacks(pollTick);
         pollingBadge = false;
-        autoPollOnReady = false;
+        connecting = false;
         txRxChar = null;
         rxLen = 0;
         BluetoothGatt g = gatt;
@@ -414,6 +427,18 @@ public final class B1BleNfcReader {
             try { g.disconnect(); } catch (Exception ignored) {}
             try { g.close(); } catch (Exception ignored) {}
         }
+    }
+
+    private void playBeep() {
+        try {
+            final ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85);
+            tg.startTone(ToneGenerator.TONE_PROP_BEEP, 95);
+            ui.postDelayed(new Runnable() {
+                @Override public void run() {
+                    try { tg.release(); } catch (Exception ignored) {}
+                }
+            }, 220);
+        } catch (Exception ignored) {}
     }
 
     @SuppressWarnings("deprecation")
@@ -499,23 +524,34 @@ public final class B1BleNfcReader {
             rxLen -= total;
             if (!csOk) continue;
 
-            if (cmd == 0x1B && dlen >= 2) {
+            if (cmd == 0x1B && dlen >= 1) {
                 int uidLen = payload[0] & 0xFF;
+                if (uidLen == 0) {
+                    holdUidUntilLiftOff = null;
+                    continue;
+                }
                 if (uidLen == 7 && dlen >= 8) {
                     StringBuilder sb = new StringBuilder(14);
                     for (int i = 0; i < 7; i++) {
                         sb.append(String.format(Locale.US, "%02X", payload[1 + i] & 0xFF));
                     }
+                    String hex = sb.toString();
+                    if (hex.equals(holdUidUntilLiftOff)) continue;
+                    holdUidUntilLiftOff = hex;
                     String devName = !connectedName.isEmpty() ? connectedName : "B1";
+                    playBeep();
+                    shouldListenNow = false;
                     stopPollingBadge();
-                    if (listener != null) listener.onB1UidScanned(sb.toString(), devName);
+                    if (listener != null) listener.onB1UidScanned(hex, devName);
                     return;
-                } else if (uidLen > 0 && uidLen != 7 && dlen >= 1 + uidLen) {
-                    stopPollingBadge();
-                    if (listener != null) {
-                        listener.onB1Message("偵測到 " + uidLen + "-byte 卡片，請改刷 SITCON 7-byte 會眾名牌", true);
+                } else if (uidLen != 7 && dlen >= 1 + uidLen) {
+                    String key = "NON7_" + uidLen;
+                    if (!key.equals(holdUidUntilLiftOff)) {
+                        holdUidUntilLiftOff = key;
+                        if (listener != null) {
+                            listener.onB1Message("偵測到 " + uidLen + "-byte 卡片，請改刷 SITCON 7-byte 會眾名牌", true);
+                        }
                     }
-                    return;
                 }
             }
         }

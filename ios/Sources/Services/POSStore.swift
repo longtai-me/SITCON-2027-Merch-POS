@@ -74,7 +74,13 @@ final class POSStore: ObservableObject {
     }
     @Published var paymentRef: String = ""
     @Published var orderNote: String = ""
-    @Published var badgeUid: String = ""
+    @Published var badgeUid: String = "" {
+        didSet {
+            if oldValue != badgeUid {
+                syncB1NfcListenContext()
+            }
+        }
+    }
     @Published var couponInput: String = ""
     @Published var appliedCoupon: CouponCheckResponse? {
         didSet { if oldValue?.code != appliedCoupon?.code || oldValue?.discount != appliedCoupon?.discount { invalidateActiveOrderId() } }
@@ -85,8 +91,10 @@ final class POSStore: ObservableObject {
     @Published var b1NfcConnectedName: String?
     @Published var b1NfcIsPolling = false
     @Published var b1NfcIsScanning = false
+    @Published var b1NfcAutoListen = true
     @Published var b1NfcDiscovered: [DiscoveredB1Device] = []
     @Published var showB1NfcPicker = false
+    private var isCheckoutVisible = false
     private var activeClientOrderId: String = ""
 
     var normalizedBadgeUid: String {
@@ -146,11 +154,13 @@ final class POSStore: ObservableObject {
     }
 
     private func setupB1NfcReader() {
+        b1NfcAutoListen = b1NfcReader.autoListenEnabled
         b1NfcReader.onStateChanged = { [weak self] in
             guard let self else { return }
             self.b1NfcConnectedName = self.b1NfcReader.connectedName
             self.b1NfcIsPolling = self.b1NfcReader.isPollingBadge
             self.b1NfcIsScanning = self.b1NfcReader.isScanningDevices
+            self.b1NfcAutoListen = self.b1NfcReader.autoListenEnabled
             self.b1NfcDiscovered = self.b1NfcReader.discovered
         }
         b1NfcReader.onUIDScanned = { [weak self] uid, devName in
@@ -204,6 +214,7 @@ final class POSStore: ObservableObject {
             isInBackground = true
             stopBackgroundLoops()
             lanBrowser.stop()
+            syncB1NfcListenContext()
             UIApplication.shared.isIdleTimerDisabled = false
         case .inactive:
             break
@@ -211,6 +222,7 @@ final class POSStore: ObservableObject {
             let returningFromBg = isInBackground
             isInBackground = false
             updateIdleTimer()
+            syncB1NfcListenContext()
             if returningFromBg {
                 if authStage == .authenticated {
                     Task { await reconnectNow(silent: true) }
@@ -870,7 +882,9 @@ final class POSStore: ObservableObject {
         cashPaidText = ""
         paymentRef = ""
         orderNote = ""
+        let prevBadge = normalizedBadgeUid
         badgeUid = ""
+        b1NfcReader.markBadgeConsumed(prevBadge)
         invalidateActiveOrderId()
     }
 
@@ -1010,10 +1024,31 @@ final class POSStore: ObservableObject {
         )
     }
 
+    func setCheckoutVisible(_ visible: Bool) {
+        isCheckoutVisible = visible
+        syncB1NfcListenContext()
+    }
+
+    func syncB1NfcListenContext() {
+        let active = isCheckoutVisible && authStage == .authenticated && !isInBackground && !isSubmittingCheckout
+        let empty = badgeUid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        b1NfcReader.updateListenContext(active: active, currentBadgeEmpty: empty)
+    }
+
     func tapScanBadgeViaB1() {
-        if !b1NfcReader.quickPollOrReconnect() {
-            openB1NfcPicker()
+        if !badgeUid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            badgeUid = ""
         }
+        if !b1NfcReader.quickActivateOrReconnect() {
+            openB1NfcPicker()
+        } else {
+            syncB1NfcListenContext()
+        }
+    }
+
+    func toggleB1NfcAutoListen() {
+        b1NfcReader.setAutoListenEnabled(!b1NfcReader.autoListenEnabled)
+        syncB1NfcListenContext()
     }
 
     func openB1NfcPicker() {
@@ -1027,8 +1062,10 @@ final class POSStore: ObservableObject {
     }
 
     func connectB1Nfc(_ id: UUID) {
-        b1NfcReader.connect(deviceId: id, autoPoll: true)
+        b1NfcReader.setAutoListenEnabled(true)
+        b1NfcReader.connect(deviceId: id)
         showB1NfcPicker = false
+        syncB1NfcListenContext()
     }
 
     func disconnectB1Nfc(forget: Bool = false) {
@@ -1036,7 +1073,7 @@ final class POSStore: ObservableObject {
     }
 
     func stopB1NfcPolling() {
-        b1NfcReader.stopPollingBadge()
+        b1NfcReader.setAutoListenEnabled(false)
     }
 
     // MARK: - Checkout

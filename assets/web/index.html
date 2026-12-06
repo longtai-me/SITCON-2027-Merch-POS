@@ -2388,6 +2388,7 @@ dialog::backdrop {
   function switchTab(tab) {
     if (state.submitting) return;
     state.tab = tab;
+    if (typeof syncB1NfcListenContext === 'function') syncB1NfcListenContext();
     const map = { pos: 'tab-pos', orders: 'tab-orders', settings: 'tab-settings', report: 'tab-report' };
     Object.entries(map).forEach(([k, id]) => $(id).classList.toggle('hidden', k !== tab));
 
@@ -2659,6 +2660,7 @@ dialog::backdrop {
       fb.className = 'hidden';
       fb.textContent = '';
       clr.classList.add('hidden');
+      if (typeof syncB1NfcListenContext === 'function') syncB1NfcListenContext();
       return;
     }
     clr.classList.remove('hidden');
@@ -2689,7 +2691,7 @@ dialog::backdrop {
     renderBadgeFeedback();
   });
 
-  /* ---------- NIIMBOT B1 Web Bluetooth NFC Badge Reader ---------- */
+  /* ---------- NIIMBOT B1 Web Bluetooth NFC Badge Reader (Continuous Auto-Listen) ---------- */
   const B1_BLE_SERVICE = 'e7810a71-73ae-499d-8c15-faa9aef0c3f2';
   const B1_NFC_POLL_PKT = new Uint8Array([0x55, 0x55, 0x1A, 0x01, 0x55, 0x4E, 0xAA, 0xAA]);
   const b1Nfc = {
@@ -2697,10 +2699,33 @@ dialog::backdrop {
     char: null,
     rx: [],
     timer: null,
-    deadline: 0,
     polling: false,
+    autoListen: true,
+    holdUid: '',
     writing: false
   };
+
+  function playB1Beep() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = 1320;
+      gain.gain.value = 0.12;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.085);
+      setTimeout(() => { try { ctx.close(); } catch (_) {} }, 180);
+    } catch (_) {}
+  }
+
+  function isB1Connected() {
+    return Boolean(b1Nfc.device && b1Nfc.device.gatt && b1Nfc.device.gatt.connected && b1Nfc.char);
+  }
 
   function updateB1NfcUi() {
     const btn = $('btn-badge-b1');
@@ -2714,32 +2739,57 @@ dialog::backdrop {
       return;
     }
     btn.classList.remove('hidden');
-    const connected = Boolean(b1Nfc.device && b1Nfc.device.gatt && b1Nfc.device.gatt.connected && b1Nfc.char);
+    const connected = isB1Connected();
     const devName = (b1Nfc.device && b1Nfc.device.name) || 'B1';
+    const hasBadge = Boolean($('attendee-badge') && $('attendee-badge').value.trim());
     sw.classList.toggle('hidden', !connected);
     if (b1Nfc.polling) {
-      btn.textContent = '貼近 B1…';
-      btn.className = 'btn btn-danger';
-      st.textContent = `請將會眾名牌貼近 ${devName} 感應區…（再按一次停止）`;
+      btn.textContent = '待命中';
+      btn.className = 'btn btn-primary';
+      st.textContent = `● ${devName} 自動感應中（直接放上名牌即可，點「待命中」可暫停）`;
+      st.style.color = 'var(--accent)';
+      st.classList.remove('hidden');
+    } else if (connected && hasBadge) {
+      btn.textContent = '重刷';
+      btn.className = 'btn btn-soft';
+      st.textContent = `已連線 ${devName}（結帳或清除後自動續掃下一位）`;
+      st.style.color = 'var(--ink-2)';
+      st.classList.remove('hidden');
+    } else if (connected && !b1Nfc.autoListen) {
+      btn.textContent = '恢復感應';
+      btn.className = 'btn btn-primary';
+      st.textContent = `已暫停 ${devName} 自動感應`;
+      st.style.color = 'var(--ink-2)';
       st.classList.remove('hidden');
     } else {
       btn.textContent = 'B1 感應';
       btn.className = 'btn btn-primary';
-      if (connected) {
-        st.textContent = `B1 感應器已連線：${devName}`;
-        st.classList.remove('hidden');
-      } else {
-        st.textContent = '';
-        st.classList.add('hidden');
-      }
+      st.textContent = '';
+      st.classList.add('hidden');
     }
   }
 
   function stopB1NfcPoll() {
     if (b1Nfc.timer) { clearInterval(b1Nfc.timer); b1Nfc.timer = null; }
     b1Nfc.polling = false;
-    b1Nfc.deadline = 0;
     updateB1NfcUi();
+  }
+
+  function syncB1NfcListenContext() {
+    const onPos = state.tab === 'pos' && !state.submitting && !document.hidden;
+    const badgeEmpty = !($('attendee-badge') && $('attendee-badge').value.trim());
+    const want = isB1Connected() && b1Nfc.autoListen && onPos && badgeEmpty;
+    if (want && !b1Nfc.polling) {
+      b1Nfc.rx = [];
+      b1Nfc.polling = true;
+      updateB1NfcUi();
+      sendB1NfcPollOnce();
+      b1Nfc.timer = setInterval(sendB1NfcPollOnce, 420);
+    } else if (!want && b1Nfc.polling) {
+      stopB1NfcPoll();
+    } else {
+      updateB1NfcUi();
+    }
   }
 
   function parseB1NfcRx() {
@@ -2767,21 +2817,30 @@ dialog::backdrop {
       let cs = cmd ^ dlen;
       for (let i = 0; i < dlen; i++) cs ^= pkt[4 + i];
       if (cs !== pkt[4 + dlen]) continue;
-      if (cmd === 0x1B && dlen >= 2) {
+      if (cmd === 0x1B && dlen >= 1) {
         const uidLen = pkt[4];
+        if (uidLen === 0) {
+          b1Nfc.holdUid = '';
+          continue;
+        }
         if (uidLen === 7 && dlen >= 8) {
           let hex = '';
           for (let i = 0; i < 7; i++) hex += pkt[5 + i].toString(16).padStart(2, '0').toUpperCase();
+          if (hex === b1Nfc.holdUid) continue;
+          b1Nfc.holdUid = hex;
           const devName = (b1Nfc.device && b1Nfc.device.name) || 'B1';
+          playB1Beep();
           stopB1NfcPoll();
           $('attendee-badge').value = hex;
           renderBadgeFeedback();
           toast(`✓ 已透過 ${devName} 感應名牌（尾碼 ****${hex.slice(-4)}）`);
           return;
-        } else if (uidLen > 0 && uidLen !== 7 && dlen >= 1 + uidLen) {
-          stopB1NfcPoll();
-          toast(`偵測到 ${uidLen}-byte 卡片，請改刷 SITCON 7-byte 會眾名牌`, true);
-          return;
+        } else if (uidLen !== 7 && dlen >= 1 + uidLen) {
+          const key = `NON7_${uidLen}`;
+          if (b1Nfc.holdUid !== key) {
+            b1Nfc.holdUid = key;
+            toast(`偵測到 ${uidLen}-byte 卡片，請改刷 SITCON 7-byte 會眾名牌`, true);
+          }
         }
       }
     }
@@ -2797,11 +2856,6 @@ dialog::backdrop {
 
   async function sendB1NfcPollOnce() {
     if (!b1Nfc.polling || !b1Nfc.char || b1Nfc.writing) return;
-    if (Date.now() > b1Nfc.deadline) {
-      stopB1NfcPoll();
-      toast('B1 感應逾時，請再按一次「B1 感應」並貼近感應區');
-      return;
-    }
     b1Nfc.writing = true;
     try {
       if (b1Nfc.char.properties && b1Nfc.char.properties.writeWithoutResponse && b1Nfc.char.writeValueWithoutResponse) {
@@ -2814,16 +2868,6 @@ dialog::backdrop {
     } finally {
       b1Nfc.writing = false;
     }
-  }
-
-  function startB1NfcPoll() {
-    stopB1NfcPoll();
-    b1Nfc.rx = [];
-    b1Nfc.polling = true;
-    b1Nfc.deadline = Date.now() + 15000;
-    updateB1NfcUi();
-    sendB1NfcPollOnce();
-    b1Nfc.timer = setInterval(sendB1NfcPollOnce, 260);
   }
 
   async function connectB1Nfc(forcePick) {
@@ -2862,10 +2906,11 @@ dialog::backdrop {
         await target.startNotifications();
         b1Nfc.char = target;
       }
-      updateB1NfcUi();
-      startB1NfcPoll();
+      b1Nfc.autoListen = true;
+      b1Nfc.holdUid = '';
+      syncB1NfcListenContext();
     } catch (e) {
-      if (e && e.name === 'NotFoundError') return; // user cancelled picker
+      if (e && e.name === 'NotFoundError') return;
       stopB1NfcPoll();
       toast('無法連線 B1 藍牙感應器：' + (e && e.message ? e.message : e), true);
     }
@@ -2873,9 +2918,20 @@ dialog::backdrop {
 
   if ($('btn-badge-b1')) {
     $('btn-badge-b1').addEventListener('click', () => {
-      if (b1Nfc.polling) { stopB1NfcPoll(); return; }
-      if (b1Nfc.device && b1Nfc.device.gatt && b1Nfc.device.gatt.connected && b1Nfc.char) {
-        startB1NfcPoll();
+      if (b1Nfc.polling) {
+        b1Nfc.autoListen = false;
+        stopB1NfcPoll();
+        toast('已暫停 B1 自動感應（再按一次恢復）');
+        return;
+      }
+      b1Nfc.autoListen = true;
+      b1Nfc.holdUid = '';
+      if ($('attendee-badge').value.trim()) {
+        $('attendee-badge').value = '';
+        renderBadgeFeedback();
+      }
+      if (isB1Connected()) {
+        syncB1NfcListenContext();
       } else {
         connectB1Nfc(false);
       }
@@ -2884,6 +2940,7 @@ dialog::backdrop {
   if ($('btn-badge-b1-switch')) {
     $('btn-badge-b1-switch').addEventListener('click', () => connectB1Nfc(true));
   }
+  document.addEventListener('visibilitychange', () => syncB1NfcListenContext());
   updateB1NfcUi();
 
   /* ---------- Payment Method & Cash Paid ---------- */
@@ -3063,6 +3120,8 @@ dialog::backdrop {
   }
 
   function resetCart() {
+    const prevBadge = normalizeNtagUid($('attendee-badge').value);
+    if (prevBadge) b1Nfc.holdUid = prevBadge;
     state.cart.clear();
     state.coupon = null;
     state.couponError = '';

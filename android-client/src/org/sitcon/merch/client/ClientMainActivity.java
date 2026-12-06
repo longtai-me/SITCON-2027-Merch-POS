@@ -219,15 +219,17 @@ public class ClientMainActivity extends Activity {
                 if (liveBadgeEditInDialog != null) {
                     liveBadgeEditInDialog.setText(uidHex14);
                     liveBadgeEditInDialog.setSelection(uidHex14.length());
+                    liveBadgeEditInDialog.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
                 }
                 refreshB1BadgeUi();
-                toast("已透過 " + deviceName + " 感應名牌（尾碼 ****" + uidHex14.substring(10) + "）");
+                toast("✓ 已透過 " + deviceName + " 感應名牌（尾碼 ****" + uidHex14.substring(10) + "）");
             }
 
             @Override public void onB1Message(String msg, boolean isError) {
                 if (!isUiDead()) toast(msg);
             }
         });
+        b1BleNfc.setAutoListenEnabled(sp.getBoolean("b1_ble_nfc_auto_listen", true));
 
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.VERTICAL);
@@ -282,6 +284,7 @@ public class ClientMainActivity extends Activity {
         enableNfcReader();
         if (authenticated) {
             reconnectNow(true);
+            syncB1NfcContext();
         } else if (!approvalPolling.get()) {
             startDiscovery();
         }
@@ -292,7 +295,7 @@ public class ClientMainActivity extends Activity {
         super.onPause();
         disableNfcReader();
         if (b1BleNfc != null) {
-            b1BleNfc.stopPollingBadge();
+            b1BleNfc.updateListenContext(false, false);
             b1BleNfc.stopDiscovery();
         }
         stopBackgroundLoops();
@@ -339,23 +342,50 @@ public class ClientMainActivity extends Activity {
         super.onDestroy();
     }
 
-    private void withLocalBtPermission(Runnable action) {
+    private boolean hasBtPermissions() {
         if (Build.VERSION.SDK_INT >= 31) {
-            if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-                    || checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
-                pendingLocalBtAction = action;
-                requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN}, REQ_BT_PERM);
-                return;
-            }
+            return checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+                    && checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    private void syncB1NfcContext() {
+        if (b1BleNfc == null) return;
+        boolean active = authenticated && activeTab == TAB_CHECKOUT && !submittingCheckout && !isUiDead();
+        boolean badgeEmpty = (liveBadgeEditInDialog != null)
+                ? liveBadgeEditInDialog.getText().toString().trim().isEmpty()
+                : badgeUid.isEmpty();
+        if (active && b1BleNfc.isAutoListenEnabled() && !b1BleNfc.isConnected() && !b1BleNfc.isConnecting()
+                && !b1NfcAddr.isEmpty() && hasBtPermissions()) {
+            b1BleNfc.connect(b1NfcAddr, b1NfcName);
+        }
+        b1BleNfc.updateListenContext(active, badgeEmpty);
+    }
+
+    private void withLocalBtPermission(Runnable action) {
+        if (!hasBtPermissions()) {
+            pendingLocalBtAction = action;
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN}, REQ_BT_PERM);
+            return;
         }
         action.run();
     }
 
     private void refreshB1BadgeUi() {
         if (b1BleNfc == null) return;
+        boolean badgeFilled = !badgeUid.isEmpty();
         if (liveB1ScanBtn != null) {
             if (b1BleNfc.isPolling()) {
-                liveB1ScanBtn.setText("貼近 B1…");
+                liveB1ScanBtn.setText("待命中");
+                liveB1ScanBtn.setBackground(roundBg(C_ACCENT, 8, C_ACCENT));
+                liveB1ScanBtn.setTextColor(Color.WHITE);
+            } else if (b1BleNfc.isConnected() && badgeFilled) {
+                liveB1ScanBtn.setText("重刷");
+                liveB1ScanBtn.setBackground(roundBg(C_ACCENT_SOFT, 8, C_ACCENT));
+                liveB1ScanBtn.setTextColor(C_ACCENT);
+            } else if (b1BleNfc.isConnecting()) {
+                liveB1ScanBtn.setText("連線中…");
                 liveB1ScanBtn.setBackground(roundBg(C_ORANGE, 8, C_ORANGE));
                 liveB1ScanBtn.setTextColor(Color.WHITE);
             } else {
@@ -367,16 +397,24 @@ public class ClientMainActivity extends Activity {
         if (liveB1StatusTv != null) {
             if (b1BleNfc.isPolling()) {
                 String n = !b1BleNfc.getConnectedName().isEmpty() ? b1BleNfc.getConnectedName() : "B1";
-                liveB1StatusTv.setText("請將會眾名牌貼近 " + n + " 感應區…");
+                liveB1StatusTv.setText("● " + n + " 自動感應中（直接放上名牌即可）");
+                liveB1StatusTv.setTextColor(C_ACCENT);
+            } else if (b1BleNfc.isConnecting()) {
+                liveB1StatusTv.setText("正在連線 " + (!b1NfcName.isEmpty() ? b1NfcName : "B1") + "…");
                 liveB1StatusTv.setTextColor(C_ORANGE);
             } else if (b1BleNfc.isConnected()) {
-                liveB1StatusTv.setText("B1 感應器：" + b1BleNfc.getConnectedName() + "（已連線）");
-                liveB1StatusTv.setTextColor(C_ACCENT);
+                if (!b1BleNfc.isAutoListenEnabled()) {
+                    liveB1StatusTv.setText("已暫停 " + b1BleNfc.getConnectedName() + " 自動感應");
+                    liveB1StatusTv.setTextColor(C_MUTED);
+                } else {
+                    liveB1StatusTv.setText("已連線 " + b1BleNfc.getConnectedName() + "（清空或結帳後自動續掃）");
+                    liveB1StatusTv.setTextColor(C_MUTED);
+                }
             } else if (!b1NfcName.isEmpty()) {
-                liveB1StatusTv.setText("上次感應器：" + b1NfcName + "（點「B1 感應」自動重連）");
+                liveB1StatusTv.setText("上次感應器：" + b1NfcName + "（點「B1 感應」重連）");
                 liveB1StatusTv.setTextColor(C_MUTED);
             } else {
-                liveB1StatusTv.setText("無 NFC 平板／手機可透過 B1 藍牙感應名牌");
+                liveB1StatusTv.setText("無 NFC 平板／手機可連線 B1 自動感應名牌");
                 liveB1StatusTv.setTextColor(C_MUTED);
             }
         }
@@ -407,7 +445,11 @@ public class ClientMainActivity extends Activity {
             btnUse.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     if (b1NfcPickerDialog != null) b1NfcPickerDialog.dismiss();
-                    b1BleNfc.connect(d.address, d.name, true);
+                    b1BleNfc.setAutoListenEnabled(true);
+                    sp.edit().putBoolean("b1_ble_nfc_auto_listen", true).apply();
+                    b1BleNfc.clearLiftOffHold();
+                    b1BleNfc.connect(d.address, d.name);
+                    syncB1NfcContext();
                 }
             });
             row.addView(btnUse);
@@ -480,11 +522,23 @@ public class ClientMainActivity extends Activity {
         withLocalBtPermission(new Runnable() {
             @Override public void run() {
                 if (b1BleNfc.isPolling()) {
-                    b1BleNfc.stopPollingBadge();
-                } else if (b1BleNfc.isConnected()) {
-                    b1BleNfc.startPollingBadge(15000L);
+                    b1BleNfc.setAutoListenEnabled(false);
+                    sp.edit().putBoolean("b1_ble_nfc_auto_listen", false).apply();
+                    toast("已暫停 B1 自動感應（再按一下恢復）");
+                    return;
+                }
+                b1BleNfc.clearLiftOffHold();
+                b1BleNfc.setAutoListenEnabled(true);
+                sp.edit().putBoolean("b1_ble_nfc_auto_listen", true).apply();
+                if (!badgeUid.isEmpty() && liveBadgeEditInDialog != null) {
+                    badgeUid = "";
+                    liveBadgeEditInDialog.setText("");
+                }
+                if (b1BleNfc.isConnected()) {
+                    syncB1NfcContext();
                 } else if (!b1NfcAddr.isEmpty()) {
-                    b1BleNfc.connect(b1NfcAddr, b1NfcName, true);
+                    b1BleNfc.connect(b1NfcAddr, b1NfcName);
+                    syncB1NfcContext();
                 } else {
                     showB1NfcPickerDialog();
                 }
@@ -1556,8 +1610,10 @@ public class ClientMainActivity extends Activity {
     private void clearCart() {
         couponCheckSeq++;
         cart.clear();
+        String prevBadge = badgeUid;
         couponCode = ""; couponLabel = ""; couponDiscount = 0;
         cashPaidText = ""; paymentRef = ""; orderNote = ""; badgeUid = "";
+        if (b1BleNfc != null) b1BleNfc.markBadgeConsumed(prevBadge);
         activeClientOrderId = "";
         checkoutOutcomeUncertain = false;
         if (authenticated) renderMainScreen();
@@ -1611,6 +1667,13 @@ public class ClientMainActivity extends Activity {
     private void renderMainScreen() {
         if (isUiDead()) return;
         discoveredHostsContainer = null;
+        if (activeTab != TAB_CHECKOUT) {
+            liveBadgeEditInDialog = null;
+            liveBadgeTextInDialog = null;
+            liveB1ScanBtn = null;
+            liveB1StatusTv = null;
+            syncB1NfcContext();
+        }
         if (activeTab == TAB_CHECKOUT && checkoutScrollView != null) {
             checkoutScrollY = checkoutScrollView.getScrollY();
         }
@@ -1998,6 +2061,7 @@ public class ClientMainActivity extends Activity {
                 if (!submittingCheckout) onTapB1ScanBadge();
             }
         });
+        syncB1NfcContext();
         refreshB1BadgeUi();
 
         final Runnable updateInlineBadge = new Runnable() {
@@ -2027,6 +2091,8 @@ public class ClientMainActivity extends Activity {
                     liveBadgeTextInDialog.setTextColor(C_MUTED);
                     liveBadgeTextInDialog.setBackground(roundBg(C_BG, 8, C_BORDER));
                 }
+                syncB1NfcContext();
+                refreshB1BadgeUi();
             }
         };
         updateInlineBadge.run();

@@ -30,6 +30,8 @@ struct CheckoutView: View {
             }
         }
         .background(Color(.systemGroupedBackground))
+        .onAppear { store.setCheckoutVisible(true) }
+        .onDisappear { store.setCheckoutVisible(false) }
         .alert("新增自訂商品（其他）", isPresented: $showCustomItemAlert) {
             TextField("品名（例如：加購紙袋）", text: $customItemName)
             TextField("單價（整數）", text: $customItemPrice)
@@ -423,21 +425,28 @@ struct CartCheckoutCardsContent: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
 
                 Button {
-                    store.tapScanBadgeViaB1()
+                    if store.b1NfcIsPolling {
+                        store.toggleB1NfcAutoListen()
+                    } else {
+                        store.tapScanBadgeViaB1()
+                    }
                 } label: {
                     if store.b1NfcIsPolling {
                         HStack(spacing: 5) {
                             ProgressView().controlSize(.mini).tint(.white)
-                            Text("貼近 B1")
+                            Text("待命中")
                                 .font(.subheadline.weight(.semibold))
                         }
+                    } else if store.b1NfcConnectedName != nil && !store.badgeUid.isEmpty {
+                        Label("重刷", systemImage: "arrow.clockwise")
+                            .font(.subheadline.weight(.semibold))
                     } else {
                         Label("B1 感應", systemImage: "dot.radiowaves.left.and.right")
                             .font(.subheadline.weight(.semibold))
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(store.b1NfcIsPolling ? .orange : (store.cartRequiresBadge && !store.isBadgeFormatValid ? .orange : .accentColor))
+                .tint(store.b1NfcIsPolling ? Color.accentColor : (store.cartRequiresBadge && !store.isBadgeFormatValid ? .orange : .accentColor))
 
                 if NFCBadgeReader.isAvailable {
                     Button {
@@ -453,16 +462,30 @@ struct CartCheckoutCardsContent: View {
 
             HStack(spacing: 8) {
                 if let b1Name = store.b1NfcConnectedName {
-                    Text(store.b1NfcIsPolling ? "請將會眾名牌貼近 \(b1Name) 感應區…" : "已連線感應器：\(b1Name)")
-                        .font(.caption)
-                        .foregroundStyle(store.b1NfcIsPolling ? .orange : .secondary)
+                    if store.b1NfcIsPolling {
+                        Text("● \(b1Name) 自動感應中（直接放上名牌即可）")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                    } else if !store.b1NfcAutoListen {
+                        Text("已暫停 \(b1Name) 自動感應")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("已連線 \(b1Name)（清空名牌或結帳後自動續掃）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
+                    Button(store.b1NfcAutoListen ? "暫停" : "開啟") {
+                        store.toggleB1NfcAutoListen()
+                    }
+                    .font(.caption.weight(.medium))
                     Button("切換") {
                         store.openB1NfcPicker()
                     }
                     .font(.caption.weight(.medium))
                 } else {
-                    Text("免付費開發者帳號可用 B1 藍牙感應名牌")
+                    Text("免付費開發者帳號可用 B1 藍牙自動感應名牌")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
