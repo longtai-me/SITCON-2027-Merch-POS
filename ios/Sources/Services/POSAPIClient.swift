@@ -224,6 +224,9 @@ final class POSAPIClient {
             } catch let err as POSAPIError {
                 throw err
             } catch let urlErr as URLError {
+                if Task.isCancelled {
+                    throw CancellationError()
+                }
                 if urlErr.code == .cancelled
                     || urlErr.code == .serverCertificateUntrusted
                     || urlErr.code == .secureConnectionFailed {

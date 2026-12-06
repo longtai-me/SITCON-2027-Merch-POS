@@ -2112,10 +2112,17 @@ dialog::backdrop {
   }
 
   /* ---------- Auth Flow ---------- */
+  function closeAllModals() {
+    clearStubTimer();
+    document.querySelectorAll('dialog[open]').forEach((d) => {
+      try { d.close(); } catch (_) {}
+    });
+  }
   function showOnly(id) {
     ['scr-pin', 'scr-login', 'app-shell'].forEach((k) => $(k).classList.toggle('hidden', k !== id));
   }
   function showPinGate() {
+    closeAllModals();
     stopLoginPolling();
     stopLiveSync();
     showOnly('scr-pin');
@@ -2124,6 +2131,7 @@ dialog::backdrop {
     setTimeout(() => $('pin-input').focus(), 50);
   }
   function clearSession(startLogin = true) {
+    closeAllModals();
     stopLiveSync();
     state.staff = null;
     if (startLogin) startNb55Login();
@@ -2139,17 +2147,23 @@ dialog::backdrop {
     $('login-err').textContent = '';
     $('login-state-text').textContent = '取得驗證碼中…';
 
-    const { data } = await api('/api/web-login/request', { method: 'POST', json: {} });
-    if (!data.ok) {
-      if (data.needPin) return;
-      $('login-err').textContent = data.error || '無法取得驗證碼';
+    try {
+      const { data } = await api('/api/web-login/request', { method: 'POST', json: {} });
+      if (!data.ok) {
+        if (data.needPin) return;
+        $('login-err').textContent = data.error || '無法取得驗證碼';
+        $('login-state-text').textContent = '連線失敗';
+        return;
+      }
+      state.loginReqId = data.reqId;
+      $('login-code').textContent = data.code || '----';
+      $('login-state-text').textContent = '等待 NB55 核准中…';
+      stopLoginPolling();
+      state.loginTimer = setInterval(pollNb55Login, 1200);
+    } catch (_) {
+      $('login-err').textContent = '無法連線至 NB55 主機';
       $('login-state-text').textContent = '連線失敗';
-      return;
     }
-    state.loginReqId = data.reqId;
-    $('login-code').textContent = data.code || '----';
-    $('login-state-text').textContent = '等待 NB55 核准中…';
-    state.loginTimer = setInterval(pollNb55Login, 1200);
   }
 
   async function pollNb55Login() {
@@ -2500,7 +2514,7 @@ dialog::backdrop {
 
     grid.querySelectorAll('.merch-tile').forEach((tile) => {
       tile.addEventListener('click', (e) => {
-        if (e.target.closest('.step-btn')) return;
+        if (e.target.closest('.stepper')) return;
         const it = cat.items[Number(tile.dataset.tileIdx)];
         if (it) adjustItem(it, 1);
       });
@@ -2787,6 +2801,8 @@ dialog::backdrop {
           if (catItem) break;
         }
         if (catItem) { adjustItem(catItem, 1); return; }
+        if (l.cat !== '其他') { toast(`${l.name} 已下架，無法加量`, true); return; }
+        if (l.qty >= 999) { toast('單項數量上限為 999 件', true); return; }
         l.qty += 1;
         onCartChanged();
       });

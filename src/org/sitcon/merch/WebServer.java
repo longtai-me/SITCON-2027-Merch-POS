@@ -72,10 +72,10 @@ public class WebServer {
     ));
 
     private final AppCore core;
-    private ServerSocket serverSocket;
-    private ExecutorService pool;
-    private java.util.concurrent.ScheduledExecutorService tlsWatchdog;
-    private Thread acceptThread;
+    private volatile ServerSocket serverSocket;
+    private volatile ExecutorService pool;
+    private volatile java.util.concurrent.ScheduledExecutorService tlsWatchdog;
+    private volatile Thread acceptThread;
     private volatile boolean running;
     private volatile boolean tlsActive;
     private volatile int port;

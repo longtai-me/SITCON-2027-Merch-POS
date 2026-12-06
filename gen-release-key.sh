@@ -15,13 +15,15 @@ umask 077
 printf '%s\n' "$PASS" > "$PASS_FILE"
 chmod 600 "$PASS_FILE"
 
+export SITCON_KS_PASS="$PASS"
 keytool -genkeypair -v \
   -keystore "$KS" \
   -alias sitcon2027 \
   -keyalg RSA -keysize 4096 \
   -validity 3650 \
-  -storepass "$PASS" -keypass "$PASS" \
+  -storepass:env SITCON_KS_PASS -keypass:env SITCON_KS_PASS \
   -dname "CN=SITCON 2027 Merch POS, OU=SITCON, O=SITCON, L=Taipei, C=TW"
+unset SITCON_KS_PASS
 
 chmod 600 "$KS"
 echo "已產生正式金鑰：$KS（密碼保存於 $PASS_FILE，權限 600）"

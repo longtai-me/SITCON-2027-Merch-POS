@@ -65,13 +65,19 @@ final class POSStore: ObservableObject {
     // MARK: - Checkout State
     @Published var cart: [CartLine] = []
     @Published var selectedCategory: String = ""
-    @Published var paymentMethod: String = "現金"
-    @Published var cashPaidText: String = ""
+    @Published var paymentMethod: String = "現金" {
+        didSet { if oldValue != paymentMethod { invalidateActiveOrderId() } }
+    }
+    @Published var cashPaidText: String = "" {
+        didSet { if oldValue != cashPaidText { invalidateActiveOrderId() } }
+    }
     @Published var paymentRef: String = ""
     @Published var orderNote: String = ""
     @Published var badgeUid: String = ""
     @Published var couponInput: String = ""
-    @Published var appliedCoupon: CouponCheckResponse?
+    @Published var appliedCoupon: CouponCheckResponse? {
+        didSet { if oldValue?.code != appliedCoupon?.code || oldValue?.discount != appliedCoupon?.discount { invalidateActiveOrderId() } }
+    }
     @Published var isSubmittingCheckout = false
     @Published var pendingStubOrder: POSOrder?
     private var activeClientOrderId: String = ""

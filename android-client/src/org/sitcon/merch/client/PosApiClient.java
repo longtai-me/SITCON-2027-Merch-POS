@@ -299,14 +299,26 @@ public class PosApiClient {
         }
     }
 
+    private static final int MAX_RESP_BYTES = 16 * 1024 * 1024; // 16 MB OOM guard
+
     private static byte[] readAllBytes(InputStream is) throws IOException {
         if (is == null) return new byte[0];
         ByteArrayOutputStream bo = new ByteArrayOutputStream(1024);
         byte[] buf = new byte[4096];
+        int total = 0;
         int n;
-        while ((n = is.read(buf)) >= 0) bo.write(buf, 0, n);
-        is.close();
-        return bo.toByteArray();
+        try {
+            while ((n = is.read(buf)) >= 0) {
+                total += n;
+                if (total > MAX_RESP_BYTES) {
+                    throw new IOException("伺服器回應超過 16 MB 上限");
+                }
+                bo.write(buf, 0, n);
+            }
+            return bo.toByteArray();
+        } finally {
+            try { is.close(); } catch (Exception ignored) {}
+        }
     }
 
     // ---------- Public API Endpoints ----------

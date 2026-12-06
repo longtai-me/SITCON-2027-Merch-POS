@@ -425,7 +425,8 @@ public class ClientMainActivity extends Activity {
     }
 
     private boolean isTabletWide() {
-        return screenWidthDp() >= 720;
+        Configuration cfg = getResources().getConfiguration();
+        return cfg.screenWidthDp >= 720 && cfg.smallestScreenWidthDp >= 580;
     }
 
     private int productGridColumns() {
@@ -3442,7 +3443,8 @@ public class ClientMainActivity extends Activity {
     // ---------- Tab 3: Settings ----------
 
     private void buildSettingsTab(LinearLayout parent) {
-        final boolean twoColSettings = screenWidthDp() >= 900;
+        final boolean adm = isAdmin() && infoJson != null;
+        final boolean twoColSettings = adm && screenWidthDp() >= 900 && isTabletWide();
         LinearLayout body = makeCenteredScrollBody(parent, twoColSettings ? 1180 : 760, 14, 12, 24);
         final LinearLayout leftCol;
         final LinearLayout rightCol;
@@ -3463,7 +3465,6 @@ public class ClientMainActivity extends Activity {
             rightCol = body;
         }
 
-        final boolean adm = isAdmin() && infoJson != null;
         JSONObject pObj = infoJson != null ? infoJson.optJSONObject("printer") : null;
 
         // 1. 印表機與濃度（對齊 NB55 順序 #1）
@@ -4022,23 +4023,33 @@ public class ClientMainActivity extends Activity {
         slp.topMargin = dp(4);
         btnSaveAll.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
+                final String snapPrefix = etPrefix.getText().toString().trim();
+                final String snapNb55 = etNb55Term.getText().toString().trim();
+                final String snapFooter = etFooterRef[0] != null ? etFooterRef[0].getText().toString() : infoJson.optString("footer", "");
+                final String snapShifts = etShifts.getText().toString();
+                final String snapCoupons = etCoupons.getText().toString();
+                final String snapCatalog = etCatalog.getText().toString();
+                final String snapStaff = etStaff.getText().toString();
+                final boolean snapStub = stubState[0];
+                final boolean snapWm = wmState[0];
                 toast("儲存設定中…");
                 netExec.execute(new Runnable() {
                     @Override public void run() {
                         try {
                             JSONObject payload = new JSONObject()
-                                    .put("prefix", etPrefix.getText().toString().trim())
-                                    .put("nb55Terminal", etNb55Term.getText().toString().trim())
-                                    .put("footer", etFooterRef[0] != null ? etFooterRef[0].getText().toString() : infoJson.optString("footer", ""))
-                                    .put("shiftsRaw", etShifts.getText().toString())
-                                    .put("coupons", etCoupons.getText().toString())
-                                    .put("catalog", etCatalog.getText().toString())
-                                    .put("staffRaw", etStaff.getText().toString())
-                                    .put("stub", stubState[0])
-                                    .put("testWatermark", wmState[0]);
+                                    .put("prefix", snapPrefix)
+                                    .put("nb55Terminal", snapNb55)
+                                    .put("footer", snapFooter)
+                                    .put("shiftsRaw", snapShifts)
+                                    .put("coupons", snapCoupons)
+                                    .put("catalog", snapCatalog)
+                                    .put("staffRaw", snapStaff)
+                                    .put("stub", snapStub)
+                                    .put("testWatermark", snapWm);
                             final JSONObject res = api.saveSettings(payload);
                             ui.post(new Runnable() {
                                 @Override public void run() {
+                                    if (isUiDead()) return;
                                     if (!res.optBoolean("ok", false)) { toast(res.optString("error", "儲存失敗")); return; }
                                     if (res.has("info")) applyInfo(res.optJSONObject("info"));
                                     toast(res.optString("message", "已儲存全部設定"));
