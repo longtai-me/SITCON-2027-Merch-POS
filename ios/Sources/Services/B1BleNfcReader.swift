@@ -57,6 +57,8 @@ final class B1BleNfcReader: NSObject {
     private(set) var isPrinting = false
     private var writeWaiter: CheckedContinuation<Void, Error>?
     private var readyWaiter: CheckedContinuation<Void, Error>?
+    /// Density already sent on this BLE connection (B1 keeps it until power-off); resent after reconnect.
+    private var sentDensity: Int?
     private var statusWaiter: CheckedContinuation<UInt8?, Never>?
 
     private(set) var isScanningDevices = false
@@ -317,16 +319,15 @@ final class B1BleNfcReader: NSObject {
             syncPollingState()
             onStateChanged?()
         }
-        try? await Task.sleep(nanoseconds: 150_000_000) // let an in-flight badge poll reply land
+        // One status query only (a late badge-poll reply is ≥ 7 bytes, so it can't be mistaken for it).
+        // The B1 reports "offline" (bit 3) for no paper and for an open lid alike; DLE EOT 4 misses no-paper.
         guard let s1 = await queryStatus(1, timeout: 1.5) else { throw B1BlePrintError.noReply }
         if (s1 & 0x93) == 0x12 && (s1 & 0x08) != 0 { throw B1BlePrintError.offline }
-        if let s4 = await queryStatus(4, timeout: 1.0), (s4 & 0x93) == 0x12 && (s4 & 0x60) == 0x60 {
-            throw B1BlePrintError.paperOut
-        }
-        if let d = density {
+        if let d = density, sentDensity != d {
             let v = UInt8(max(1, min(5, d)))
             try await writeAll(Data([0x55, 0x55, 0x21, 0x01, v, 0x21 ^ 0x01 ^ v, 0xAA, 0xAA]))
-            try? await Task.sleep(nanoseconds: 150_000_000)
+            try? await Task.sleep(nanoseconds: 150_000_000) // stock handler must apply it before the job starts
+            sentDensity = d
         }
         let segs = Self.splitEscPosSegments(payload)
         var sinceAck = 0
@@ -351,7 +352,6 @@ final class B1BleNfcReader: NSObject {
         isPrinting = true
         stopPollingInternal()
         defer { isPrinting = false; syncPollingState(); onStateChanged?() }
-        try? await Task.sleep(nanoseconds: 150_000_000)
         try await writeAll(Data([0x1B, 0x42, 0x01, 0x01]))
         guard await queryStatus(1, timeout: 2.0) != nil else { throw B1BlePrintError.noReply }
     }
@@ -422,6 +422,7 @@ final class B1BleNfcReader: NSObject {
     }
 
     private func failPrintWaiters(_ err: Error) {
+        sentDensity = nil
         writeWaiter?.resume(throwing: err)
         writeWaiter = nil
         readyWaiter?.resume(throwing: err)

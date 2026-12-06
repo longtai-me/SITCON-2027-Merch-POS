@@ -2758,6 +2758,7 @@ dialog::backdrop {
     printing: false,
     statusWaiter: null,
     chunk: 160,
+    sentDensity: null,
     jobChain: Promise.resolve()
   };
 
@@ -2940,6 +2941,7 @@ dialog::backdrop {
   function onB1GattDisconnected(ev) {
     if (ev && ev.target && ev.target !== b1Nfc.device) return;
     if (b1Nfc.statusWaiter) { const w = b1Nfc.statusWaiter; b1Nfc.statusWaiter = null; w(null); }
+    b1Nfc.sentDensity = null;
     stopB1NfcPoll();
     b1Nfc.char = null;
     updateB1NfcUi();
@@ -3090,8 +3092,7 @@ dialog::backdrop {
       b1Nfc.printing = true;
       stopB1NfcPoll();
       try {
-        await new Promise((r) => setTimeout(r, 150)); // 等正在途中的名牌輪詢回覆
-        return await fn();
+        return await fn(); // 晚到的名牌輪詢回覆至少 7 bytes，不會被當成 1 byte 狀態回覆
       } finally {
         b1Nfc.printing = false;
         syncB1NfcListenContext();
@@ -3102,15 +3103,17 @@ dialog::backdrop {
   }
 
   async function b1BlePrintBytes(payload) {
+    // 只查一次狀態：B1 缺紙與上蓋開啟都回報「離線」（DLE EOT 4 偵測不到缺紙）
     const s1 = await b1BleStatus(1, 1500);
     if (s1 === null) throw new Error('B1 沒有回應狀態查詢（請確認為支援 BLE 出單的新版 receipt 韌體）');
     if ((s1 & 0x93) === 0x12 && (s1 & 0x08)) throw new Error('B1 未就緒：請確認已裝紙、上蓋已蓋好');
-    const s4 = await b1BleStatus(4, 1000);
-    if (s4 !== null && (s4 & 0x93) === 0x12 && (s4 & 0x60) === 0x60) throw new Error('B1 缺紙，請裝入 58mm 感熱紙');
     const p = (state.info && state.info.printer) || {};
     const d = Math.max(1, Math.min(5, parseInt(p.density, 10) || 3));
-    await b1BleWrite(new Uint8Array([0x55, 0x55, 0x21, 0x01, d, 0x21 ^ 0x01 ^ d, 0xAA, 0xAA]));
-    await new Promise((r) => setTimeout(r, 150));
+    if (b1Nfc.sentDensity !== d) { // 同一條連線只在濃度改變時重送（B1 關機前會記住）
+      await b1BleWrite(new Uint8Array([0x55, 0x55, 0x21, 0x01, d, 0x21 ^ 0x01 ^ d, 0xAA, 0xAA]));
+      await new Promise((r) => setTimeout(r, 150));
+      b1Nfc.sentDensity = d;
+    }
     // B1 的 BLE 沒有上層流量控制：約每 4 KB（點陣帶邊界）等一次 DLE EOT 回覆；實機 20 KB 收據約 2 秒、無遺漏
     const segs = splitEscPosSegments(payload);
     let sinceAck = 0;
