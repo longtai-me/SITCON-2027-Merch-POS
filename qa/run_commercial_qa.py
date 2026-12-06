@@ -133,7 +133,7 @@ def main() -> None:
     )
     kv = dict(line.split("=", 1) for line in unit_out.strip().splitlines() if "=" in line)
     assert kv.get("UNIT_QA") == "PASS", f"Unit QA failed:\n{unit_out}"
-    record("QA-BIZ-01", "Core & Crypto", "雙層憑證約束、IPv4/IPv6 CIDR 與業務不變量單元測試", "cA=FALSE / KeyUsage / /0 拒絕 / 標籤白名單全數通過")
+    record("QA-BIZ-01", "Core & Crypto", "雙層憑證約束、IPv4/IPv6 CIDR、綁卡／匯入／批次去重行為單元測試", "cA=FALSE / CIDR /0 拒絕 / 7 組綁卡守門 / CSV 回滾撤銷 / 批次去重與 409 行為測試全過")
 
     test_key = "sitcon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     vecs = [
@@ -354,15 +354,17 @@ def main() -> None:
     cmj = read_text("android-client/src/org/sitcon/merch/client/ClientMainActivity.java")
     lbtj = read_text("android-client/src/org/sitcon/merch/client/LocalBtPrinter.java")
     ios_store = read_text("ios/Sources/Services/POSStore.swift")
-    assert "nextAdminCards < 1" in ac and "此卡為最後一位管理員的卡片，無法轉綁給他人" in ac
-    assert "同一批次不可重複調整相同商品" in ac and "autoBackupInFlight" in ac and "paidMatch" in ac
-    assert "dbExec" in ma and "allowedList.contains(latest.sid)" in ma
-    assert "lastPrintNote" in prj and "connectWatchdog" in btj and "connectSocketWithTimeout" in btj
+    assert "validateBindAdminGuard" in ac and "validateStaffImportAdminInvariant" in ac and "collectStaffSidsToRevoke" in ac
+    assert "validateAndPlanAdjustBatch" in ac and "同一批次不可重複調整相同商品" in ac
+    assert "autoBackupInFlight" in ac and "autoBackupPending" in ac and "paidMatch" in ac
+    assert "dbExec" in ma and "checkoutInFlight" in ma and "setCheckoutInFlight" in ma and "allowedList.contains(latest.sid)" in ma
+    assert "lastPrintNote" in prj and "connectWatchdog" in btj and "connectSocketWithTimeout" in btj and "disconnectRequested" in btj
+    assert "public synchronized void disconnect()" not in btj
     assert "measureOnly" in rrj and "drawDocOps" in rrj
     assert "無法確認結帳結果" in cmj and "checkoutOutcomeUncertain" in cmj
     assert "createRfcommSocketToServiceRecord" in lbtj and "pendingDisconnect" in lbtj and "connectWatchdog" in lbtj
     assert "無法確認結帳結果" in ios_store
-    record("QA-SEC-04", "Security & Reliability", "第四輪深審修復（綁卡防降級、批次去重、離鎖備份、雙端逾時提示與藍牙安全）", "8 項跨主機／Android／iOS 修復全數命中驗證")
+    record("QA-SEC-04", "Security & Reliability", "第四輪深審與複查修復（綁卡／CSV 守門、入帳防重複、批次去重、離鎖備份與非阻塞藍牙）", "跨主機／Android／iOS 全數命中驗證並通過 JVM 行為單元測試")
 
     # =========================================================================
     # SUITE 5: Frontend Syntax, SDK Syntax & Commercial Documentation QA

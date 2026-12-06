@@ -110,7 +110,7 @@ public class Printer {
     public synchronized void unbind() {
         if (!bound) return;
         bound = false;
-        try { if (bt != null) bt.disconnect(); } catch (Exception ignored) {}
+        try { if (bt != null) bt.forceDisconnect(); } catch (Exception ignored) {}
         try { if (appCtx != null) appCtx.unbindService(conn); } catch (Exception ignored) {}
         binder = null;
     }

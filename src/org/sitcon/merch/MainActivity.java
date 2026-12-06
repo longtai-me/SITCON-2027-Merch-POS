@@ -124,6 +124,7 @@ public class MainActivity extends Activity {
     String appliedCouponLabel = "";
     int appliedDiscount = 0;
     String pendingAttendeeBadgeUid = "";
+    boolean checkoutInFlight = false;
 
     LinearLayout chipRow, itemList, cashBox, transferBox;
     EditText etCoupon, etPaid, etTransferAcct, etNote;
@@ -493,6 +494,7 @@ public class MainActivity extends Activity {
     }
 
     void show(int idx) {
+        if (checkoutInFlight) { toast("結帳入帳中，請稍候…"); return; }
         curTab = idx;
         refreshHeaderShift();
         webHostCardRefresher = null;
@@ -530,6 +532,10 @@ public class MainActivity extends Activity {
     }
 
     void onCheckoutAttendeeCard(String uid) {
+        if (checkoutInFlight) {
+            toast("結帳入帳中，請稍候再感應名牌");
+            return;
+        }
         if (core.staffByCardUid(uid) != null) {
             toast("⚠ 此卡片為工作人員名牌，請勿作為會眾名牌感應");
             return;
@@ -1101,6 +1107,7 @@ public class MainActivity extends Activity {
         btnClearCart.setPadding(dp(12), 0, dp(12), 0);
         btnClearCart.setVisibility(View.GONE);
         btnClearCart.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            if (checkoutInFlight) return;
             qty.clear(); extras.clear();
             appliedCouponCode = ""; appliedCouponLabel = ""; appliedDiscount = 0;
             pendingAttendeeBadgeUid = "";
@@ -1280,6 +1287,7 @@ public class MainActivity extends Activity {
 
         if (!soldOut) {
             tapArea.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                if (checkoutInFlight) return;
                 int cur = extra ? it.qty : getQty(it);
                 if (rem >= 0 && cur + 1 > rem) { toast(it.name + " 庫存僅剩 " + rem); return; }
                 if (extra) it.qty++; else qty.put(it.key(), cur + 1);
@@ -1299,6 +1307,7 @@ public class MainActivity extends Activity {
             minus.setGravity(Gravity.CENTER);
             minus.setPadding(0, dp(6), 0, dp(6));
             minus.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                if (checkoutInFlight) return;
                 if (extra) {
                     it.qty--;
                     if (it.qty <= 0) extras.remove(it);
@@ -1319,6 +1328,7 @@ public class MainActivity extends Activity {
             plus.setPadding(0, dp(6), 0, dp(6));
             if (!soldOut) {
                 plus.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                    if (checkoutInFlight) return;
                     int cur = extra ? it.qty : getQty(it);
                     if (rem >= 0 && cur + 1 > rem) { toast(it.name + " 庫存僅剩 " + rem); return; }
                     if (extra) it.qty++; else qty.put(it.key(), cur + 1);
@@ -1338,6 +1348,7 @@ public class MainActivity extends Activity {
     int getQty(Db.Line it) { Integer n = qty.get(it.key()); return n == null ? 0 : n; }
 
     void addExtraDialog() {
+        if (checkoutInFlight) { toast("結帳入帳中，請稍候…"); return; }
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(8), dp(20), 0);
@@ -1444,13 +1455,31 @@ public class MainActivity extends Activity {
         }
         if (btnCheckout != null) {
             boolean empty = ls.isEmpty();
-            btnCheckout.setBackground(round(empty ? BORDER_STRONG : INK, 12, 0));
-            btnCheckout.setTextColor(empty ? INK3 : Color.WHITE);
+            btnCheckout.setEnabled(!checkoutInFlight);
+            btnCheckout.setText(checkoutInFlight ? "入帳中…" : "結帳並列印");
+            btnCheckout.setBackground(round((empty || checkoutInFlight) ? BORDER_STRONG : INK, 12, 0));
+            btnCheckout.setTextColor((empty || checkoutInFlight) ? INK3 : Color.WHITE);
         }
         if (btnClearCart != null) {
+            btnClearCart.setEnabled(!checkoutInFlight);
             btnClearCart.setVisibility(ls.isEmpty() ? View.GONE : View.VISIBLE);
         }
         updateChangeDisplay();
+    }
+
+    void setCheckoutInFlight(boolean busy) {
+        checkoutInFlight = busy;
+        if (btnCheckout != null) {
+            btnCheckout.setEnabled(!busy);
+            btnCheckout.setText(busy ? "入帳中…" : "結帳並列印");
+        }
+        if (btnClearCart != null) btnClearCart.setEnabled(!busy);
+        if (btnClearBadge != null) btnClearBadge.setEnabled(!busy);
+        if (etCoupon != null) etCoupon.setEnabled(!busy);
+        if (etPaid != null) etPaid.setEnabled(!busy);
+        if (etTransferAcct != null) etTransferAcct.setEnabled(!busy);
+        if (etNote != null) etNote.setEnabled(!busy);
+        updateTotals();
     }
 
     void updateChangeDisplay() {
@@ -1474,6 +1503,7 @@ public class MainActivity extends Activity {
     }
 
     void confirmCheckout() {
+        if (checkoutInFlight) { toast("結帳入帳中，請稍候…"); return; }
         final List<Db.Line> lines = currentLines();
         if (lines.isEmpty()) { toast("請選擇紀念品項目"); return; }
 
@@ -1535,8 +1565,9 @@ public class MainActivity extends Activity {
                 .setPositiveButton("確認並列印", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int w) {
                         if (currentStaff == null) { toast("已逾時鎖定，請重新感應卡片登入"); return; }
-                        if (submitted[0]) return;
+                        if (checkoutInFlight || submitted[0]) return;
                         submitted[0] = true;
+                        setCheckoutInFlight(true);
                         final int paidArg = "現金".equals(methodSnap) && etPaid.getText().toString().trim().length() > 0 ? finalPaid : 0;
                         final String noteSnap = etNote.getText().toString().trim();
                         final String actorSnap = staffName();
@@ -1552,6 +1583,7 @@ public class MainActivity extends Activity {
                                             shiftSnap, termSnap, transferAcct);
                                     runOnUiThread(new Runnable() {
                                         @Override public void run() {
+                                            setCheckoutInFlight(false);
                                             if (isFinishing() || isDestroyed()) return;
                                             reloadCatalogAndStock();
                                             clearCheckoutForm();
@@ -1562,6 +1594,7 @@ public class MainActivity extends Activity {
                                     runOnUiThread(new Runnable() {
                                         @Override public void run() {
                                             submitted[0] = false;
+                                            setCheckoutInFlight(false);
                                             if (isFinishing() || isDestroyed()) return;
                                             toast(e.getMessage() != null ? e.getMessage() : "結帳失敗");
                                             reloadCatalogAndStock();

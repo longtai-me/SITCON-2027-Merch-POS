@@ -311,6 +311,7 @@ public class AppCore {
             new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
     private int ordersSinceAutoBackup = 0;
     private final java.util.concurrent.atomic.AtomicBoolean autoBackupInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicBoolean autoBackupPending = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final int AUTO_BACKUP_ORDER_INTERVAL = 10;
     private static final long AUTO_BACKUP_TIME_INTERVAL_MS = 15 * 60 * 1000L;
     private static final int AUTO_BACKUP_MAX_FILES = 10;
@@ -651,6 +652,49 @@ public class AppCore {
         bindStaffCard(sid, name, rawUid, role);
     }
 
+    /** 驗證綁卡／角色變更後不會使已綁卡管理員歸零，也不會搶走最後一位管理員的卡片。 */
+    static int validateBindAdminGuard(int adminCards, boolean targetWasBoundAdmin,
+                                      boolean cardHeldByOtherAdmin, String finalRole) {
+        int nextAdminCards = adminCards
+                - (targetWasBoundAdmin ? 1 : 0)
+                - (cardHeldByOtherAdmin ? 1 : 0)
+                + (Db.ROLE_ADMIN.equals(finalRole) ? 1 : 0);
+        if (cardHeldByOtherAdmin && adminCards <= 1) {
+            throw new IllegalStateException("此卡為最後一位管理員的卡片，無法轉綁給他人（請先新增備用管理員卡）");
+        }
+        if (nextAdminCards < 1) {
+            throw new IllegalStateException("至少需保留 1 位已綁 NFC 卡的管理員，無法降級或轉綁最後管理員卡");
+        }
+        return nextAdminCards;
+    }
+
+    /** 驗證批次人員匯入／還原交易提交前仍保有至少一位已綁 NFC 卡的管理員。 */
+    static void validateStaffImportAdminInvariant(int boundCardCount, int adminCardCount) {
+        if (boundCardCount > 0 && adminCardCount == 0) {
+            throw new IllegalStateException("匯入失敗：至少需保留 1 位已綁 NFC 卡的管理員，已自動回滾（請檢查角色欄或卡號欄）");
+        }
+    }
+
+    /** 計算人員名單批次異動後，哪些人員被降級或卡片遺失／遭轉綁而須即時撤銷既有網頁 Session。 */
+    static Set<String> collectStaffSidsToRevoke(Map<String, Db.Staff> beforeBySid, Map<String, Db.Staff> afterBySid) {
+        Set<String> revoke = new LinkedHashSet<String>();
+        if (beforeBySid == null) return revoke;
+        for (Map.Entry<String, Db.Staff> en : beforeBySid.entrySet()) {
+            String sid = en.getKey();
+            Db.Staff prev = en.getValue();
+            if (prev == null) continue;
+            Db.Staff cur = afterBySid == null ? null : afterBySid.get(sid);
+            boolean demoted = prev.isAdmin() && (cur == null || !cur.isAdmin());
+            String prevCard = prev.card == null ? "" : prev.card.trim();
+            String curCard = (cur == null || cur.card == null) ? "" : cur.card.trim();
+            boolean cardLostOrChanged = prevCard.length() > 0 && !prevCard.equals(curCard);
+            if (demoted || cardLostOrChanged) {
+                revoke.add(sid);
+            }
+        }
+        return revoke;
+    }
+
     public void bindStaffCard(String sidRaw, String name, String rawUid, String role) {
         String sid = sidRaw == null ? "" : sidRaw.trim().toUpperCase(Locale.US);
         if (sid.length() == 0) throw new IllegalArgumentException("請輸入人員代號");
@@ -674,16 +718,7 @@ public class AppCore {
             boolean targetWasBoundAdmin = existingTarget != null && existingTarget.isAdmin()
                     && existingTarget.card != null && existingTarget.card.trim().length() > 0;
             boolean cardHeldByOtherAdmin = prevHolder != null && !prevHolder.sid.equalsIgnoreCase(sid) && prevHolder.isAdmin();
-            int nextAdminCards = adminCards
-                    - (targetWasBoundAdmin ? 1 : 0)
-                    - (cardHeldByOtherAdmin ? 1 : 0)
-                    + (Db.ROLE_ADMIN.equals(finalRole) ? 1 : 0);
-            if (cardHeldByOtherAdmin && adminCards <= 1) {
-                throw new IllegalStateException("此卡為最後一位管理員的卡片，無法轉綁給他人（請先新增備用管理員卡）");
-            }
-            if (nextAdminCards < 1) {
-                throw new IllegalStateException("至少需保留 1 位已綁 NFC 卡的管理員，無法降級或轉綁最後管理員卡");
-            }
+            validateBindAdminGuard(adminCards, targetWasBoundAdmin, cardHeldByOtherAdmin, finalRole);
 
             db.upsertStaff(sid, name, cardHash, finalRole);
             if (prevHolder != null && !prevHolder.sid.equalsIgnoreCase(sid)) {
@@ -2566,50 +2601,74 @@ public class AppCore {
             if (header) start = 1;
         }
         int added = 0, updated = 0, skippedBound = 0;
-        LinkedHashSet<String> list = staffList();
-        SQLiteDatabase w = db.getWritableDatabase();
-        w.beginTransaction();
-        try {
-            for (int r = start; r < rows.length; r++) {
-                String[] c = splitCsv(rows[r]);
-                String sid = iSid < c.length ? c[iSid].trim().toUpperCase(Locale.US) : "";
-                String name = iName < c.length ? c[iName].trim() : "";
-                if (sid.length() == 0 || sid.length() > 32) continue;
-                if (name.length() > 40) name = name.substring(0, 40);
-                Db.Staff existing = db.staff(sid);
-                // 防護：網頁端匯入不得覆寫已綁定實體 NFC 卡片之管理員紀錄（含暱稱與角色）
-                if (!allowCardBind && existing != null && existing.card != null && existing.card.length() > 0) {
-                    list.add(sid);
-                    skippedBound++;
-                    continue;
-                }
-                String cardToStore = null;
-                if (allowCardBind && iCard >= 0 && iCard < c.length) {
-                    String rawCard = c[iCard].trim();
-                    if (rawCard.startsWith(CARD_HASH_PREFIX)) {
-                        cardToStore = rawCard;
-                    } else {
-                        String hexCard = rawCard.replace(":", "").replace("-", "").replace(" ", "").toUpperCase(Locale.US);
-                        if (hexCard.matches("[0-9A-F]{8,32}")) {
-                            cardToStore = hashCardUid(hexCard);
+        Set<String> sidsToRevoke;
+        int totalStaffAfter;
+        synchronized (checkoutLock) {
+            LinkedHashSet<String> list = staffList();
+            Map<String, Db.Staff> beforeBySid = new HashMap<String, Db.Staff>();
+            for (Db.Staff st : db.allStaff()) {
+                if (st != null && st.sid != null) beforeBySid.put(st.sid.toUpperCase(Locale.US), st);
+            }
+            SQLiteDatabase w = db.getWritableDatabase();
+            w.beginTransaction();
+            try {
+                for (int r = start; r < rows.length; r++) {
+                    String[] c = splitCsv(rows[r]);
+                    String sid = iSid < c.length ? c[iSid].trim().toUpperCase(Locale.US) : "";
+                    String name = iName < c.length ? c[iName].trim() : "";
+                    if (sid.length() == 0 || sid.length() > 32) continue;
+                    if (name.length() > 40) name = name.substring(0, 40);
+                    Db.Staff existing = db.staff(sid);
+                    // 防護：網頁端匯入不得覆寫已綁定實體 NFC 卡片之管理員紀錄（含暱稱與角色）
+                    if (!allowCardBind && existing != null && existing.card != null && existing.card.length() > 0) {
+                        list.add(sid);
+                        skippedBound++;
+                        continue;
+                    }
+                    String cardToStore = null;
+                    if (allowCardBind && iCard >= 0 && iCard < c.length) {
+                        String rawCard = c[iCard].trim();
+                        if (rawCard.startsWith(CARD_HASH_PREFIX)) {
+                            cardToStore = rawCard;
+                        } else {
+                            String hexCard = rawCard.replace(":", "").replace("-", "").replace(" ", "").toUpperCase(Locale.US);
+                            if (hexCard.matches("[0-9A-F]{8,32}")) {
+                                cardToStore = hashCardUid(hexCard);
+                            }
                         }
                     }
+                    String roleToStore = null;
+                    if (iRole >= 0 && iRole < c.length && c[iRole].trim().length() > 0) {
+                        roleToStore = Db.normalizeRole(c[iRole], Db.ROLE_CASHIER);
+                    } else if (existing == null) {
+                        roleToStore = Db.ROLE_CASHIER;
+                    }
+                    if (existing == null) added++; else updated++;
+                    db.upsertStaff(sid, name.length() > 0 ? name : sid, cardToStore, roleToStore);
+                    list.add(sid);
                 }
-                String roleToStore = null;
-                if (iRole >= 0 && iRole < c.length && c[iRole].trim().length() > 0) {
-                    roleToStore = Db.normalizeRole(c[iRole], Db.ROLE_CASHIER);
-                } else if (existing == null) {
-                    roleToStore = Db.ROLE_CASHIER;
-                }
-                if (existing == null) added++; else updated++;
-                db.upsertStaff(sid, name.length() > 0 ? name : sid, cardToStore, roleToStore);
-                list.add(sid);
+                // 守門不變量：交易提交前確保不會因角色誤判或轉綁卡號使已綁卡管理員歸零
+                validateStaffImportAdminInvariant(db.boundCardCount(), db.adminCardCount());
+                w.setTransactionSuccessful();
+            } finally { w.endTransaction(); }
+            saveStaffList(list);
+            Map<String, Db.Staff> afterBySid = new HashMap<String, Db.Staff>();
+            for (Db.Staff st : db.allStaff()) {
+                if (st != null && st.sid != null) afterBySid.put(st.sid.toUpperCase(Locale.US), st);
             }
-            w.setTransactionSuccessful();
-        } finally { w.endTransaction(); }
-        saveStaffList(list);
+            sidsToRevoke = collectStaffSidsToRevoke(beforeBySid, afterBySid);
+            if (currentStaff != null && currentStaff.sid != null) {
+                Db.Staff curLatest = afterBySid.get(currentStaff.sid.toUpperCase(Locale.US));
+                if (curLatest != null) currentStaff.role = curLatest.role;
+            }
+            totalStaffAfter = db.staffCount();
+        }
+        for (String revSid : sidsToRevoke) {
+            revokeWebSessionsForStaff(revSid);
+        }
+        notifyDataChanged(REV_STAFF);
         String skipMsg = skippedBound > 0 ? ("（略過 " + skippedBound + " 位已綁卡管理員）") : "";
-        return "新增 " + added + " 人，更新 " + updated + " 人" + skipMsg + "（目前共 " + db.staffCount() + " 位工作人員）";
+        return "新增 " + added + " 人，更新 " + updated + " 人" + skipMsg + "（目前共 " + totalStaffAfter + " 位工作人員）";
     }
 
     public String importStaff(InputStream in) throws Exception {
@@ -2815,13 +2874,28 @@ public class AppCore {
             if (due) ordersSinceAutoBackup = 0;
         }
         if (!due) return;
-        if (!autoBackupInFlight.compareAndSet(false, true)) return;
+        if (!autoBackupInFlight.compareAndSet(false, true)) {
+            autoBackupPending.set(true);
+            if (autoBackupInFlight.compareAndSet(false, true)) {
+                autoBackupPending.set(false);
+                submitAutoBackupTask();
+            }
+            return;
+        }
+        submitAutoBackupTask();
+    }
+
+    private void submitAutoBackupTask() {
         autoBackupExec.submit(new Runnable() {
             @Override public void run() {
                 try {
                     runAutoBackupNow();
                 } finally {
                     autoBackupInFlight.set(false);
+                    if (autoBackupPending.compareAndSet(true, false)
+                            && autoBackupInFlight.compareAndSet(false, true)) {
+                        submitAutoBackupTask();
+                    }
                 }
             }
         });
@@ -3443,6 +3517,42 @@ public class AppCore {
         return sb.toString();
     }
 
+    /** 批次庫存調整第一階段原子驗證：去重、樂觀鎖、單筆上限 1,000,000，全部通過才回傳預計新上限列表。 */
+    static List<Integer> validateAndPlanAdjustBatch(List<Db.Line> resolvedTargets, List<StockAdjustment> adjs,
+                                                    Map<String, Integer> soldMap) throws ApiConflictException {
+        if (resolvedTargets == null || adjs == null || resolvedTargets.size() != adjs.size()) {
+            throw new IllegalArgumentException("批次調整目標與明細數量不一致");
+        }
+        Set<Db.Line> seenTargets = Collections.newSetFromMap(new java.util.IdentityHashMap<Db.Line, Boolean>());
+        List<Integer> nextLimits = new ArrayList<Integer>(resolvedTargets.size());
+        for (int i = 0; i < resolvedTargets.size(); i++) {
+            Db.Line target = resolvedTargets.get(i);
+            StockAdjustment adj = adjs.get(i);
+            if (target == null) throw new IllegalArgumentException("找不到商品");
+            if (!seenTargets.add(target)) {
+                throw new IllegalArgumentException("同一批次不可重複調整相同商品：" + target.name);
+            }
+            int sold = soldForItem(soldMap, target);
+            int curRem = target.stockLimit < 0 ? -1 : Math.max(0, target.stockLimit - sold);
+            if (adj.expectedRemaining != null && curRem != adj.expectedRemaining.intValue()) {
+                throw new ApiConflictException(
+                        target.name + " 剩餘庫存已異動（預期 " + adj.expectedRemaining + "，目前為 " + curRem + "），請重新查詢後再試",
+                        "CONFLICT_STOCK_MISMATCH", target);
+            }
+            if (adj.expectedStockLimit != null && target.stockLimit != adj.expectedStockLimit.intValue()) {
+                throw new ApiConflictException(
+                        target.name + " 庫存上限已異動（預期 " + adj.expectedStockLimit + "，目前為 " + target.stockLimit + "），請重新查詢後再試",
+                        "CONFLICT_STOCK_MISMATCH", target);
+            }
+            int nextLimit = (target.stockLimit < 0) ? Math.max(sold, sold + adj.delta) : Math.max(sold, target.stockLimit + adj.delta);
+            if (nextLimit > 1000000) {
+                throw new IllegalArgumentException(target.name + " 調整後庫存上限不可超過 1,000,000");
+            }
+            nextLimits.add(Integer.valueOf(nextLimit));
+        }
+        return nextLimits;
+    }
+
     /** 外部 API 批次增量調整庫存（支援樂觀鎖 expectedRemaining / expectedStockLimit，全數驗證通過才套用）。 */
     public List<Db.Line> extAdjustInventoryBatch(List<StockAdjustment> adjs, String reason, String source) throws Exception {
         if (adjs == null || adjs.isEmpty()) throw new IllegalArgumentException("請提供至少一筆調整項目");
@@ -3452,11 +3562,9 @@ public class AppCore {
             List<Category> cats = loadCatalog();
             Map<String, Integer> soldMap = soldCountsCached();
             List<Db.Line> targets = new ArrayList<Db.Line>();
-            List<Integer> nextLimits = new ArrayList<Integer>();
             StringBuilder detail = new StringBuilder();
 
-            // 第一階段：驗證所有項目與樂觀鎖，確保發生 409/400 時不會產生部分寫入（禁止同批次重複商品覆蓋）
-            Set<Db.Line> seenTargets = Collections.newSetFromMap(new java.util.IdentityHashMap<Db.Line, Boolean>());
+            // 第一階段：解析並驗證所有項目、去重與樂觀鎖，確保發生 409/400 時不會產生部分寫入
             for (StockAdjustment adj : adjs) {
                 String skuWant = Db.sanitizeSku(adj.sku);
                 String nm = (adj.name != null && adj.name.trim().length() > 0) ? validateSafeField(adj.name, "商品名稱", 80) : "";
@@ -3486,28 +3594,9 @@ public class AppCore {
                     }
                 }
                 if (target == null) throw new IllegalArgumentException("找不到商品：" + label);
-                if (!seenTargets.add(target)) {
-                    throw new IllegalArgumentException("同一批次不可重複調整相同商品：" + target.name);
-                }
-                int sold = soldForItem(soldMap, target);
-                int curRem = target.stockLimit < 0 ? -1 : Math.max(0, target.stockLimit - sold);
-                if (adj.expectedRemaining != null && curRem != adj.expectedRemaining.intValue()) {
-                    throw new ApiConflictException(
-                            target.name + " 剩餘庫存已異動（預期 " + adj.expectedRemaining + "，目前為 " + curRem + "），請重新查詢後再試",
-                            "CONFLICT_STOCK_MISMATCH", target);
-                }
-                if (adj.expectedStockLimit != null && target.stockLimit != adj.expectedStockLimit.intValue()) {
-                    throw new ApiConflictException(
-                            target.name + " 庫存上限已異動（預期 " + adj.expectedStockLimit + "，目前為 " + target.stockLimit + "），請重新查詢後再試",
-                            "CONFLICT_STOCK_MISMATCH", target);
-                }
-                int nextLimit = (target.stockLimit < 0) ? Math.max(sold, sold + adj.delta) : Math.max(sold, target.stockLimit + adj.delta);
-                if (nextLimit > 1000000) {
-                    throw new IllegalArgumentException(target.name + " 調整後庫存上限不可超過 1,000,000");
-                }
                 targets.add(target);
-                nextLimits.add(Integer.valueOf(nextLimit));
             }
+            List<Integer> nextLimits = validateAndPlanAdjustBatch(targets, adjs, soldMap);
 
             // 第二階段：套用更新
             for (int i = 0; i < targets.size(); i++) {

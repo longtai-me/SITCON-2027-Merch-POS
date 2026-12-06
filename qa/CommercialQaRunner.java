@@ -127,6 +127,99 @@ public class CommercialQaRunner {
         check("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".equals(AppCore.sha256Hex(new byte[0])),
                 "AppCore.sha256Hex empty mismatch");
 
+        // 3.6. Behavioral unit tests for bindStaffCard admin guard, CSV import rollback/revocation, and batch adjust dedup
+        // (a) validateBindAdminGuard across all 7 single/dual-admin transition scenarios
+        check(AppCore.validateBindAdminGuard(0, false, false, Db.ROLE_ADMIN) == 1, "First admin bind must succeed (0->1)");
+        check(AppCore.validateBindAdminGuard(2, true, false, Db.ROLE_CASHIER) == 1, "Demote 1 of 2 admins must succeed (2->1)");
+        check(AppCore.validateBindAdminGuard(2, false, true, Db.ROLE_CASHIER) == 1, "Reassign 1 of 2 admin cards must succeed (2->1)");
+        check(AppCore.validateBindAdminGuard(1, true, false, Db.ROLE_ADMIN) == 1, "Rebind sole admin keeping admin must succeed");
+        boolean threw;
+        threw = false;
+        try { AppCore.validateBindAdminGuard(1, true, false, Db.ROLE_CASHIER); } catch (IllegalStateException ex) { threw = true; }
+        check(threw, "Demoting sole bound admin MUST throw");
+        threw = false;
+        try { AppCore.validateBindAdminGuard(1, false, true, Db.ROLE_CASHIER); } catch (IllegalStateException ex) { threw = true; }
+        check(threw, "Stealing sole bound admin card to cashier MUST throw");
+        threw = false;
+        try { AppCore.validateBindAdminGuard(1, false, true, Db.ROLE_ADMIN); } catch (IllegalStateException ex) { threw = true; }
+        check(threw, "Stealing sole bound admin card to another admin MUST throw");
+        threw = false;
+        try { AppCore.validateBindAdminGuard(2, true, true, Db.ROLE_CASHIER); } catch (IllegalStateException ex) { threw = true; }
+        check(threw, "Simultaneous takeover + demotion dropping 2 admins to 0 MUST throw");
+
+        // (b) validateStaffImportAdminInvariant + collectStaffSidsToRevoke
+        AppCore.validateStaffImportAdminInvariant(0, 0);
+        AppCore.validateStaffImportAdminInvariant(3, 1);
+        threw = false;
+        try { AppCore.validateStaffImportAdminInvariant(1, 0); } catch (IllegalStateException ex) { threw = true; }
+        check(threw, "CSV import with boundCardCount=1, adminCardCount=0 MUST throw");
+        threw = false;
+        try { AppCore.validateStaffImportAdminInvariant(4, 0); } catch (IllegalStateException ex) { threw = true; }
+        check(threw, "CSV import with boundCardCount=4, adminCardCount=0 MUST throw");
+
+        Map<String, Db.Staff> beforeStaff = new HashMap<String, Db.Staff>();
+        Map<String, Db.Staff> afterStaff = new HashMap<String, Db.Staff>();
+        Db.Staff a0 = new Db.Staff(); a0.sid = "ALICE"; a0.role = Db.ROLE_ADMIN; a0.card = "h1:cardA";
+        Db.Staff b0 = new Db.Staff(); b0.sid = "BOB"; b0.role = Db.ROLE_ADMIN; b0.card = "h1:cardB";
+        Db.Staff c0 = new Db.Staff(); c0.sid = "CAROL"; c0.role = Db.ROLE_CASHIER; c0.card = "h1:cardC";
+        beforeStaff.put("ALICE", a0); beforeStaff.put("BOB", b0); beforeStaff.put("CAROL", c0);
+        Db.Staff a1 = new Db.Staff(); a1.sid = "ALICE"; a1.role = Db.ROLE_ADMIN; a1.card = "h1:cardA";      // unchanged
+        Db.Staff b1 = new Db.Staff(); b1.sid = "BOB"; b1.role = Db.ROLE_CASHIER; b1.card = "h1:cardB";      // demoted
+        Db.Staff c1 = new Db.Staff(); c1.sid = "CAROL"; c1.role = Db.ROLE_CASHIER; c1.card = null;          // card stripped
+        afterStaff.put("ALICE", a1); afterStaff.put("BOB", b1); afterStaff.put("CAROL", c1);
+        java.util.Set<String> revSids = AppCore.collectStaffSidsToRevoke(beforeStaff, afterStaff);
+        check(!revSids.contains("ALICE") && revSids.contains("BOB") && revSids.contains("CAROL"),
+                "collectStaffSidsToRevoke must target demoted & card-stripped staff only: " + revSids);
+
+        // (c) validateAndPlanAdjustBatch: duplicate rejection, >1M rejection, optimistic-lock 409, and valid multi-item plan
+        Db.Line itemA = new Db.Line("服飾", "紀念T-M", 350, 0, 50, 0, "T27-M");
+        Db.Line itemB = new Db.Line("小物", "貼紙", 50, 0, 30, 0, "STK-1");
+        Map<String, Integer> qaSold = new HashMap<String, Integer>();
+        qaSold.put("sku:T27-M", 10);
+        qaSold.put("sku:STK-1", 5);
+        java.util.List<Integer> planned = AppCore.validateAndPlanAdjustBatch(
+                Arrays.asList(itemA, itemB),
+                Arrays.asList(new AppCore.StockAdjustment("服飾", "紀念T-M", "T27-M", 10, Integer.valueOf(40), null),
+                        new AppCore.StockAdjustment("小物", "貼紙", "STK-1", -2, null, Integer.valueOf(30))),
+                qaSold);
+        check(planned.size() == 2 && planned.get(0).intValue() == 60 && planned.get(1).intValue() == 28,
+                "Valid batch plan mismatch: " + planned);
+
+        threw = false;
+        try {
+            AppCore.validateAndPlanAdjustBatch(
+                    Arrays.asList(itemA, itemA),
+                    Arrays.asList(new AppCore.StockAdjustment("服飾", "紀念T-M", "T27-M", 10, null, null),
+                            new AppCore.StockAdjustment("服飾", "紀念T-M", "T27-M", 5, null, null)),
+                    qaSold);
+        } catch (IllegalArgumentException ex) {
+            threw = ex.getMessage() != null && ex.getMessage().contains("同一批次不可重複調整相同商品");
+        }
+        check(threw, "Duplicate item in same adjust batch MUST throw IllegalArgumentException");
+
+        threw = false;
+        try {
+            Db.Line hugeItem = new Db.Line("服飾", "超大庫存", 100, 0, 999995, 0, "HUGE-1");
+            AppCore.validateAndPlanAdjustBatch(
+                    Arrays.asList(hugeItem),
+                    Arrays.asList(new AppCore.StockAdjustment("服飾", "超大庫存", "HUGE-1", 10, null, null)),
+                    qaSold);
+        } catch (IllegalArgumentException ex) {
+            threw = ex.getMessage() != null && ex.getMessage().contains("1,000,000");
+        }
+        check(threw, "Stock limit exceeding 1,000,000 MUST throw IllegalArgumentException");
+
+        threw = false;
+        try {
+            AppCore.validateAndPlanAdjustBatch(
+                    Arrays.asList(itemA),
+                    Arrays.asList(new AppCore.StockAdjustment("服飾", "紀念T-M", "T27-M", 5, Integer.valueOf(99), null)),
+                    qaSold);
+        } catch (AppCore.ApiConflictException ex) {
+            threw = "CONFLICT_STOCK_MISMATCH".equals(ex.errorCode) && ex.currentItem == itemA;
+        }
+        check(threw, "Optimistic lock mismatch MUST throw ApiConflictException(CONFLICT_STOCK_MISMATCH)");
+
         // 4. Cross-language HMAC-SHA256 vectors printed for Python verification
         byte[] key = "sitcon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".getBytes("UTF-8");
         String[][] vecs = {

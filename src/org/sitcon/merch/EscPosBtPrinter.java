@@ -60,11 +60,16 @@ public class EscPosBtPrinter {
                     return t;
                 }
             });
+    private final Object ioLock = new Object();
+    private final Object closeLock = new Object();
     private volatile BluetoothSocket socket;
     private volatile BluetoothSocket connectingSocket;
     private volatile InputStream in;
     private volatile OutputStream out;
     private volatile boolean connected;
+    private volatile boolean printing;
+    private volatile boolean pendingDisconnect;
+    private volatile boolean disconnectRequested;
     private volatile String deviceName = "";
     private volatile String deviceAddr = "";
 
@@ -119,16 +124,36 @@ public class EscPosBtPrinter {
         return 0;
     }
 
-    public synchronized void disconnect() {
-        connected = false;
+    /** 非阻塞斷線：若正在嘗試連線則立即關閉 connectingSocket 中止阻塞；若正在列印中則延後至本張收據印完再斷線。 */
+    public void disconnect() {
+        disconnectRequested = true;
         BluetoothSocket cs = this.connectingSocket;
         if (cs != null) closeQuiet(cs);
-        InputStream i = this.in; this.in = null;
-        OutputStream o = this.out; this.out = null;
-        BluetoothSocket s = this.socket; this.socket = null;
-        if (i != null) { try { i.close(); } catch (Exception ignored) {} }
-        if (o != null) { try { o.close(); } catch (Exception ignored) {} }
-        if (s != null) { try { s.close(); } catch (Exception ignored) {} }
+        if (printing) {
+            pendingDisconnect = true;
+            return;
+        }
+        closeActiveQuiet();
+    }
+
+    public void forceDisconnect() {
+        disconnectRequested = true;
+        pendingDisconnect = false;
+        BluetoothSocket cs = this.connectingSocket;
+        if (cs != null) closeQuiet(cs);
+        closeActiveQuiet();
+    }
+
+    private void closeActiveQuiet() {
+        synchronized (closeLock) {
+            connected = false;
+            InputStream i = this.in; this.in = null;
+            OutputStream o = this.out; this.out = null;
+            BluetoothSocket s = this.socket; this.socket = null;
+            if (i != null) { try { i.close(); } catch (Exception ignored) {} }
+            if (o != null) { try { o.close(); } catch (Exception ignored) {} }
+            if (s != null) { try { s.close(); } catch (Exception ignored) {} }
+        }
     }
 
     public boolean isBondedAddress(String addr) {
@@ -149,46 +174,50 @@ public class EscPosBtPrinter {
      * 連線至指定的已配對經典藍牙印表機；若 savedAddress 為空則自動尋找 B1-* 或常見印表機。
      * 安全限制：嚴格禁止連線任何未於系統藍牙配對的任意 MAC 位址。
      */
-    public synchronized void connect(String savedAddress, StatusListener cb) throws IOException {
-        disconnect();
-        BluetoothAdapter adapter = getAdapter();
-        try { adapter.cancelDiscovery(); } catch (Exception ignored) {}
+    public void connect(String savedAddress, StatusListener cb) throws IOException {
+        synchronized (ioLock) {
+            closeActiveQuiet();
+            disconnectRequested = false;
+            pendingDisconnect = false;
+            BluetoothAdapter adapter = getAdapter();
+            try { adapter.cancelDiscovery(); } catch (Exception ignored) {}
 
-        BluetoothDevice target = null;
-        Set<BluetoothDevice> bonded = adapter.getBondedDevices();
+            BluetoothDevice target = null;
+            Set<BluetoothDevice> bonded = adapter.getBondedDevices();
 
-        if (savedAddress != null && savedAddress.trim().length() > 0) {
-            String want = savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
-            if (bonded != null) {
+            if (savedAddress != null && savedAddress.trim().length() > 0) {
+                String want = savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
+                if (bonded != null) {
+                    for (BluetoothDevice d : bonded) {
+                        if (want.equals(d.getAddress().toUpperCase(Locale.US))) {
+                            target = d;
+                            break;
+                        }
+                    }
+                }
+                if (target == null) {
+                    throw new IOException("指定的藍牙裝置（" + want + "）尚未於 NB55 系統藍牙配對，已拒絕連線");
+                }
+            }
+
+            if (target == null && bonded != null) {
+                int bestScore = 0;
                 for (BluetoothDevice d : bonded) {
-                    if (want.equals(d.getAddress().toUpperCase(Locale.US))) {
+                    if (d.getType() == BluetoothDevice.DEVICE_TYPE_LE) continue;
+                    int sc = printerScore(d.getName());
+                    if (sc > bestScore) {
+                        bestScore = sc;
                         target = d;
-                        break;
                     }
                 }
             }
+
             if (target == null) {
-                throw new IOException("指定的藍牙裝置（" + want + "）尚未於 NB55 系統藍牙配對，已拒絕連線");
+                throw new IOException("找不到已配對的藍牙印表機（請先在 Android 系統「藍牙設定」配對 B1-*，再到本頁選擇印表機）");
             }
-        }
 
-        if (target == null && bonded != null) {
-            int bestScore = 0;
-            for (BluetoothDevice d : bonded) {
-                if (d.getType() == BluetoothDevice.DEVICE_TYPE_LE) continue;
-                int sc = printerScore(d.getName());
-                if (sc > bestScore) {
-                    bestScore = sc;
-                    target = d;
-                }
-            }
+            connectDevice(adapter, target, cb);
         }
-
-        if (target == null) {
-            throw new IOException("找不到已配對的藍牙印表機（請先在 Android 系統「藍牙設定」配對 B1-*，再到本頁選擇印表機）");
-        }
-
-        connectDevice(adapter, target, cb);
     }
 
     private void connectSocketWithTimeout(final BluetoothSocket sock) throws IOException {
@@ -223,17 +252,19 @@ public class EscPosBtPrinter {
         IOException lastErr = null;
 
         // 1. Standard secure RFCOMM SPP (UUID 00001101)
-        try {
-            sock = dev.createRfcommSocketToServiceRecord(SPP_UUID);
-            connectSocketWithTimeout(sock);
-        } catch (IOException e) {
-            lastErr = e;
-            closeQuiet(sock);
-            sock = null;
+        if (!disconnectRequested) {
+            try {
+                sock = dev.createRfcommSocketToServiceRecord(SPP_UUID);
+                connectSocketWithTimeout(sock);
+            } catch (IOException e) {
+                lastErr = e;
+                closeQuiet(sock);
+                sock = null;
+            }
         }
 
         // 2. Fallback: insecure RFCOMM SPP (needed by some POS/Chinese SPP stacks)
-        if (sock == null) {
+        if (sock == null && !disconnectRequested) {
             try {
                 sock = dev.createInsecureRfcommSocketToServiceRecord(SPP_UUID);
                 connectSocketWithTimeout(sock);
@@ -245,7 +276,7 @@ public class EscPosBtPrinter {
         }
 
         // 3. Fallback: direct RFCOMM Channel 1 via reflection (standard Android workaround)
-        if (sock == null) {
+        if (sock == null && !disconnectRequested) {
             try {
                 Method m = dev.getClass().getMethod("createRfcommSocket", int.class);
                 sock = (BluetoothSocket) m.invoke(dev, 1);
@@ -257,15 +288,33 @@ public class EscPosBtPrinter {
             }
         }
 
+        if (disconnectRequested) {
+            closeQuiet(sock);
+            throw new IOException("藍牙連線已取消");
+        }
+
         if (sock == null) {
             throw new IOException("藍牙 RFCOMM 連線失敗（" + deviceName + "），請確認印表機已開機且在附近"
                     + (lastErr != null && lastErr.getMessage() != null ? "：" + lastErr.getMessage() : ""));
         }
 
-        this.socket = sock;
-        this.in = sock.getInputStream();
-        this.out = sock.getOutputStream();
-        this.connected = true;
+        try {
+            InputStream newIn = sock.getInputStream();
+            OutputStream newOut = sock.getOutputStream();
+            synchronized (closeLock) {
+                if (disconnectRequested) {
+                    closeQuiet(sock);
+                    throw new IOException("藍牙連線已取消");
+                }
+                this.socket = sock;
+                this.in = newIn;
+                this.out = newOut;
+                this.connected = true;
+            }
+        } catch (IOException e) {
+            closeQuiet(sock);
+            throw e;
+        }
 
         // Short settle so B1 firmware marks SPP_CONNECTED=1 before first DLE EOT
         sleepQuiet(80);
@@ -324,28 +373,30 @@ public class EscPosBtPrinter {
     }
 
     /** 即時狀態查詢（DLE EOT 1 & 4），回傳人類可讀摘要，並驗證連線存活。 */
-    public synchronized String queryStatus() throws IOException {
-        if (!isConnected()) throw new IOException("藍牙印表機未連線");
-        byte[] r1 = queryDleEot(1, 600);
-        byte[] r4 = queryDleEot(4, 600);
-        if (r1.length == 0 && r4.length == 0) {
-            return "已連線（此印表機未回傳 DLE EOT 狀態）";
+    public String queryStatus() throws IOException {
+        synchronized (ioLock) {
+            if (!isConnected()) throw new IOException("藍牙印表機未連線");
+            byte[] r1 = queryDleEot(1, 600);
+            byte[] r4 = queryDleEot(4, 600);
+            if (r1.length == 0 && r4.length == 0) {
+                return "已連線（此印表機未回傳 DLE EOT 狀態）";
+            }
+            StringBuilder sb = new StringBuilder();
+            if (r1.length > 0) {
+                int b1 = r1[0] & 0xFF;
+                if ((b1 & 0x93) == 0x12 && (b1 & 0x08) == 0) sb.append("線上就緒");
+                else if ((b1 & 0x93) == 0x12) sb.append("離線/上蓋異常");
+                else sb.append(String.format(Locale.US, "狀態 0x%02X", b1));
+            }
+            if (r4.length > 0) {
+                int b4 = r4[0] & 0xFF;
+                if (sb.length() > 0) sb.append("・");
+                if ((b4 & 0x93) == 0x12 && (b4 & 0x60) == 0) sb.append("紙張正常");
+                else if ((b4 & 0x93) == 0x12 && (b4 & 0x60) == 0x60) sb.append("缺紙");
+                else sb.append(String.format(Locale.US, "紙張 0x%02X", b4));
+            }
+            return sb.toString();
         }
-        StringBuilder sb = new StringBuilder();
-        if (r1.length > 0) {
-            int b1 = r1[0] & 0xFF;
-            if ((b1 & 0x93) == 0x12 && (b1 & 0x08) == 0) sb.append("線上就緒");
-            else if ((b1 & 0x93) == 0x12) sb.append("離線/上蓋異常");
-            else sb.append(String.format(Locale.US, "狀態 0x%02X", b1));
-        }
-        if (r4.length > 0) {
-            int b4 = r4[0] & 0xFF;
-            if (sb.length() > 0) sb.append("・");
-            if ((b4 & 0x93) == 0x12 && (b4 & 0x60) == 0) sb.append("紙張正常");
-            else if ((b4 & 0x93) == 0x12 && (b4 & 0x60) == 0x60) sb.append("缺紙");
-            else sb.append(String.format(Locale.US, "紙張 0x%02X", b4));
-        }
-        return sb.toString();
     }
 
     /** 判斷已連線裝置是否為 NIIMBOT B1（支援空閒時透過 SPP 接收原生 0x55 0x55 SetDensity 指令）。 */
@@ -423,44 +474,54 @@ public class EscPosBtPrinter {
     }
 
     /** 透過經典藍牙 SPP 傳送標準 ESC/POS 點陣圖；若連線已失效會自動重連一次。 */
-    public synchronized void printBitmap(Bitmap bmp, String savedAddress, StatusListener cb) throws IOException {
+    public void printBitmap(Bitmap bmp, String savedAddress, StatusListener cb) throws IOException {
         printBitmap(bmp, savedAddress, Printer.DEFAULT_DENSITY, cb);
     }
 
     /** 透過經典藍牙 SPP 傳送標準 ESC/POS 點陣圖（支援 B1 1..5 級硬體濃度）。 */
-    public synchronized void printBitmap(Bitmap bmp, String savedAddress, int density, StatusListener cb) throws IOException {
-        byte[] payload = encodeEscPosBitmap(bmp);
-        IOException firstErr = null;
-
-        String wantAddr = savedAddress == null ? "" : savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
-        for (int attempt = 0; attempt < 2; attempt++) {
-            boolean wasAlreadyConnected = false;
+    public void printBitmap(Bitmap bmp, String savedAddress, int density, StatusListener cb) throws IOException {
+        synchronized (ioLock) {
+            byte[] payload = encodeEscPosBitmap(bmp);
+            IOException firstErr = null;
+            printing = true;
             try {
-                boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
-                if (!isConnected() || addrMismatch) {
-                    connect(savedAddress, cb);
-                } else {
-                    wasAlreadyConnected = true;
+                String wantAddr = savedAddress == null ? "" : savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    boolean wasAlreadyConnected = false;
+                    try {
+                        boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
+                        if (!isConnected() || addrMismatch) {
+                            connect(savedAddress, cb);
+                        } else {
+                            wasAlreadyConnected = true;
+                        }
+                        sendB1HardwareDensity(density);
+                        sendEscPosPayload(payload, cb);
+                        return;
+                    } catch (IOException e) {
+                        firstErr = e;
+                        // Don't retry paper/cover hardware errors or fresh connect failures (prevents 36-72s lockups)
+                        if (!wasAlreadyConnected || (e.getMessage() != null && (e.getMessage().contains("缺紙") || e.getMessage().contains("上蓋")))) {
+                            closeActiveQuiet();
+                            throw e;
+                        }
+                        Log.w(TAG, "BT SPP print attempt " + (attempt + 1) + " failed on stale socket: " + e.getMessage());
+                        closeActiveQuiet();
+                        if (attempt == 0) {
+                            if (cb != null) cb.onStatus("連線中斷，重新連線藍牙印表機…");
+                            sleepQuiet(150);
+                        }
+                    }
                 }
-                sendB1HardwareDensity(density);
-                sendEscPosPayload(payload, cb);
-                return;
-            } catch (IOException e) {
-                firstErr = e;
-                // Don't retry paper/cover hardware errors or fresh connect failures (prevents 36-72s lockups)
-                if (!wasAlreadyConnected || (e.getMessage() != null && (e.getMessage().contains("缺紙") || e.getMessage().contains("上蓋")))) {
-                    disconnect();
-                    throw e;
-                }
-                Log.w(TAG, "BT SPP print attempt " + (attempt + 1) + " failed on stale socket: " + e.getMessage());
-                disconnect();
-                if (attempt == 0) {
-                    if (cb != null) cb.onStatus("連線中斷，重新連線藍牙印表機…");
-                    sleepQuiet(150);
+                throw firstErr != null ? firstErr : new IOException("藍牙列印失敗");
+            } finally {
+                printing = false;
+                if (pendingDisconnect) {
+                    pendingDisconnect = false;
+                    closeActiveQuiet();
                 }
             }
         }
-        throw firstErr != null ? firstErr : new IOException("藍牙列印失敗");
     }
 
     private void sendEscPosPayload(byte[] payload, StatusListener cb) throws IOException {
