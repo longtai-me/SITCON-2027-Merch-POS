@@ -1,24 +1,38 @@
-# SITCON 2027 紀念品攤位 POS — 商業發行說明（v2.5.2）
+# SITCON 2027 紀念品攤位 POS — 商業發行說明（v2.7.1）
 
-- **版本號**：`2.5.2`（`versionCode: 12`）
+- **版本號**：`2.7.1`（`versionCode: 13`）
 - **套件識別碼**：`org.sitcon.merch`（NB55 主機端）＋ `org.sitcon.merch.client`（通用 Android 收銀端）
 - **目標平台**：Android 10+（minSdk 29 / targetSdk 33）、iOS 16+（SwiftUI）與現代桌面／行動瀏覽器
 - **發行簽章**：RSA-4096 獨立正式簽章金鑰（APK Signature Scheme v3）
 
 ---
 
-## v2.5.2 跨平台收銀端、分台直連出單、平板雙欄與全端體驗統一
-- **Android 獨立收銀端（`android-client/sitcon-pos-client-release.apk`）支援「本機藍牙直連出單機」與平板雙欄分屏**：
-  - 明確定義 **NB55 為「主機端」**（黑色系）、**Android／iOS／網頁為「收銀端」**（SITCON 綠色系）。
-  - **本機藍牙直連出單（`local_bt`）**：每台 Android 手機／平板可直接配對並連線自己身邊的 58mm ESC/POS 藍牙出單機（支援 NIIMBOT B1 ESC/POS 與通用出單機），結帳、雙聯存根聯、補印與作廢單皆直接由本機藍牙出紙，不經 NB55 轉發、多台同時結帳零排隊；同時保留原本透過 NB55 分流的 `bt:<MAC>` 與 `none` 模式。
-  - **平板響應式雙欄分屏（寬度 ≥ 720dp 自動啟用）**：結帳頁左欄 3 欄商品卡片（橫向 ≥ 1000dp）、右欄獨立捲動購物車／折扣碼／名牌／付款方式＋底部固定結帳列；設定頁橫向雙欄 8 卡片；支援 Android 15 系統列安全間距與旋轉自動重排。
-- **嵌入式網頁 POS（`assets/web/index.html`）全面對齊平板／Pixel 10 設計**：
-  - 升級為 **`結帳 | 紀錄 | 報表 | 設定`** 四分頁與 SITCON 綠「收銀端」主題，Header 新增即時班別膠囊。
-  - 結帳頁改採 **平板雙欄分屏**（左欄 3 欄商品卡整張點擊＋1、右欄獨立捲動已選商品含 `−/＋/✕` 步進鍵＋折扣碼＋名牌＋付款方式＋現金快速金額＋底部固定結帳列）；離線橫幅支援一鍵「立即重連」解除鎖定；紀錄頁改為 2 欄 KPI 且收據預覽彈窗補齊訂單摘要與「補印存根聯」；設定頁拆分為 8 張獨立卡片。
-- **iOS 原生 SwiftUI 收銀端（`ios/`）全面對齊 Pixel 10**：
-  - 統一四分頁頂部 Header（`SITCON 收銀端`＋班別＋印表機狀態）與全域離線橫幅；iPhone 結帳頁改為內嵌結帳（iPad 維持雙欄分屏）；設定頁補齊 8 卡片管理員完整後台（墨水濃度、收據選項、基本設定、折扣碼、目錄與快速補貨、授權人員、CSV／JSON 匯出與 120 筆稽核紀錄）；強化強制 HTTPS、嚴格 TOFU 憑證綁定（5 秒 TTL 防誤報）與 5G／Wi-Fi 雙介面斷重連偵測。
-- **全專案深度安全與穩定度加固**：
-  - NB55 `ReceiptRenderer` 與 `EscPosBtPrinter` 全面改採 256 列逐帶低記憶體渲染（防長報表 Java Heap OOM、消除接縫與滿高 Bitmap 回收閃退）；`AppCore` 處理主機重啟 `sinceRev > stateRev`、`Db.nextNo()` 修正連字號前綴撞號、`MainActivity` 閒置鎖定自動關閉全部敏感對話框並複驗權限；`qa/run_commercial_qa.py` 新增 `QA-PKG-06` 覆蓋 Android 收銀端 APK 簽章與 Manifest 驗證（28/28 PASS）。
+## v2.7.1 第四輪深審加固、網頁主機自動恢復與現場收尾（2026-12-06）
+- **NB55 網頁主機程序重啟自動恢復**：新增 `web_host_desired` 意圖保存、`WebHostService` `START_STICKY` 與 `MainActivity.onCreate()` 二道保險；系統回收後自動拉起 HTTPS 主機（預設仍關閉，維持實體機核准不變）。
+- **Android／iOS 名牌即時格式驗證與員工卡醒目攔截**：輸入或感應時即時檢查 14 位十六進位 NTAG UID（綠勾／橘警）；誤刷工作人員卡（`OPERATOR_SELF_SCAN`）或無效 UID 自動清欄並跳出醒目彈窗提示重新感應。
+- **\$0 折扣碼防呆（`COUPON_NO_EFFECT`）**：結帳與 `/api/coupon/check` 遇折抵為 \$0 時明確拒絕並提示移除（不更動 `/api/v1` 契約）。
+- **NB55「收銀時保持螢幕常亮」開關**：設定頁「收據選項」新增開關（預設開啟），登入收銀時常亮、登出鎖定或背景時自動釋放。
+- **第四輪白箱深審與新功能 P0 清零（29/29 QA PASS）**：修復 `local_bt` 目標覆寫／作廢單誤印／ANR／誤連耳機、iOS `Assets.xcassets` 與設定草稿覆寫、Web POS 立即重連與存根聯提示、NB55 `ReceiptRenderer` 滿高 Bitmap 回收；補齊綁卡最後管理員守門、CSV 匯入回滾撤銷、批次調庫去重、離鎖自動備份與 JVM 行為單元測試。
+
+## v2.7.0 平板雙欄分屏、Web POS 全面改版與本機藍牙直連出單（2026-12-06 14:23）
+- **Android 本機藍牙直連出單機（`local_bt`）**：每台收銀端可直接配對並連線自己身邊的 58mm ESC/POS 藍牙出單機，結帳、存根聯、補印與作廢單皆本機直出免排隊，並保留 `bt:<MAC>` 與 `none` 模式。
+- **平板響應式雙欄分屏**：Android 平板（≥ 720dp）與 Web POS 平板／桌面改採左欄 3 欄商品卡片＋右欄獨立結帳面板與底部固定結帳列；支援 Android 15 Insets 與設定頁雙欄 8 卡。
+- **Web POS 對齊 Pixel 10 設計**：升級 4 分頁 SITCON 綠「收銀端」主題、頂部班別膠囊、2 欄紀錄 KPI、收據預覽「補印存根聯」、離線「立即重連」與 8 卡管理員設定後台。
+- **iOS SwiftUI 對齊 Pixel 10**：補齊 8 卡管理員後台（墨水濃度、目錄補貨、折扣碼、人員管理、匯出與稽核紀錄）並修正 TLS 憑證 5 秒 TTL 防誤報。
+
+## v2.6.2 跨平台深度安全與穩定度稽核修復（2026-12-06 03:59）
+- **21 項跨端 P0 清零**：修復 NB55、Android、iOS、Web POS、OpenAPI 與 QA 共 16 項深審 P0 與 5 項複查缺口。
+- **NB55 逐帶低記憶體列印與閒置安全**：`ReceiptRenderer`／`EscPosBtPrinter` 改採 256 列逐帶渲染防 OOM；閒置鎖定自動關閉所有敏感對話框；新增 `QA-PKG-06` 驗證 Android 收銀端 APK 簽章與 Manifest。
+
+## v2.6.1 NB55 主機端與 Android 收銀端 4 分頁體驗全面統一（2026-12-06 03:06）
+- **主機端／收銀端介面統一**：明確區分 NB55「主機端」（純黑）與 Android「收銀端」（SITCON 綠），統一 4 分頁（結帳／紀錄／報表／設定）與訂單收據預覽彈窗。
+- **Android 收銀端完整管理員功能**：補齊目錄編輯器、藍牙設定、CSV／JSON 備份、稽核紀錄與現金快速鍵；NB55 新增班別膠囊、快速現金按鈕與視覺化目錄編輯器。
+
+## v2.6.0 跨平台原生收銀端（iOS SwiftUI ＋ Android 獨立 App）與分台出單機路由（2026-12-05 22:26）
+- **iOS 原生 SwiftUI 收銀端（`ios/`）**：支援 CoreNFC 名牌感應、強制 HTTPS + TOFU 憑證綁定與 LAN 毫秒級自動探索 NB55 主機。
+- **Android 獨立收銀端（`android-client/`）**：專為手機／平板打造的原生收銀端 App（`org.sitcon.merch.client`），支援 NFC 感應與分台出單機路由（NB55／指定藍牙 MAC／不出單）。
+
+---
 
 ## v2.5.2 全介面文案、互動邏輯與行動版面大整理
 - **存根聯 10 秒倒數兩端對齊**：NB55 與網頁端皆於 10 秒歸零自動列印，並同時提供「略過」按鈕隨時跳過。
