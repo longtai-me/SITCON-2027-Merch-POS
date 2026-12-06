@@ -368,6 +368,17 @@ public class MainActivity extends Activity {
     /** 即時套用來自網頁端、外部 API 或印表機服務的資料異動，且絕不覆蓋正在輸入的欄位。 */
     void applyLiveDataChange(int flags) {
         if (isFinishing() || currentStaff == null) return;
+        if ((flags & AppCore.REV_STAFF) != 0) {
+            Db.Staff latest = db.staff(currentStaff.sid);
+            if (latest == null || latest.card == null || latest.card.trim().length() == 0) {
+                toast("此人員帳號或卡片授權已變更，請重新感應卡片登入");
+                showLogin();
+                return;
+            }
+            boolean roleChanged = !latest.role.equals(currentStaff.role);
+            currentStaff = latest;
+            if (roleChanged && curTab == 2) show(2);
+        }
         if ((flags & AppCore.REV_SETTINGS) != 0) refreshHeaderShift();
         if (curTab == 0 && (flags & (AppCore.REV_ORDERS | AppCore.REV_CATALOG | AppCore.REV_COUPONS)) != 0) {
             reloadCatalogAndStock();

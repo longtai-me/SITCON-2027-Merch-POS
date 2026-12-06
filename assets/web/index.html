@@ -2413,6 +2413,8 @@ dialog::backdrop {
         } else {
           toast('仍無法連線至 NB55 主機，請檢查 Wi-Fi', true);
         }
+      } catch (_) {
+        toast('仍無法連線至 NB55 主機，請檢查 Wi-Fi', true);
       } finally {
         btn.disabled = false;
         btn.textContent = '立即重連';
@@ -2421,8 +2423,8 @@ dialog::backdrop {
   }
 
   async function refreshInfoOnly(fromLiveSync = true) {
-    const { ok, data } = await api('/api/info');
-    if (!ok || !data) return false;
+    const { data } = await api('/api/info');
+    if (!data) return false;
     if (data.needPin) { showPinGate(); return false; }
     if (data.needWebLogin) { clearSession(true); return false; }
     if (data.ok) {

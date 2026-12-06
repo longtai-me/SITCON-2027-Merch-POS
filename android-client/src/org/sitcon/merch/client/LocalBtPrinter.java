@@ -69,7 +69,9 @@ public class LocalBtPrinter {
     }
 
     public boolean isConnected() {
-        return connected && socket != null && socket.isConnected() && out != null;
+        BluetoothSocket s = this.socket;
+        OutputStream o = this.out;
+        return connected && s != null && s.isConnected() && o != null;
     }
 
     public String getDeviceName() { return deviceName; }

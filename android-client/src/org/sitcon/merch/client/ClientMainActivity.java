@@ -1719,13 +1719,14 @@ public class ClientMainActivity extends Activity {
                     toast("已清除折扣碼");
                     return;
                 }
+                final int snapSub = cartSubtotal();
                 netExec.execute(new Runnable() {
                     @Override public void run() {
                         try {
-                            final JSONObject r = api.checkCoupon(code, cartSubtotal());
+                            final JSONObject r = api.checkCoupon(code, snapSub);
                             ui.post(new Runnable() {
                                 @Override public void run() {
-                                    if (seq != couponCheckSeq) return;
+                                    if (isUiDead() || seq != couponCheckSeq) return;
                                     if (r.optBoolean("ok", false)) {
                                         couponCode = r.optString("code", code);
                                         couponLabel = r.optString("label", couponCode);
@@ -2276,13 +2277,14 @@ public class ClientMainActivity extends Activity {
                     toast("已清除折扣碼");
                     return;
                 }
+                final int snapSub = cartSubtotal();
                 netExec.execute(new Runnable() {
                     @Override public void run() {
                         try {
-                            final JSONObject r = api.checkCoupon(code, cartSubtotal());
+                            final JSONObject r = api.checkCoupon(code, snapSub);
                             ui.post(new Runnable() {
                                 @Override public void run() {
-                                    if (seq != couponCheckSeq) return;
+                                    if (isUiDead() || seq != couponCheckSeq) return;
                                     if (r.optBoolean("ok", false)) {
                                         couponCode = r.optString("code", code);
                                         couponLabel = r.optString("label", couponCode);

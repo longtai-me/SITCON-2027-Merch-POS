@@ -219,15 +219,17 @@ struct ReportView: View {
                         if store.isAdmin {
                             Button {
                                 Task {
-                                    var path = "/api/export/report.csv?mode=\(mode)"
-                                    if mode != "all" && !activeShift.isEmpty,
-                                       let enc = activeShift.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-                                        path += "&shift=\(enc)"
+                                    var comps = URLComponents()
+                                    comps.path = "/api/export/report.csv"
+                                    var q: [URLQueryItem] = [URLQueryItem(name: "mode", value: mode)]
+                                    if mode != "all" && !activeShift.isEmpty {
+                                        q.append(URLQueryItem(name: "shift", value: activeShift))
                                     }
-                                    if !selectedTerminal.isEmpty,
-                                       let enc = selectedTerminal.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-                                        path += "&terminal=\(enc)"
+                                    if !selectedTerminal.isEmpty {
+                                        q.append(URLQueryItem(name: "terminal", value: selectedTerminal))
                                     }
+                                    comps.queryItems = q
+                                    let path = comps.string ?? "/api/export/report.csv?mode=\(mode)"
                                     exportURL = await store.exportTempFile(path: path, filename: "SITCON2027_report.csv")
                                 }
                             } label: {
