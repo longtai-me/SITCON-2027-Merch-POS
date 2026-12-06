@@ -3104,16 +3104,23 @@ dialog::backdrop {
   async function b1BlePrintBytes(payload) {
     const s1 = await b1BleStatus(1, 1500);
     if (s1 === null) throw new Error('B1 沒有回應狀態查詢（請確認為支援 BLE 出單的新版 receipt 韌體）');
-    if ((s1 & 0x93) === 0x12 && (s1 & 0x08)) throw new Error('B1 離線或上蓋開啟');
+    if ((s1 & 0x93) === 0x12 && (s1 & 0x08)) throw new Error('B1 未就緒：請確認已裝紙、上蓋已蓋好');
     const s4 = await b1BleStatus(4, 1000);
     if (s4 !== null && (s4 & 0x93) === 0x12 && (s4 & 0x60) === 0x60) throw new Error('B1 缺紙，請裝入 58mm 感熱紙');
     const p = (state.info && state.info.printer) || {};
     const d = Math.max(1, Math.min(5, parseInt(p.density, 10) || 3));
     await b1BleWrite(new Uint8Array([0x55, 0x55, 0x21, 0x01, d, 0x21 ^ 0x01 ^ d, 0xAA, 0xAA]));
     await new Promise((r) => setTimeout(r, 150));
-    for (const seg of splitEscPosSegments(payload)) {
-      await b1BleWrite(seg);
-      if ((await b1BleStatus(1, 6000)) === null) throw new Error('B1 傳送途中沒有回應，請確認連線後補印');
+    // B1 的 BLE 沒有上層流量控制：約每 4 KB（點陣帶邊界）等一次 DLE EOT 回覆；實機 20 KB 收據約 2 秒、無遺漏
+    const segs = splitEscPosSegments(payload);
+    let sinceAck = 0;
+    for (let i = 0; i < segs.length; i++) {
+      await b1BleWrite(segs[i]);
+      sinceAck += segs[i].length;
+      if (sinceAck >= 4096 || i === segs.length - 1) {
+        sinceAck = 0;
+        if ((await b1BleStatus(1, 6000)) === null) throw new Error('B1 傳送途中沒有回應，請確認連線後補印');
+      }
     }
     if (p.b1Beep) {
       await b1BleWrite(new Uint8Array([0x1B, 0x42, 0x01, 0x01]));

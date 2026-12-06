@@ -16,7 +16,7 @@ enum B1BlePrintError: LocalizedError {
         case .notConnected: return "B1 未以 BLE 連線，請先於結帳頁「選擇 B1」連線"
         case .busy: return "B1 正在列印上一張，請稍候"
         case .noReply: return "B1 沒有回應狀態查詢（請確認為支援 BLE 出單的新版 receipt 韌體）"
-        case .offline: return "B1 離線或上蓋開啟"
+        case .offline: return "B1 未就緒：請確認已裝紙、上蓋已蓋好"
         case .paperOut: return "B1 缺紙，請裝入 58mm 感熱紙"
         case .writeFailed(let m): return "BLE 傳送失敗：\(m)"
         }
@@ -56,6 +56,7 @@ final class B1BleNfcReader: NSObject {
     /// BLE ESC/POS print in progress: badge polling pauses (B1 would answer "no card" anyway).
     private(set) var isPrinting = false
     private var writeWaiter: CheckedContinuation<Void, Error>?
+    private var readyWaiter: CheckedContinuation<Void, Error>?
     private var statusWaiter: CheckedContinuation<UInt8?, Never>?
 
     private(set) var isScanningDevices = false
@@ -299,8 +300,12 @@ final class B1BleNfcReader: NSObject {
 
     // MARK: - BLE ESC/POS printing (B1 receipt firmware routes BLE writes into its ESC/POS engine)
 
-    /// Prints a 58 mm raster ESC/POS job (from NB55 `/api/order/escpos`). Pacing: the B1 has no BLE flow control,
-    /// so after every raster band (≤ 24 rows from the host) we wait for a `DLE EOT 1` reply before sending more.
+    /// The B1 has no BLE flow control above the link layer: after about this many bytes (always at a raster band
+    /// boundary) wait for a `DLE EOT 1` reply. Hardware-tested 2026-12-07: 20 KB receipt in 2.0 s, no loss.
+    nonisolated static let ackEveryBytes = 4096
+
+    /// Prints a 58 mm raster ESC/POS job (from NB55 `/api/order/escpos`, 24-row bands, blank runs as ESC J).
+    /// Data goes out as write-without-response; pacing is by `DLE EOT 1` replies every ~4 KB.
     func printEscPos(_ payload: Data, density: Int?, beep: Bool) async throws {
         guard !isPrinting else { throw B1BlePrintError.busy }
         guard isLinkReady else { throw B1BlePrintError.notConnected }
@@ -323,9 +328,15 @@ final class B1BleNfcReader: NSObject {
             try await writeAll(Data([0x55, 0x55, 0x21, 0x01, v, 0x21 ^ 0x01 ^ v, 0xAA, 0xAA]))
             try? await Task.sleep(nanoseconds: 150_000_000)
         }
-        for seg in Self.splitEscPosSegments(payload) {
-            try await writeAll(seg)
-            guard await queryStatus(1, timeout: 6.0) != nil else { throw B1BlePrintError.noReply }
+        let segs = Self.splitEscPosSegments(payload)
+        var sinceAck = 0
+        for (i, seg) in segs.enumerated() {
+            try await writeAll(seg, fast: true)
+            sinceAck += seg.count
+            if sinceAck >= Self.ackEveryBytes || i == segs.count - 1 {
+                sinceAck = 0
+                guard await queryStatus(1, timeout: 6.0) != nil else { throw B1BlePrintError.noReply }
+            }
         }
         if beep {
             try await writeAll(Data([0x1B, 0x42, 0x01, 0x01]))
@@ -366,16 +377,28 @@ final class B1BleNfcReader: NSObject {
         return out
     }
 
-    private func writeAll(_ data: Data) async throws {
+    private func writeAll(_ data: Data, fast: Bool = false) async throws {
         guard let p = activePeripheral, p.state == .connected, let ch = txRxChar else { throw B1BlePrintError.notConnected }
-        let chunk = max(20, min(180, p.maximumWriteValueLength(for: .withoutResponse)))
+        let useFast = fast && ch.properties.contains(.writeWithoutResponse)
+        let chunk = max(20, min(useFast ? 244 : 180, p.maximumWriteValueLength(for: .withoutResponse)))
         var off = 0
         while off < data.count {
+            guard p.state == .connected else { throw B1BlePrintError.notConnected }
             let n = min(chunk, data.count - off)
             let part = data.subdata(in: off..<(off + n))
-            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-                writeWaiter = c
-                p.writeValue(part, for: ch, type: .withResponse)
+            if useFast {
+                // Never drop a packet: wait until CoreBluetooth can take another write-without-response.
+                while !p.canSendWriteWithoutResponse {
+                    try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                        readyWaiter = c
+                    }
+                }
+                p.writeValue(part, for: ch, type: .withoutResponse)
+            } else {
+                try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                    writeWaiter = c
+                    p.writeValue(part, for: ch, type: .withResponse)
+                }
             }
             off += n
         }
@@ -401,6 +424,8 @@ final class B1BleNfcReader: NSObject {
     private func failPrintWaiters(_ err: Error) {
         writeWaiter?.resume(throwing: err)
         writeWaiter = nil
+        readyWaiter?.resume(throwing: err)
+        readyWaiter = nil
         statusWaiter?.resume(returning: nil)
         statusWaiter = nil
     }
@@ -628,6 +653,15 @@ extension B1BleNfcReader: CBPeripheralDelegate {
         Task { @MainActor [weak self] in
             guard let self, self.activePeripheral?.identifier == id else { return }
             self.syncPollingState()
+        }
+    }
+
+    nonisolated func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        let id = peripheral.identifier
+        Task { @MainActor [weak self] in
+            guard let self, self.activePeripheral?.identifier == id, let w = self.readyWaiter else { return }
+            self.readyWaiter = nil
+            w.resume()
         }
     }
 

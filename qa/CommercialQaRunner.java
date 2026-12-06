@@ -122,6 +122,36 @@ public class CommercialQaRunner {
         boolean badArg = false;
         try { EscPosRaster.encode(w, 1, 0, null); } catch (IllegalArgumentException e) { badArg = true; }
         check(badArg, "bandRows=0 must be rejected"); n++;
+        // BLE 版：中間整段空白改 ESC J，展開後必須與原圖逐列相同（底部空白保留點陣、單列空白不壓縮、超過 600 列的空白只壓 600）
+        final int hb = 900;
+        final boolean[] ink = new boolean[hb];
+        for (int y = 0; y < hb; y++) ink[y] = (y < 30) || y == 31 || (y >= 100 && y < 130) || (y >= 800 && y < 820);
+        byte[] fb = EscPosRaster.encodeForBle(w, hb, new EscPosRaster.RowSource() {
+            @Override public void getRows(int[] dst, int y0, int rows) {
+                for (int r = 0; r < rows; r++) for (int x = 0; x < w; x++)
+                    dst[r * w + x] = (ink[y0 + r] && ((x + y0 + r) % 3 == 0)) ? 0xFF000000 : 0xFFFFFFFF;
+            }
+        });
+        java.util.List<Boolean> replay = new java.util.ArrayList<Boolean>();
+        int fo = 5, feeds = 0, pend = 0;
+        while (fo < fb.length - 7) {
+            if ((fb[fo] & 0xFF) == 0x1B && fb[fo + 1] == 'J') { pend = Math.min(600, pend + (fb[fo + 2] & 0xFF)); feeds++; fo += 3; continue; }
+            check((fb[fo] & 0xFF) == 0x1D && fb[fo + 1] == 'v', "encodeForBle: unexpected byte at " + fo);
+            for (; pend > 0; pend--) replay.add(Boolean.FALSE);
+            int bh = (fb[fo + 6] & 0xFF) | ((fb[fo + 7] & 0xFF) << 8);
+            check(bh <= EscPosRaster.BLE_BAND_ROWS, "encodeForBle band too tall");
+            for (int r = 0; r < bh; r++) {
+                boolean any = false;
+                for (int k = 0; k < 48; k++) any |= fb[fo + 8 + r * 48 + k] != 0;
+                replay.add(any);
+            }
+            fo += 8 + bh * 48;
+        }
+        check(pend == 0 && replay.size() == hb, "encodeForBle replay rows " + replay.size()); n++;
+        boolean same = true;
+        for (int y = 0; y < hb; y++) same &= replay.get(y) == ink[y];
+        check(same && feeds >= 3, "encodeForBle must replay to the original rows"); n++;
+        check(fb.length < 5 + hb * 48 / 2, "encodeForBle should shrink blank-heavy receipts: " + fb.length); n++;
         System.out.println("B1_QA=PASS");
         System.out.println("B1_CHECKS=" + n);
     }

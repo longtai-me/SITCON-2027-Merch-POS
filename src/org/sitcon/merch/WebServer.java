@@ -2567,7 +2567,7 @@ public class WebServer {
 
     private void sendEscPos(OutputStream out, Bitmap bmp) throws IOException {
         byte[] payload;
-        try { payload = EscPosRaster.encode(bmp, EscPosRaster.BLE_BAND_ROWS); } finally { bmp.recycle(); }
+        try { payload = EscPosRaster.encodeForBle(bmp); } finally { bmp.recycle(); }
         sendBytes(out, 200, "OK", "application/octet-stream", payload, null);
     }
 

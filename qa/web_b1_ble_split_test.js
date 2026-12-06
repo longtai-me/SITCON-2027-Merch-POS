@@ -29,5 +29,13 @@ segs.forEach((s, i) => {
   }
 });
 if (total !== b.length) throw new Error('segments lost bytes');
+// ESC J 走紙（n 可能等於 0x1D）必須留在兩帶之間，不可被切進影像或吃掉下一帶的開頭
+{
+  const band = (h) => [0x1D, 0x76, 0x30, 0x00, 48, 0, h, 0].concat(new Array(48 * h).fill(0x0F));
+  const j = Uint8Array.from([0x1B, 0x40, 0x1B, 0x61, 0x01].concat(band(24), [0x1B, 0x4A, 0x1D], band(5), [0x1B, 0x64, 0x04, 0x1D, 0x56, 0x42, 0x00]));
+  const sg = split(j);
+  if (sg.length !== 3 || sg[1][0] !== 0x1B || sg[1][1] !== 0x4A || sg[1][2] !== 0x1D || sg[1][3] !== 0x1D || sg[1].length !== 3 + 8 + 48 * 5)
+    throw new Error('ESC J must stay at the start of the next segment');
+}
 if (split(Uint8Array.from([0x1B, 0x42, 1, 1])).length !== 1) throw new Error('non-raster job must be one segment');
 console.log('WEB_B1_BLE_SPLIT=PASS');
