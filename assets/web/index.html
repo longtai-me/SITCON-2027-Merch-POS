@@ -319,7 +319,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 }
 .pos-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 368px;
+  grid-template-columns: minmax(0, 1.45fr) minmax(370px, 440px);
   gap: 18px;
   align-items: start;
 }
@@ -490,8 +490,11 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 }
 .merch-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+}
+@media (max-width: 1120px) {
+  .merch-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .merch-tile {
   border: 1px solid var(--border);
@@ -639,12 +642,46 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 }
 .switch input { width: 17px; height: 17px; accent-color: var(--ink); }
 
-/* ---------- Sticky Cart Summary ---------- */
+/* ---------- Tablet-style Sticky Right Register Panel ---------- */
+.pos-checkout-pane {
+  position: sticky;
+  top: 72px;
+  max-height: calc(100dvh - 88px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.pos-checkout-scroll {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pane-section {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.pane-section .card-hd { margin-bottom: 10px; }
+.pane-section .card-title { font-size: 14px; }
+.pos-checkout-footer {
+  flex: none;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
 .cart-card { position: sticky; top: 72px; }
 .cart-list {
-  max-height: 320px;
+  max-height: 220px;
   overflow-y: auto;
-  margin: 0 0 14px;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
@@ -958,6 +995,9 @@ dialog::backdrop {
   .topbar-inner { grid-template-columns: 1fr auto; padding: 10px 14px; }
   .nav-tabs { display: none; }
   .pos-grid, .two-col { grid-template-columns: 1fr; gap: 14px; }
+  .pos-checkout-pane { position: static; max-height: none; overflow: visible; }
+  .pos-checkout-scroll { overflow: visible; }
+  .pos-checkout-footer #btn-checkout { display: none; }
   .cart-card { position: static; }
   .cart-card #btn-checkout { display: none; }
   .kpi-grid { grid-template-columns: 1fr; gap: 10px; }
@@ -1111,117 +1151,125 @@ dialog::backdrop {
       <span>⚠ 與 NB55 主機連線中斷，已暫時鎖定結帳以避免重複入帳或庫存錯帳；正在自動重連…</span>
       <button id="btn-offline-reconnect" type="button" class="btn btn-sm btn-danger">立即重連</button>
     </div>
-    <!-- ========== Tab 0: POS Checkout ========== -->
+    <!-- ========== Tab 0: POS Checkout (Tablet Split-Pane Layout) ========== -->
     <section id="tab-pos">
       <div class="pos-grid">
-        <div>
-          <div class="card">
-            <div class="card-hd">
-              <h2 class="card-title">紀念品</h2>
-              <button id="btn-custom-item" type="button" class="btn btn-sm btn-soft">＋ 其他</button>
-            </div>
-            <div id="cat-bar" class="cat-bar" role="tablist" aria-label="商品分類"></div>
-            <div id="merch-grid" class="merch-grid"></div>
+        <!-- Left Pane: Pure Merch Catalog (Category Bar + 3-Col Grid) -->
+        <div class="card">
+          <div class="card-hd">
+            <h2 class="card-title">紀念品</h2>
+            <button id="btn-custom-item" type="button" class="btn btn-sm btn-soft">＋ 其他</button>
           </div>
+          <div id="cat-bar" class="cat-bar" role="tablist" aria-label="商品分類"></div>
+          <div id="merch-grid" class="merch-grid"></div>
+        </div>
 
-          <div class="card">
-            <div class="card-hd">
-              <h2 class="card-title">折扣碼</h2>
-            </div>
-            <div class="row-nowrap">
-              <label class="sr-only" for="coupon-input">折扣碼</label>
-              <input id="coupon-input" class="input mono grow" type="text" placeholder="輸入折扣碼（例：SITCON42）" autocomplete="off" style="text-transform:uppercase;">
-              <button id="btn-coupon-apply" type="button" class="btn btn-primary">套用</button>
-              <button id="btn-coupon-clear" type="button" class="btn btn-soft hidden">清除</button>
-            </div>
-            <div id="coupon-feedback" class="hidden" role="status"></div>
-          </div>
-
-          <div class="card">
-            <div class="card-hd">
-              <h2 class="card-title">付款方式</h2>
-            </div>
-            <div id="method-pills" class="seg-track" style="grid-template-columns:repeat(4,minmax(0,1fr));" role="radiogroup" aria-label="付款方式"></div>
-
-            <!-- 現金實收：實收金額輸入欄＋快速金額按鈕 -->
-            <div id="cash-box" class="cash-box">
-              <div class="field" style="margin-bottom:0;">
-                <label for="cash-paid">實收金額</label>
-                <div class="cash-row">
-                  <div class="cash-input-wrap">
-                    <span class="cash-prefix">NT$</span>
-                    <input id="cash-paid" class="input cash-input" type="number" inputmode="numeric" min="0" step="1" placeholder="留空＝剛剛好">
-                  </div>
-                  <div id="change-readout" class="change-readout hidden"></div>
-                </div>
-                <div class="cash-quick-row" role="group" aria-label="快速實收金額">
-                  <button type="button" class="cash-chip" data-cash-quick="exact">剛好</button>
-                  <button type="button" class="cash-chip" data-cash-quick="100">$100</button>
-                  <button type="button" class="cash-chip" data-cash-quick="500">$500</button>
-                  <button type="button" class="cash-chip" data-cash-quick="1000">$1,000</button>
-                </div>
+        <!-- Right Pane: Scrollable Cart / Coupon / Badge / Payment + Pinned Checkout Bar -->
+        <aside class="pos-checkout-pane" aria-label="結帳明細與收款">
+          <div class="pos-checkout-scroll">
+            <div class="pane-section">
+              <div class="card-hd">
+                <h2 class="card-title">已選商品</h2>
+                <span id="cart-count" class="card-sub">0 件</span>
               </div>
+              <ul id="cart-list" class="cart-list">
+                <li class="cart-empty">尚未選擇商品</li>
+              </ul>
             </div>
 
-            <!-- 轉帳帳戶／LINE Pay 交易編號：選擇「轉帳」或「LINE Pay」時顯示 -->
-            <div id="transfer-box" class="cash-box hidden">
-              <div class="field" style="margin-bottom:0;">
-                <label id="transfer-label" for="transfer-account">轉帳帳戶／後五碼</label>
-                <input id="transfer-account" class="input mono" type="text" placeholder="例：王小明 12345（選填）" autocomplete="off">
+            <div class="pane-section">
+              <div class="card-hd">
+                <h2 class="card-title">折扣碼</h2>
               </div>
-            </div>
-
-            <div class="field" style="margin-top:14px;">
-              <label for="attendee-badge">會眾名牌（選填，限領商品必掃）</label>
               <div class="row-nowrap">
+                <label class="sr-only" for="coupon-input">折扣碼</label>
+                <input id="coupon-input" class="input mono grow" type="text" placeholder="輸入折扣碼（例：SITCON42）" autocomplete="off" style="text-transform:uppercase;">
+                <button id="btn-coupon-apply" type="button" class="btn btn-primary">套用</button>
+                <button id="btn-coupon-clear" type="button" class="btn btn-soft hidden">清除</button>
+              </div>
+              <div id="coupon-feedback" class="hidden" role="status"></div>
+            </div>
+
+            <div class="pane-section">
+              <div class="card-hd">
+                <h2 class="card-title">會眾名牌（限領必掃）</h2>
+              </div>
+              <div class="row-nowrap">
+                <label class="sr-only" for="attendee-badge">會眾名牌</label>
                 <input id="attendee-badge" class="input mono grow" type="text" placeholder="請以讀卡機感應名牌" autocomplete="off" style="text-transform:uppercase;">
                 <button id="btn-badge-clear" type="button" class="btn btn-soft hidden">清除</button>
               </div>
               <div id="badge-feedback" class="hidden" role="status"></div>
             </div>
 
-            <div class="field" style="margin-top:12px;">
-              <label for="order-note">備註</label>
-              <input id="order-note" class="input" type="text" placeholder="選填">
+            <div class="pane-section">
+              <div class="card-hd">
+                <h2 class="card-title">付款方式</h2>
+              </div>
+              <div id="method-pills" class="seg-track" style="grid-template-columns:repeat(4,minmax(0,1fr));" role="radiogroup" aria-label="付款方式"></div>
+
+              <!-- 現金實收：實收金額輸入欄＋快速金額按鈕 -->
+              <div id="cash-box" class="cash-box" style="margin-top:10px;">
+                <div class="field" style="margin-bottom:0;">
+                  <label for="cash-paid">實收金額</label>
+                  <div class="cash-row">
+                    <div class="cash-input-wrap">
+                      <span class="cash-prefix">NT$</span>
+                      <input id="cash-paid" class="input cash-input" type="number" inputmode="numeric" min="0" step="1" placeholder="留空＝剛剛好">
+                    </div>
+                    <div id="change-readout" class="change-readout hidden"></div>
+                  </div>
+                  <div class="cash-quick-row" role="group" aria-label="快速實收金額">
+                    <button type="button" class="cash-chip" data-cash-quick="exact">剛好</button>
+                    <button type="button" class="cash-chip" data-cash-quick="100">$100</button>
+                    <button type="button" class="cash-chip" data-cash-quick="500">$500</button>
+                    <button type="button" class="cash-chip" data-cash-quick="1000">$1,000</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 轉帳帳戶／LINE Pay 交易編號：選擇「轉帳」或「LINE Pay」時顯示 -->
+              <div id="transfer-box" class="cash-box hidden" style="margin-top:10px;">
+                <div class="field" style="margin-bottom:0;">
+                  <label id="transfer-label" for="transfer-account">轉帳帳戶／後五碼</label>
+                  <input id="transfer-account" class="input mono" type="text" placeholder="例：王小明 12345（選填）" autocomplete="off">
+                </div>
+              </div>
+
+              <div class="field" style="margin-top:10px;">
+                <label for="order-note">備註</label>
+                <input id="order-note" class="input" type="text" placeholder="選填">
+              </div>
             </div>
           </div>
-        </div>
 
-        <aside class="card cart-card" aria-label="結帳明細">
-          <div class="card-hd">
-            <h2 class="card-title">結帳明細</h2>
-            <span id="cart-count" class="card-sub">0 件</span>
-          </div>
+          <div class="pos-checkout-footer">
+            <div id="summary-lines" class="summary-lines no-disc" style="border-top:0;padding-top:0;margin-bottom:10px;">
+              <div id="sum-sub-row" class="sum-row hidden">
+                <span>小計</span>
+                <span id="sum-subtotal" class="mono">NT$ 0</span>
+              </div>
+              <div id="sum-disc-row" class="sum-row disc hidden">
+                <span id="sum-disc-label">折抵</span>
+                <span id="sum-disc-val" class="mono">- NT$ 0</span>
+              </div>
+              <div class="sum-row total">
+                <span>合計</span>
+                <span id="sum-total" class="sum-total-amt">NT$ 0</span>
+              </div>
+              <div id="sum-change-row" class="sum-row change hidden">
+                <span id="sum-change-label">實收</span>
+                <span id="sum-change-val" class="mono"></span>
+              </div>
+            </div>
 
-          <ul id="cart-list" class="cart-list">
-            <li class="cart-empty">尚未選擇商品</li>
-          </ul>
-
-          <div id="summary-lines" class="summary-lines no-disc">
-            <div id="sum-sub-row" class="sum-row hidden">
-              <span>小計</span>
-              <span id="sum-subtotal" class="mono">NT$ 0</span>
+            <div class="row-nowrap">
+              <button id="btn-clear-cart" type="button" class="btn btn-ghost btn-clear">清空</button>
+              <button id="btn-checkout" type="button" class="btn btn-primary btn-lg grow" disabled>
+                <span>結帳並列印</span>
+                <span id="checkout-kbd" class="kbd">⌘↵</span>
+              </button>
             </div>
-            <div id="sum-disc-row" class="sum-row disc hidden">
-              <span id="sum-disc-label">折抵</span>
-              <span id="sum-disc-val" class="mono">- NT$ 0</span>
-            </div>
-            <div class="sum-row total">
-              <span>合計</span>
-              <span id="sum-total" class="sum-total-amt">NT$ 0</span>
-            </div>
-            <div id="sum-change-row" class="sum-row change hidden">
-              <span id="sum-change-label">實收</span>
-              <span id="sum-change-val" class="mono"></span>
-            </div>
-          </div>
-
-          <div class="row-nowrap">
-            <button id="btn-clear-cart" type="button" class="btn btn-ghost btn-clear">清空</button>
-            <button id="btn-checkout" type="button" class="btn btn-primary btn-lg grow" disabled>
-              <span>結帳並列印</span>
-              <span id="checkout-kbd" class="kbd">⌘↵</span>
-            </button>
           </div>
         </aside>
       </div>
