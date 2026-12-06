@@ -76,7 +76,7 @@ public final class B1BleNfcReader {
     private volatile boolean connecting = false;
     private volatile boolean autoListenEnabled = true;
     private volatile boolean shouldListenNow = false;
-    /** 名牌抬起去抖（共用 B1Protocol 規則：列印中的「無卡」不會被誤判為已拿開）。 */
+    /** 名牌感應事件判斷（共用 B1Protocol：會眾名牌感應到即帶入，非會眾卡只提示一次）。 */
     private final B1Protocol.BadgeDebouncer debouncer = new B1Protocol.BadgeDebouncer();
     private volatile String connectedAddr = "";
     private volatile String connectedName = "";
@@ -345,10 +345,6 @@ public final class B1BleNfcReader {
         syncPollingState();
     }
 
-    public void markBadgeConsumed(String uid) {
-        debouncer.markConsumed(uid, System.currentTimeMillis());
-    }
-
     public void clearLiftOffHold() {
         debouncer.clear();
     }
@@ -568,7 +564,7 @@ public final class B1BleNfcReader {
     private boolean handleFrame(B1Protocol.Frame f) {
         B1Protocol.NfcReading r = B1Protocol.parseNfcReply(f);
         if (r == null) return false;
-        int evt = debouncer.onReading(r, System.currentTimeMillis());
+        int evt = debouncer.onReading(r);
         if (evt == B1Protocol.BadgeDebouncer.EVT_BADGE) {
             String devName = !connectedName.isEmpty() ? connectedName : "B1";
             playBeep();

@@ -181,57 +181,25 @@ public final class B1Protocol {
     }
 
     /**
-     * 名牌抬起去抖。B1 列印中韌體一律回「無卡」，所以單次 00 不能當作抬起，否則結帳後留在 B1 上的名牌，
-     * 會在收據印完後被誤帶入下一位會眾。同一張卡須同時滿足以下兩點才解除鎖定：
-     * 連續 {@link #LIFT_OFF_EMPTY_POLLS} 次無卡，且距離上次讀到該卡至少 {@link #MIN_HOLD_MS} 毫秒（涵蓋一張收據的列印時間）。
-     * 「重刷」按鈕呼叫 {@link #clear()} 可立即解除。
+     * 名牌感應事件判斷。7-byte 會眾名牌：只要感應到就帶入（不論是否為新訂單、名牌是否拿開過），
+     * 是否繼續輪詢由各端「名牌欄是否為空」決定。非會眾卡（悠遊卡等）：同一張只提示一次，直到讀到「無卡」。
      */
     public static final class BadgeDebouncer {
-        public static final int LIFT_OFF_EMPTY_POLLS = 3;
-        public static final long MIN_HOLD_MS = 10000L;
         public static final int EVT_NONE = 0;
         public static final int EVT_BADGE = 1;
         public static final int EVT_WRONG_CARD = 2;
 
-        private String hold;
-        private long holdSeenAt;
-        private int emptyStreak;
-        private String lastEventUid = "";
-        private int lastEventLen;
+        private int warnedLen;
 
-        public void markConsumed(String uidHex, long nowMs) {
-            if (uidHex != null && uidHex.length() > 0) {
-                hold = uidHex.toUpperCase(Locale.US);
-                holdSeenAt = nowMs;
-                emptyStreak = 0;
-            }
-        }
-
-        public void clear() { hold = null; emptyStreak = 0; }
-
-        public String held() { return hold; }
-
-        public String lastUid() { return lastEventUid; }
-
-        public int lastLen() { return lastEventLen; }
-
-        public int onReading(NfcReading r, long nowMs) {
+        public int onReading(NfcReading r) {
             if (r == null) return EVT_NONE;
-            if (r.kind == NfcReading.EMPTY) {
-                if (hold != null && ++emptyStreak >= LIFT_OFF_EMPTY_POLLS && nowMs - holdSeenAt >= MIN_HOLD_MS) {
-                    hold = null;
-                    emptyStreak = 0;
-                }
-                return EVT_NONE;
-            }
-            emptyStreak = 0;
-            String key = r.kind == NfcReading.BADGE ? r.uidHex : ("NON7_" + r.uidLen);
-            if (key.equals(hold)) { holdSeenAt = nowMs; return EVT_NONE; }
-            hold = key;
-            holdSeenAt = nowMs;
-            lastEventUid = r.uidHex;
-            lastEventLen = r.uidLen;
-            return r.kind == NfcReading.BADGE ? EVT_BADGE : EVT_WRONG_CARD;
+            if (r.kind == NfcReading.EMPTY) { warnedLen = 0; return EVT_NONE; }
+            if (r.kind == NfcReading.BADGE) { warnedLen = 0; return EVT_BADGE; }
+            if (warnedLen == r.uidLen) return EVT_NONE;
+            warnedLen = r.uidLen;
+            return EVT_WRONG_CARD;
         }
+
+        public void clear() { warnedLen = 0; }
     }
 }

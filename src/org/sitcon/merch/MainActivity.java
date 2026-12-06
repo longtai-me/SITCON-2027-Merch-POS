@@ -1278,11 +1278,11 @@ public class MainActivity extends Activity {
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setBaselineAligned(false);
                 LinearLayout.LayoutParams rlp = mlp(-1, -2, 0, 0, 0, dp(10));
-                row.addView(buildItemCard(displayItems.get(i), displayExtra.get(i).booleanValue()), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1));
+                row.addView(buildItemCard(displayItems.get(i), displayExtra.get(i).booleanValue()), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 View spc = new View(this);
                 row.addView(spc, new LinearLayout.LayoutParams(dp(10), dp(1)));
                 if (i + 1 < displayItems.size()) {
-                    row.addView(buildItemCard(displayItems.get(i + 1), displayExtra.get(i + 1).booleanValue()), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1));
+                    row.addView(buildItemCard(displayItems.get(i + 1), displayExtra.get(i + 1).booleanValue()), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 } else {
                     row.addView(new View(this), new LinearLayout.LayoutParams(0, dp(1), 1));
                 }

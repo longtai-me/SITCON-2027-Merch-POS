@@ -153,15 +153,17 @@ def main() -> None:
         assert "encodeEscPosBitmap" not in src and "0x21 ^ 0x01" not in src, f"{name} must not duplicate B1 encoding"
         assert "(b1Beep && isNiimbotB1())" in src and "testB1Beep(" in src, f"{name} beep must be gated to B1"
     assert "B1Protocol.nfcPollFrame()" in b1_and and "B1Protocol.BadgeDebouncer" in b1_and and "holdUidUntilLiftOff" not in b1_and
-    assert "liftOffEmptyPolls = 3" in b1_ios and "minHoldSeconds: TimeInterval = 10" in b1_ios
-    assert "B1_LIFT_OFF_EMPTY_POLLS = 3" in b1_web and "B1_MIN_HOLD_MS = 10000" in b1_web
+    # 會眾名牌感應到即帶入（四端皆不得再鎖定已用過的名牌）
+    for name, src in (("iOS", b1_ios), ("Web", b1_web), ("Android", b1_and)):
+        assert "holdUid" not in src and "markBadgeConsumed" not in src, f"{name} must not hold consumed badges"
+    assert "warnedCardLen" in b1_ios and "warnedLen" in b1_web
     assert "0x55, 0x55, 0x1A, 0x01, 0x55, 0x4E, 0xAA, 0xAA" in b1_ios and "0x55, 0x55, 0x1A, 0x01, 0x55, 0x4E, 0xAA, 0xAA" in b1_web
     assert 'sp.getBoolean("b1_beep", false)' in b1_prn, "B1 beep must default OFF"
     assert '"/api/printer/test-beep"' in b1_ws and '.put("b1Beep"' in b1_ws and 'j.has("b1Beep")' in b1_ws
     assert "/api/printer/test-beep" in b1_web and "/api/printer/test-beep" in read_text("ios/Sources/Services/POSAPIClient.swift")
     assert "/api/printer/test-beep" in read_text("android-client/src/org/sitcon/merch/client/PosApiClient.java")
-    record("QA-B1-01", "B1 Firmware", "NIIMBOT B1 receipt 韌體協定共用模組、名牌抬起去抖與出單提示音",
-           f"{b1_checks} 項 JVM 測試（封包／分段解析／壞校驗重同步／列印中無卡不放行名牌／ESC/POS 點陣圖）＋ NB55／Android／iOS／Web 四端一致")
+    record("QA-B1-01", "B1 Firmware", "NIIMBOT B1 receipt 韌體協定共用模組、名牌感應與出單提示音",
+           f"{b1_checks} 項 JVM 測試（封包／分段解析／壞校驗重同步／名牌感應即帶入／ESC/POS 點陣圖）＋ NB55／Android／iOS／Web 四端一致")
 
     test_key = "sitcon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     vecs = [
@@ -360,6 +362,12 @@ def main() -> None:
     assert 'LINE Pay 交易編號' in ma and 'LINE Pay 交易編號' in html and '"paymentRef"' in ws and '"交易編號"' in rrj
     assert "soldCountsCached" in ac and "couponUsageCached" in ac and "invalidateInventoryCache" in ac and "core.soldCountsCached()" in ws
     assert "catalog-table-editor" in html and "cat-editor-table" in html and "detail-table" in html and "parseCatalogToRows" in html and "serializeCatalogRows" in html
+    # 商品卡不得以 MATCH_PARENT 高度放進 WRAP_CONTENT 的列（卡片內容區高度 0＋weight，會整列塌成 0，v2.7.2 實機回報結帳頁看不到商品）
+    _nb_main = read_text("src/org/sitcon/merch/MainActivity.java")
+    _cl_main = read_text("android-client/src/org/sitcon/merch/client/ClientMainActivity.java")
+    assert "buildItemCard(displayItems.get(i), displayExtra.get(i).booleanValue()), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1)" in _nb_main
+    assert "buildItemCard(displayItems.get(i + 1), displayExtra.get(i + 1).booleanValue()), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1)" in _nb_main
+    assert "buildProductCard(activeItems.optJSONObject(i + c)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)" in _cl_main
     record("QA-OPS-01", "Ops & Perf", "3 秒心跳離線偵測、依收銀員統計、LINE Pay 交易編號、庫存快取與表格目錄編輯器驗證", "/api/ping 3s / byCashier / LINE Pay+轉帳交易編號 / O(1) 庫存快取 / 表格編輯器")
 
     # v2.5.0-2.5.1 3rd-round white-box security audit + final 5 polish items

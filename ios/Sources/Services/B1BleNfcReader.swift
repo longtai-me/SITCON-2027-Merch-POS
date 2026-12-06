@@ -32,14 +32,10 @@ final class B1BleNfcReader: NSObject {
     private var lastAutoConnectAttempt: Date = .distantPast
     private var userInitiatedDisconnect = false
 
-    /// Lift-off debounce (same rule as Android `B1Protocol.BadgeDebouncer`): B1 answers "no card" for every poll
-    /// while it is printing, so a single empty reply is not a lift-off. The held UID is released only after
-    /// `liftOffEmptyPolls` consecutive empty replies AND `minHoldSeconds` since the card was last seen.
-    private static let liftOffEmptyPolls = 3
-    private static let minHoldSeconds: TimeInterval = 10
-    private var holdUidUntilLiftOff: String?
-    private var holdSeenAt: Date = .distantPast
-    private var emptyStreak = 0
+    /// Same rule as Android `B1Protocol.BadgeDebouncer`: a 7-byte attendee badge is filled in every time it is
+    /// sensed (polling itself pauses while the badge field is filled); a non-badge card is announced once until
+    /// an empty poll.
+    private var warnedCardLen = 0
     /// Pause emitting while checkout already has a valid badge or is not on checkout tab.
     private var shouldListenNow = false
 
@@ -102,17 +98,8 @@ final class B1BleNfcReader: NSObject {
         syncPollingState()
     }
 
-    /// Require the previously scanned card to be lifted off B1 before it can trigger again.
-    func markBadgeConsumed(_ uid: String?) {
-        guard let u = uid, !u.isEmpty else { return }
-        holdUidUntilLiftOff = u.uppercased()
-        holdSeenAt = Date()
-        emptyStreak = 0
-    }
-
     func clearLiftOffHold() {
-        holdUidUntilLiftOff = nil
-        emptyStreak = 0
+        warnedCardLen = 0
     }
 
     func startDiscovery() {
@@ -228,7 +215,7 @@ final class B1BleNfcReader: NSObject {
         stopPollingInternal()
         stopDiscovery()
         pendingAutoConnectId = nil
-        holdUidUntilLiftOff = nil
+        warnedCardLen = 0
         if let p = activePeripheral {
             central?.cancelPeripheralConnection(p)
         }
@@ -339,27 +326,13 @@ final class B1BleNfcReader: NSObject {
             if cmd == 0x1B && dlen >= 1 {
                 let uidLen = Int(pkt[4])
                 if uidLen == 0 {
-                    // Empty poll: card lifted, OR B1 is busy printing (firmware answers "no card" then too)
-                    if holdUidUntilLiftOff != nil {
-                        emptyStreak += 1
-                        if emptyStreak >= Self.liftOffEmptyPolls
-                            && Date().timeIntervalSince(holdSeenAt) >= Self.minHoldSeconds {
-                            holdUidUntilLiftOff = nil
-                            emptyStreak = 0
-                        }
-                    }
+                    warnedCardLen = 0
                     continue
                 }
-                emptyStreak = 0
                 if uidLen == 7 && dlen >= 8 {
+                    warnedCardLen = 0
                     let uidBytes = pkt[5..<12]
                     let hex = uidBytes.map { String(format: "%02X", $0) }.joined()
-                    if hex == holdUidUntilLiftOff {
-                        holdSeenAt = Date()
-                        continue
-                    }
-                    holdUidUntilLiftOff = hex
-                    holdSeenAt = Date()
                     let devName = connectedName ?? "B1"
                     playSuccessFeedback()
                     shouldListenNow = false
@@ -368,12 +341,8 @@ final class B1BleNfcReader: NSObject {
                     onUIDScanned?(hex, devName)
                     return
                 } else if uidLen != 7 && dlen >= 1 + uidLen {
-                    let key = "NON7_\(uidLen)"
-                    if holdUidUntilLiftOff == key {
-                        holdSeenAt = Date()
-                    } else {
-                        holdUidUntilLiftOff = key
-                        holdSeenAt = Date()
+                    if warnedCardLen != uidLen {
+                        warnedCardLen = uidLen
                         onStatusMessage?("偵測到 \(uidLen)-byte 卡片，請改刷 SITCON 7-byte 會眾名牌", true)
                     }
                 }

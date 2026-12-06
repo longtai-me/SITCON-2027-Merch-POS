@@ -904,8 +904,6 @@ final class POSStore: ObservableObject {
         cashPaidText = ""
         paymentRef = ""
         orderNote = ""
-        let prevBadge = normalizedBadgeUid
-        b1NfcReader.markBadgeConsumed(prevBadge)
         badgeUid = ""
         invalidateActiveOrderId()
     }

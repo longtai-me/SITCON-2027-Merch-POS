@@ -17,7 +17,7 @@
 - **管理員／收銀員最小權限分級（RBAC）**：NB55 可依身分核准收銀端為 `admin` 或 `cashier`，受限操作強制回傳 `403 ROLE_ADMIN_REQUIRED`，並相容 `2027-staff-reg` Google Sheet 人員 CSV 智慧匯入（含最後管理員守門與異動撤銷 Session）。
 - **筆電全鍵盤極速免滑鼠結帳與 Web POS 4 分頁改版**：Web POS 升級為 SITCON 綠「收銀端」4 分頁、平板／桌面雙欄分屏（3 欄商品卡＋右側獨立結帳面板）、8 卡設定後台與存根聯補印；支援 `⌘/Ctrl + Enter` 開啟確認、`Enter` 直接結帳列印／印存根聯／失敗重試，內建連點防護與單次冪等鍵。
 - **雙印表機智慧分流與各收銀台獨立出單（支援本機藍牙直連）**：支援「B1 / ESC/POS 經典藍牙出單機印收執聯 ＋ NB55 內建機同步印存根聯」免等撕紙；Android 收銀端更支援 **本機藍牙直連出單（`local_bt`）**，每台手機／平板可直接配對身邊的 58mm ESC/POS 出單機免經 NB55 轉發，同時保留透過 NB55 分流（NB55 內建／主機預設藍牙／`bt:<MAC>`）或不出單模式。
-- **NIIMBOT B1 receipt 韌體整合**：NB55 主機端與 Android 收銀端共用 `shared/src/org/sitcon/merch/b1`（B1 原生封包、名牌讀卡解析、ESC/POS 點陣圖編碼），四端統一名牌抬起去抖（B1 列印中回報「無卡」不會讓留在機上的名牌被帶入下一位）；新增可開關的 **B1 出單提示音**與「測試蜂鳴器」（需新版 B1 receipt 韌體，預設關閉）。
+- **NIIMBOT B1 receipt 韌體整合**：NB55 主機端與 Android 收銀端共用 `shared/src/org/sitcon/merch/b1`（B1 原生封包、名牌讀卡解析、ESC/POS 點陣圖編碼），四端統一名牌讀卡解析（會眾名牌放上 B1 即自動帶入）；新增可開關的 **B1 出單提示音**與「測試蜂鳴器」（需新版 B1 receipt 韌體，預設關閉）。
 - **原生 iOS（`ios/`）與通用 Android（`android-client/`）收銀端 App（功能 100% 齊平）**：NB55 定位為 **主機端**（純黑主題，內建收銀時保持螢幕常亮開關）、其他裝置定位為 **收銀端**（SITCON 綠主題），全面統一 `結帳 | 紀錄 | 報表 | 設定` 四分頁與 8 卡管理員後台；Android 平板（≥ 720dp）與 iPad 自動啟用響應式雙欄分屏與 Android 15 安全間距；內建三層極速區網偵測（< 0.5 秒找到 NB55）、依主機分存 TLS SHA-256 指紋綁定與原生 NFC 名牌感應。
 - **共用 Wi-Fi 企業級資安防護（通過四輪白箱深度審查）**：
   - 雙層本機臨時 Root CA（簽發後即銷毀 CA 私鑰）＋ 純伺服器葉憑證（ECDSA P-256、`cA=FALSE`、`digitalSignature`、`serverAuth`、IP SAN）＋ 6 組純 AEAD 加密套件白名單。

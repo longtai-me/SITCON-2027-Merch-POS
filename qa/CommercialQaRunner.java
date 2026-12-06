@@ -78,22 +78,19 @@ public class CommercialQaRunner {
         B1Protocol.NfcReading card4 = B1Protocol.parseNfcReply(new B1Protocol.FrameParser().feed(B1Protocol.frame(0x1B, unhex("04898A9952"))).get(0));
         check(card4.kind == B1Protocol.NfcReading.OTHER_CARD && card4.uidLen == 4 && "898A9952".equals(card4.uidHex), "4-byte card parse failed"); n++;
 
-        // 抬起去抖：B1 列印中回「無卡」不得放行同一張名牌
+        // 名牌感應：會眾名牌感應到即帶入（同一張也照樣帶入）；非會眾卡同長度只提示一次
         B1Protocol.BadgeDebouncer db = new B1Protocol.BadgeDebouncer();
-        long t0 = 1_000_000L;
-        check(db.onReading(rd, t0) == B1Protocol.BadgeDebouncer.EVT_BADGE, "first badge read must fire"); n++;
-        for (int i = 0; i < 6; i++) db.onReading(empty, t0 + 500 + i * 420);
-        check(db.onReading(rd, t0 + 4000) == B1Protocol.BadgeDebouncer.EVT_NONE, "badge left on B1 during print MUST NOT re-fire"); n++;
-        for (int i = 0; i < 2; i++) db.onReading(empty, t0 + 15000 + i * 420);
-        check(db.onReading(rd, t0 + 16000) == B1Protocol.BadgeDebouncer.EVT_NONE, "2 empty polls must not release hold"); n++;
-        for (int i = 0; i < 3; i++) db.onReading(empty, t0 + 30000 + i * 420);
-        check(db.onReading(rd, t0 + 32000) == B1Protocol.BadgeDebouncer.EVT_BADGE, "lifted badge must fire again"); n++;
-        check(db.onReading(card4, t0 + 33000) == B1Protocol.BadgeDebouncer.EVT_WRONG_CARD
-                && db.onReading(card4, t0 + 33500) == B1Protocol.BadgeDebouncer.EVT_NONE, "wrong-card warning must fire once"); n++;
-        db.markConsumed("04a1b2c3d4e5f6", t0 + 40000);
-        check(db.onReading(rd, t0 + 40500) == B1Protocol.BadgeDebouncer.EVT_NONE, "markConsumed must hold (case-insensitive)"); n++;
-        db.clear();
-        check(db.onReading(rd, t0 + 41000) == B1Protocol.BadgeDebouncer.EVT_BADGE, "clear() (重刷) must release immediately"); n++;
+        check(db.onReading(rd) == B1Protocol.BadgeDebouncer.EVT_BADGE, "first badge read must fire"); n++;
+        check(db.onReading(rd) == B1Protocol.BadgeDebouncer.EVT_BADGE, "same badge must fire again (no hold)"); n++;
+        db.onReading(empty);
+        check(db.onReading(rd) == B1Protocol.BadgeDebouncer.EVT_BADGE, "badge after empty poll must fire"); n++;
+        check(db.onReading(card4) == B1Protocol.BadgeDebouncer.EVT_WRONG_CARD
+                && db.onReading(card4) == B1Protocol.BadgeDebouncer.EVT_NONE, "wrong-card warning must fire once"); n++;
+        check(db.onReading(rd) == B1Protocol.BadgeDebouncer.EVT_BADGE
+                && db.onReading(card4) == B1Protocol.BadgeDebouncer.EVT_WRONG_CARD, "badge resets wrong-card warning"); n++;
+        db.onReading(empty);
+        check(db.onReading(card4) == B1Protocol.BadgeDebouncer.EVT_WRONG_CARD, "empty poll resets wrong-card warning"); n++;
+        check(db.onReading(null) == B1Protocol.BadgeDebouncer.EVT_NONE, "null reading ignored"); n++;
 
         // ESC/POS 點陣圖編碼（384 dots，256 列一帶）
         final int w = EscPosRaster.HEAD_DOTS, h = 300;

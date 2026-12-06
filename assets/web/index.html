@@ -2738,14 +2738,10 @@ dialog::backdrop {
   /* ---------- NIIMBOT B1 Web Bluetooth NFC Badge Reader (Continuous Auto-Listen) ---------- */
   const B1_BLE_SERVICE = 'e7810a71-73ae-499d-8c15-faa9aef0c3f2';
   const B1_NFC_POLL_PKT = new Uint8Array([0x55, 0x55, 0x1A, 0x01, 0x55, 0x4E, 0xAA, 0xAA]);
-  // 名牌抬起去抖（與 Android B1Protocol.BadgeDebouncer／iOS 相同）：B1 列印中一律回「無卡」，
-  // 須連續 3 次無卡且距上次讀到該卡 ≥ 10 秒才解除，避免留在 B1 上的名牌被帶入下一位會眾。
-  const B1_LIFT_OFF_EMPTY_POLLS = 3;
-  const B1_MIN_HOLD_MS = 10000;
-  function holdB1Badge(key) {
-    b1Nfc.holdUid = key || '';
-    b1Nfc.holdSeenAt = Date.now();
-    b1Nfc.emptyStreak = 0;
+  // 與 Android B1Protocol.BadgeDebouncer／iOS 相同：會眾名牌感應到即帶入（名牌欄有值時本來就暫停輪詢），
+  // 非會眾卡同一種長度只提示一次，直到讀到「無卡」。
+  function resetB1CardWarning() {
+    b1Nfc.warnedLen = 0;
   }
   const b1Nfc = {
     device: null,
@@ -2754,9 +2750,7 @@ dialog::backdrop {
     timer: null,
     polling: false,
     autoListen: true,
-    holdUid: '',
-    holdSeenAt: 0,
-    emptyStreak: 0,
+    warnedLen: 0,
     writing: false,
     writeErrors: 0,
     audioCtx: null
@@ -2897,18 +2891,13 @@ dialog::backdrop {
       if (cmd === 0x1B && dlen >= 1) {
         const uidLen = pkt[4];
         if (uidLen === 0) {
-          if (b1Nfc.holdUid && ++b1Nfc.emptyStreak >= B1_LIFT_OFF_EMPTY_POLLS
-              && Date.now() - b1Nfc.holdSeenAt >= B1_MIN_HOLD_MS) {
-            holdB1Badge('');
-          }
+          b1Nfc.warnedLen = 0;
           continue;
         }
-        b1Nfc.emptyStreak = 0;
         if (uidLen === 7 && dlen >= 8) {
+          b1Nfc.warnedLen = 0;
           let hex = '';
           for (let i = 0; i < 7; i++) hex += pkt[5 + i].toString(16).padStart(2, '0').toUpperCase();
-          if (hex === b1Nfc.holdUid) { b1Nfc.holdSeenAt = Date.now(); continue; }
-          holdB1Badge(hex);
           const devName = (b1Nfc.device && b1Nfc.device.name) || 'B1';
           playB1Beep();
           stopB1NfcPoll();
@@ -2917,11 +2906,8 @@ dialog::backdrop {
           toast(`✓ 已透過 ${devName} 感應名牌（尾碼 ****${hex.slice(-4)}）`);
           return;
         } else if (uidLen !== 7 && dlen >= 1 + uidLen) {
-          const key = `NON7_${uidLen}`;
-          if (b1Nfc.holdUid === key) {
-            b1Nfc.holdSeenAt = Date.now();
-          } else {
-            holdB1Badge(key);
+          if (b1Nfc.warnedLen !== uidLen) {
+            b1Nfc.warnedLen = uidLen;
             toast(`偵測到 ${uidLen}-byte 卡片，請改刷 SITCON 7-byte 會眾名牌`, true);
           }
         }
@@ -3013,7 +2999,7 @@ dialog::backdrop {
         b1Nfc.char = target;
       }
       b1Nfc.autoListen = true;
-      holdB1Badge('');
+      resetB1CardWarning();
       b1Nfc.writeErrors = 0;
       syncB1NfcListenContext();
     } catch (e) {
@@ -3032,7 +3018,7 @@ dialog::backdrop {
         return;
       }
       b1Nfc.autoListen = true;
-      holdB1Badge('');
+      resetB1CardWarning();
       if ($('attendee-badge').value.trim()) {
         $('attendee-badge').value = '';
         renderBadgeFeedback();
@@ -3227,8 +3213,6 @@ dialog::backdrop {
   }
 
   function resetCart() {
-    const prevBadge = normalizeNtagUid($('attendee-badge').value);
-    if (prevBadge) holdB1Badge(prevBadge);
     state.cart.clear();
     state.coupon = null;
     state.couponError = '';

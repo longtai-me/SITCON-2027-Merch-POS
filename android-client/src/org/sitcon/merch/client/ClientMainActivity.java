@@ -1654,10 +1654,8 @@ public class ClientMainActivity extends Activity {
     private void clearCart() {
         couponCheckSeq++;
         cart.clear();
-        String prevBadge = badgeUid;
         couponCode = ""; couponLabel = ""; couponDiscount = 0;
         cashPaidText = ""; paymentRef = ""; orderNote = ""; badgeUid = "";
-        if (b1BleNfc != null) b1BleNfc.markBadgeConsumed(prevBadge);
         activeClientOrderId = "";
         checkoutOutcomeUncertain = false;
         if (authenticated) renderMainScreen();
@@ -1933,7 +1931,7 @@ public class ClientMainActivity extends Activity {
                 for (int c = 0; c < cols; c++) {
                     if (c > 0) row.addView(new View(this), new LinearLayout.LayoutParams(dp(10), dp(1)));
                     if (i + c < activeItems.length()) {
-                        row.addView(buildProductCard(activeItems.optJSONObject(i + c)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+                        row.addView(buildProductCard(activeItems.optJSONObject(i + c)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                     } else {
                         row.addView(new View(this), new LinearLayout.LayoutParams(0, dp(1), 1f));
                     }
