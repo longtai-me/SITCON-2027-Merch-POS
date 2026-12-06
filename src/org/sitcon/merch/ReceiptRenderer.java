@@ -43,6 +43,14 @@ public class ReceiptRenderer {
     }
 
     public static Bitmap render(Db.Order o, String copyLabel, String title, String footer, Bitmap logo, boolean testWatermark, int density) {
+        return render(o, copyLabel, title, footer, logo, testWatermark, density, null);
+    }
+
+    /**
+     * headOut[0] 收到「收據頭」高度：Logo／標題／聯別，與訂單內容無關（單號以上）。
+     * B1 BLE 直連可在結帳前先把這段送進 B1 暫存（ESC h），結帳後只送其下的本體。
+     */
+    public static Bitmap render(Db.Order o, String copyLabel, String title, String footer, Bitmap logo, boolean testWatermark, int density, int[] headOut) {
         int footerLines = (footer != null && footer.length() > 0) ? (footer.split("\n").length + 2) : 1;
         int estH = Math.max(1200, Math.min(16000, o.lines.size() * 84 + footerLines * 32 + 760));
         ReceiptRenderer x = new ReceiptRenderer(estH);
@@ -59,6 +67,7 @@ public class ReceiptRenderer {
             x.center("紀念品購買明細", 32, true);
             if (copyLabel != null && copyLabel.length() > 0) x.center("（" + copyLabel + "）", 20, false);
             x.y += 4;
+            if (headOut != null) headOut[0] = x.y;
             x.kv("單號", o.no, 22, true);
             x.kv("時間", new SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.TAIWAN).format(new Date(o.ts)), 20, false);
             x.dash();

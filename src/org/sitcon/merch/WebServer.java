@@ -1023,15 +1023,31 @@ public class WebServer {
                 String fallback = o.voided ? "作廢單" : "收執聯";
                 String label = AppCore.normalizeReceiptLabel(req.query.get("label"), fallback);
                 String f = AppCore.isStubLabel(label) ? "" : core.footer();
-                sendEscPos(out, ReceiptRenderer.render(o, label, AppCore.ORG, f, core.logoBw, core.testWatermarkEnabled(), core.printer.getDensity()));
+                int[] head = new int[1];
+                sendEscPos(out, req, ReceiptRenderer.render(o, label, AppCore.ORG, f, core.logoBw, core.testWatermarkEnabled(), core.printer.getDensity(), head), head[0]);
                 return;
             }
             if ("GET".equals(req.method) && "/api/printer/test-escpos".equals(req.path)) {
                 String label = AppCore.normalizeReceiptLabel(req.query.get("label"), "收執聯");
                 Db.Order o = buildTestOrder(session.name);
                 core.audit(session.name, req.clientIp, "PRINTER_TEST_LOCAL", label);
-                sendEscPos(out, ReceiptRenderer.render(o, label, AppCore.ORG, AppCore.isStubLabel(label) ? "" : core.footer(),
-                        core.logoBw, core.testWatermarkEnabled(), core.printer.getDensity()));
+                int[] head = new int[1];
+                sendEscPos(out, req, ReceiptRenderer.render(o, label, AppCore.ORG, AppCore.isStubLabel(label) ? "" : core.footer(),
+                        core.logoBw, core.testWatermarkEnabled(), core.printer.getDensity(), head), head[0]);
+                return;
+            }
+            // B1 BLE 直連：結帳前先送進 B1 暫存的收據頭（Logo／標題／聯別）。測試浮水印會跨過頭尾分界，此時不提供（204）。
+            if ("GET".equals(req.method) && "/api/printer/escpos-head".equals(req.path)) {
+                String label = AppCore.normalizeReceiptLabel(req.query.get("label"), "收執聯");
+                if (core.testWatermarkEnabled()) { sendBytes(out, 204, "No Content", "application/octet-stream", new byte[0], null); return; }
+                int[] head = new int[1];
+                Bitmap bmp = ReceiptRenderer.render(buildTestOrder(session.name), label, AppCore.ORG, "", core.logoBw, false, core.printer.getDensity(), head);
+                byte[] rows;
+                try { rows = EscPosRaster.packRows(bmp); } finally { bmp.recycle(); }
+                Map<String, String> hdr = new HashMap<String, String>();
+                hdr.put("X-B1-Head", EscPosRaster.headHash(rows, head[0]));
+                sendBytes(out, 200, "OK", "application/octet-stream",
+                        EscPosRaster.encodeRowsForBle(rows, 0, head[0], EscPosRaster.PART_HEAD, "1".equals(req.query.get("z"))), hdr);
                 return;
             }
 
@@ -2565,10 +2581,21 @@ public class WebServer {
         return o;
     }
 
-    private void sendEscPos(OutputStream out, Bitmap bmp) throws IOException {
-        byte[] payload;
-        try { payload = EscPosRaster.encodeForBle(bmp); } finally { bmp.recycle(); }
-        sendBytes(out, 200, "OK", "application/octet-stream", payload, null);
+    /**
+     * z=1：點陣改用 B1 receipt 韌體的 GS ( Z 壓縮。head=&lt;識別碼&gt;：收銀端說 B1 已暫存這個收據頭，
+     * 與本張收據的頭逐點相同時只回本體（X-B1-Part: body），否則回整張（full）。
+     */
+    private void sendEscPos(OutputStream out, HttpReq req, Bitmap bmp, int headRows) throws IOException {
+        byte[] rows;
+        int h;
+        try { rows = EscPosRaster.packRows(bmp); h = bmp.getHeight(); } finally { bmp.recycle(); }
+        String want = safe(req.query.get("head"));
+        boolean body = headRows > 0 && headRows < h && want.length() > 0 && want.equals(EscPosRaster.headHash(rows, headRows));
+        byte[] payload = EscPosRaster.encodeRowsForBle(rows, body ? headRows : 0, h,
+                body ? EscPosRaster.PART_BODY : EscPosRaster.PART_FULL, "1".equals(req.query.get("z")));
+        Map<String, String> hdr = new HashMap<String, String>();
+        hdr.put("X-B1-Part", body ? "body" : "full");
+        sendBytes(out, 200, "OK", "application/octet-stream", payload, hdr);
     }
 
     private void sendBitmapPng(OutputStream out, Bitmap bmp) throws IOException {

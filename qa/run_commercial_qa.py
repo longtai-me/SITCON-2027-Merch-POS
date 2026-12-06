@@ -168,7 +168,13 @@ def main() -> None:
     assert "/api/printer/test-beep" in b1_web and "/api/printer/test-beep" in read_text("ios/Sources/Services/POSAPIClient.swift")
     assert "/api/printer/test-beep" in read_text("android-client/src/org/sitcon/merch/client/PosApiClient.java")
     # BLE 直連出單（iOS／網頁）：主機回傳 24 列一帶的 ESC/POS，收銀端依點陣帶切段並以 DLE EOT 節流
-    assert '"/api/order/escpos"' in b1_ws and '"/api/printer/test-escpos"' in b1_ws and "EscPosRaster.encodeForBle(" in b1_ws
+    assert '"/api/order/escpos"' in b1_ws and '"/api/printer/test-escpos"' in b1_ws and "EscPosRaster.encodeRowsForBle(" in b1_ws
+    # 收據頭預送（ESC h）＋ GS ( Z 壓縮：主機以頭的識別碼決定只回本體或整張
+    assert '"/api/printer/escpos-head"' in b1_ws and '"X-B1-Head"' in b1_ws and '"X-B1-Part"' in b1_ws
+    for name, src in (("iOS", b1_ios), ("Web", b1_web)):
+        assert "/api/printer/escpos-head" in (src + read_text("ios/Sources/Services/POSAPIClient.swift")), name
+        assert ("0x1B, 0x68" in src) and ("0x1D && b[i + 1] == 0x28" in src or "0x1D && b[i + 1] === 0x28" in src), \
+            f"{name} must arm/claim the B1 receipt head (ESC h) and split GS ( Z bands"
     for name, src in (("iOS", b1_ios), ("Web", b1_web)):
         assert ("splitEscPosSegments" in src) and ("0x10, 0x04" in src), f"{name} BLE print must pace by DLE EOT per band"
     _store = read_text("ios/Sources/Services/POSStore.swift")

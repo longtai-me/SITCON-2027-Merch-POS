@@ -60,6 +60,14 @@ final class B1BleNfcReader: NSObject {
     /// Density already sent on this BLE connection (B1 keeps it until power-off); resent after reconnect.
     private var sentDensity: Int?
     private var statusWaiter: CheckedContinuation<UInt8?, Never>?
+    /// B1 receipt firmware with `ESC h` head hold + `GS ( Z` compressed raster (nil = not probed on this link yet).
+    private(set) var fastFirmware: Bool?
+    /// Receipt head (logo / title / copy label) pre-sent and held in the B1 on this link.
+    private var armedHead: (label: String, hash: String)?
+    /// A head transfer broke off: whatever the B1 holds must be dropped before the next job.
+    private var headMustDrop = false
+    /// Fires once notifications are on (link usable): the store pre-sends the next receipt head.
+    var onLinkReady: (() -> Void)?
 
     private(set) var isScanningDevices = false
     private(set) var isPollingBadge = false
@@ -306,9 +314,14 @@ final class B1BleNfcReader: NSObject {
     /// boundary) wait for a `DLE EOT 1` reply. Hardware-tested 2026-12-07: 20 KB receipt in 2.0 s, no loss.
     nonisolated static let ackEveryBytes = 4096
 
+    /// `fetch(z, head)`: host ESC/POS for this receipt — `z` asks for `GS ( Z` compressed bands, `head` is the hash
+    /// of the head the B1 holds; the host answers with only the body when that head matches (`isBody`).
+    typealias EscPosFetch = (_ z: Bool, _ head: String?) async throws -> (data: Data, isBody: Bool)
+
     /// Prints a 58 mm raster ESC/POS job (from NB55 `/api/order/escpos`, 24-row bands, blank runs as ESC J).
     /// Data goes out as write-without-response; pacing is by `DLE EOT 1` replies every ~4 KB.
-    func printEscPos(_ payload: Data, density: Int?, beep: Bool) async throws {
+    /// With the fast receipt firmware the head was pre-sent (`armHead`) and only the compressed body crosses BLE.
+    func printEscPos(label: String, fetch: @escaping EscPosFetch, density: Int?, beep: Bool) async throws {
         guard !isPrinting else { throw B1BlePrintError.busy }
         guard isLinkReady else { throw B1BlePrintError.notConnected }
         isPrinting = true
@@ -319,16 +332,47 @@ final class B1BleNfcReader: NSObject {
             syncPollingState()
             onStateChanged?()
         }
+        let armed = armedHead?.label == label ? armedHead : nil
+        let askZ = fastFirmware == true
+        // The host renders while the B1 answers: fetch in parallel with the status / head queries.
+        let fetchTask = Task { @MainActor in try await fetch(askZ, armed?.hash) }
+        defer { fetchTask.cancel() }
         // One status query only (a late badge-poll reply is ≥ 7 bytes, so it can't be mistaken for it).
         // The B1 reports "offline" (bit 3) for no paper and for an open lid alike; DLE EOT 4 misses no-paper.
         guard let s1 = await queryStatus(1, timeout: 1.5) else { throw B1BlePrintError.noReply }
         if (s1 & 0x93) == 0x12 && (s1 & 0x08) != 0 { throw B1BlePrintError.offline }
+        var held = false
+        if armedHead != nil || headMustDrop || fastFirmware == nil {
+            // ESC h 2: '1' = the head is still held. Older firmware ignores it (no reply) -> plain path for good.
+            let r = await queryReply(Data([0x1B, 0x68, 0x02]), timeout: 0.8)
+            fastFirmware = r != nil
+            held = r == 0x31
+        }
+        let wasArmed = armedHead != nil
+        armedHead = nil
+        var (payload, isBody) = try await fetchTask.value
+        if (isBody && !(held && armed != nil)) || (askZ && fastFirmware != true) {
+            (payload, isBody) = try await fetch(fastFirmware == true, nil)   // head lost / old firmware: whole receipt
+        }
+        if held && !isBody || headMustDrop || (wasArmed && !held && fastFirmware == true) {
+            _ = await queryReply(Data([0x1B, 0x68, 0x00]), timeout: 1.0)  // drop a head we will not use
+            headMustDrop = false
+        }
         if let d = density, sentDensity != d {
             let v = UInt8(max(1, min(5, d)))
             try await writeAll(Data([0x55, 0x55, 0x21, 0x01, v, 0x21 ^ 0x01 ^ v, 0xAA, 0xAA]))
             try? await Task.sleep(nanoseconds: 150_000_000) // stock handler must apply it before the job starts
             sentDensity = d
         }
+        try await sendPaced(payload)
+        if beep {
+            try await writeAll(Data([0x1B, 0x42, 0x01, 0x01]))
+            _ = await queryStatus(1, timeout: 2.0)
+        }
+    }
+
+    /// Sends raster segments, waiting for a `DLE EOT 1` reply about every 4 KB and after the last one.
+    private func sendPaced(_ payload: Data) async throws {
         let segs = Self.splitEscPosSegments(payload)
         var sinceAck = 0
         for (i, seg) in segs.enumerated() {
@@ -339,9 +383,47 @@ final class B1BleNfcReader: NSObject {
                 guard await queryStatus(1, timeout: 6.0) != nil else { throw B1BlePrintError.noReply }
             }
         }
-        if beep {
-            try await writeAll(Data([0x1B, 0x42, 0x01, 0x01]))
-            _ = await queryStatus(1, timeout: 2.0)
+    }
+
+    enum HeadArmResult { case armed, retryLater, unavailable }
+
+    /// Pre-sends the fixed top of the next receipt (`ESC h 1` + head bands); the B1 holds it, unprinted, until the
+    /// body and cut arrive or the link drops. `retryLater`: the B1 is still printing. `unavailable`: old firmware,
+    /// or the host has no separable head (test watermark).
+    func armHead(label: String, fetchHead: @escaping () async throws -> (data: Data, hash: String)?) async -> HeadArmResult {
+        guard !isPrinting, isLinkReady else { return .retryLater }
+        if fastFirmware == false { return .unavailable }
+        if let a = armedHead, a.label == label, !headMustDrop { return .armed }
+        isPrinting = true
+        stopPollingInternal()
+        defer {
+            isPrinting = false
+            syncPollingState()
+            onStateChanged?()
+        }
+        if armedHead != nil || headMustDrop {
+            armedHead = nil
+            guard await queryReply(Data([0x1B, 0x68, 0x00]), timeout: 1.0) != nil else { return .retryLater }
+            headMustDrop = false
+        }
+        // Arm first (one round trip): while the B1 is still printing it answers '0' and nothing is fetched.
+        guard let r = await queryReply(Data([0x1B, 0x68, 0x01]), timeout: 1.0) else {
+            fastFirmware = false
+            return .unavailable
+        }
+        fastFirmware = true
+        guard r == 0x31 else { return .retryLater }
+        guard let head = try? await fetchHead() else {
+            _ = await queryReply(Data([0x1B, 0x68, 0x00]), timeout: 1.0)   // armed, nothing to hold: release
+            return .unavailable
+        }
+        do {
+            try await sendPaced(head.data)
+            armedHead = (label, head.hash)
+            return .armed
+        } catch {
+            headMustDrop = true
+            return .retryLater
         }
     }
 
@@ -362,7 +444,12 @@ final class B1BleNfcReader: NSObject {
         var out: [Data] = []
         var start = 0, i = 0
         while i < b.count {
-            if i + 8 <= b.count && b[i] == 0x1D && b[i + 1] == 0x76 && b[i + 2] == 0x30 {
+            if i + 5 <= b.count && b[i] == 0x1D && b[i + 1] == 0x28 && b[i + 2] == 0x5A {   // GS ( Z pL pH data
+                let end = min(b.count, i + 5 + (Int(b[i + 3]) | (Int(b[i + 4]) << 8)))
+                out.append(Data(b[start..<end]))
+                start = end
+                i = end
+            } else if i + 8 <= b.count && b[i] == 0x1D && b[i + 1] == 0x76 && b[i + 2] == 0x30 {
                 let w = Int(b[i + 4]) | (Int(b[i + 5]) << 8)
                 let h = Int(b[i + 6]) | (Int(b[i + 7]) << 8)
                 let end = min(b.count, i + 8 + w * h)
@@ -405,6 +492,11 @@ final class B1BleNfcReader: NSObject {
     }
 
     private func queryStatus(_ n: UInt8, timeout: TimeInterval) async -> UInt8? {
+        await queryReply(Data([0x10, 0x04, n]), timeout: timeout)
+    }
+
+    /// Writes a command that the B1 answers with one byte (DLE EOT n, ESC h n) and waits for that byte.
+    private func queryReply(_ cmd: Data, timeout: TimeInterval) async -> UInt8? {
         guard let p = activePeripheral, p.state == .connected, let ch = txRxChar else { return nil }
         statusWaiter?.resume(returning: nil)
         statusWaiter = nil
@@ -417,12 +509,15 @@ final class B1BleNfcReader: NSObject {
         defer { timer.cancel() }
         return await withCheckedContinuation { (c: CheckedContinuation<UInt8?, Never>) in
             statusWaiter = c
-            p.writeValue(Data([0x10, 0x04, n]), for: ch, type: .withResponse)
+            p.writeValue(cmd, for: ch, type: .withResponse)
         }
     }
 
     private func failPrintWaiters(_ err: Error) {
         sentDensity = nil
+        fastFirmware = nil      // B1 drops a held head when the link goes; re-probe on the next link
+        armedHead = nil
+        headMustDrop = false
         writeWaiter?.resume(throwing: err)
         writeWaiter = nil
         readyWaiter?.resume(throwing: err)
@@ -654,6 +749,7 @@ extension B1BleNfcReader: CBPeripheralDelegate {
         Task { @MainActor [weak self] in
             guard let self, self.activePeripheral?.identifier == id else { return }
             self.syncPollingState()
+            self.onLinkReady?()
         }
     }
 

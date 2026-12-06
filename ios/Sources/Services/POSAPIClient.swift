@@ -389,32 +389,55 @@ final class POSAPIClient {
     }
 
     /// 58mm raster ESC/POS bytes of an order receipt, for BLE direct printing to a B1 (`local_ble`).
-    func fetchOrderEscPos(orderId: Int64, label: String) async throws -> Data {
+    /// `z`: GS ( Z compressed bands (fast B1 receipt firmware). `head`: hash of the head the B1 holds; the host
+    /// then returns only the body (`isBody`) when it matches this receipt's head.
+    func fetchOrderEscPos(orderId: Int64, label: String, z: Bool = false, head: String? = nil) async throws -> (data: Data, isBody: Bool) {
         var comps = URLComponents()
         comps.path = "/api/order/escpos"
         comps.queryItems = [
             URLQueryItem(name: "id", value: "\(orderId)"),
             URLQueryItem(name: "label", value: label)
-        ]
+        ] + Self.fastItems(z: z, head: head)
         return try await fetchEscPos(path: comps.string ?? "/api/order/escpos?id=\(orderId)")
     }
 
     /// Host test receipt as ESC/POS bytes, for BLE direct printing.
-    func fetchTestEscPos(label: String = "收執聯") async throws -> Data {
+    func fetchTestEscPos(label: String = "收執聯", z: Bool = false, head: String? = nil) async throws -> (data: Data, isBody: Bool) {
         var comps = URLComponents()
         comps.path = "/api/printer/test-escpos"
-        comps.queryItems = [URLQueryItem(name: "label", value: label)]
+        comps.queryItems = [URLQueryItem(name: "label", value: label)] + Self.fastItems(z: z, head: head)
         return try await fetchEscPos(path: comps.string ?? "/api/printer/test-escpos")
     }
 
-    private func fetchEscPos(path: String) async throws -> Data {
+    /// Receipt head (logo / title / copy label) to pre-send into the B1, with its hash. nil: host has none to offer
+    /// (test watermark on, or an older host).
+    func fetchEscPosHead(label: String) async throws -> (data: Data, hash: String)? {
+        var comps = URLComponents()
+        comps.path = "/api/printer/escpos-head"
+        comps.queryItems = [URLQueryItem(name: "label", value: label), URLQueryItem(name: "z", value: "1")]
+        let req = try makeRequest(path: comps.string ?? "/api/printer/escpos-head", timeout: 15)
+        let (data, http) = try await performRaw(req)
+        guard http.statusCode == 200, !data.isEmpty, let hash = http.value(forHTTPHeaderField: "X-B1-Head"), !hash.isEmpty else {
+            return nil
+        }
+        return (data, hash)
+    }
+
+    private static func fastItems(z: Bool, head: String?) -> [URLQueryItem] {
+        var items: [URLQueryItem] = []
+        if z { items.append(URLQueryItem(name: "z", value: "1")) }
+        if let head, !head.isEmpty { items.append(URLQueryItem(name: "head", value: head)) }
+        return items
+    }
+
+    private func fetchEscPos(path: String) async throws -> (data: Data, isBody: Bool) {
         let req = try makeRequest(path: path, timeout: 15)
         let (data, http) = try await performRaw(req)
         guard (200...299).contains(http.statusCode), !data.isEmpty else {
             let msg = http.statusCode == 404 ? "主機版本過舊或找不到訂單（需 v2.7.2 以上）" : "無法取得收據列印資料（HTTP \(http.statusCode)）"
             throw POSAPIError.httpError(status: http.statusCode, message: msg, needPin: false, needWebLogin: false, errorCode: nil)
         }
-        return data
+        return (data, http.value(forHTTPHeaderField: "X-B1-Part") == "body")
     }
 
     func printOrder(id: Int64, label: String, printerTarget: String = "default") async throws -> PrintOrderResponse {

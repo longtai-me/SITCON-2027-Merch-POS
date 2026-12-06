@@ -101,18 +101,52 @@ public final class EscPosRaster {
      * 收據底部的空白仍以點陣送出（韌體收尾會吸收一部分走紙，改指令會讓底部留白變短）。實機測試收據少 33% 資料量。
      */
     public static byte[] encodeForBle(int w, int h, RowSource src) {
-        byte[] rows = pack(w, h, src);
-        ByteArrayOutputStream bo = new ByteArrayOutputStream(rows.length / 2 + 128);
+        return encodeRowsForBle(pack(w, h, src), 0, h, PART_FULL, false);
+    }
+
+    /** {@link #encodeRowsForBle} 的分段：整張收據、只有收據頭（預先暫存在 B1）、收據頭以下的本體。 */
+    public static final int PART_FULL = 0, PART_HEAD = 1, PART_BODY = 2;
+
+    /** Bitmap 轉成 1-bit 列資料（每列 48 bytes），供 {@link #encodeRowsForBle} 與 {@link #headHash} 使用。 */
+    public static byte[] packRows(final Bitmap bmp) {
+        final int w = bmp.getWidth();
+        return pack(w, bmp.getHeight(), new RowSource() {
+            @Override public void getRows(int[] dst, int y0, int rows) {
+                bmp.getPixels(dst, 0, w, 0, y0, w, rows);
+            }
+        });
+    }
+
+    public static byte[] packRows(int w, int h, RowSource src) {
+        return pack(w, h, src);
+    }
+
+    /** 收據頭（前 headRows 列）的識別碼：B1 暫存的頭與這張收據的頭逐點相同時才只送本體。 */
+    public static String headHash(byte[] rows, int headRows) {
+        java.util.zip.CRC32 c = new java.util.zip.CRC32();
+        c.update(rows, 0, headRows * ROW_BYTES);
+        return headRows + "-" + Long.toHexString(c.getValue());
+    }
+
+    /**
+     * 將 [y0, y1) 列編成 BLE 直連 B1 的 ESC/POS。
+     * part = PART_HEAD：不切紙、尾端空白也改成 ESC J（後面會接本體）；B1 以 ESC h 1 暫存，結帳後只送本體。
+     * z = true：點陣帶改用 B1 receipt 韌體的 GS ( Z（與上一列 XOR 後的零值游程），文字收據約剩 40%；舊韌體不認得，
+     * 收銀端須先以 ESC h 2 確認韌體有回覆才可使用。
+     */
+    public static byte[] encodeRowsForBle(byte[] rows, int y0, int y1, int part, boolean z) {
+        int h = y1;
+        ByteArrayOutputStream bo = new ByteArrayOutputStream((y1 - y0) * ROW_BYTES / 2 + 128);
         bo.write(0x1B); bo.write('@');
         bo.write(0x1B); bo.write('a'); bo.write(1);
-        int y = 0, bandStart = -1;
-        int forceRasterUntil = 0;
+        int y = y0, bandStart = -1;
+        int forceRasterUntil = y0;
         while (y < h) {
             if (y >= forceRasterUntil && isBlank(rows, y)) {
                 int end = y;
                 while (end < h && isBlank(rows, end)) end++;
-                if (end < h && end - y >= 2) {
-                    if (bandStart >= 0) { writeBand(bo, rows, bandStart, y - bandStart); bandStart = -1; }
+                if ((end < h || part == PART_HEAD) && end - y >= 2) {
+                    if (bandStart >= 0) { writeBand(bo, rows, bandStart, y - bandStart, z); bandStart = -1; }
                     int n = Math.min(end - y, MAX_FEED_RUN);
                     for (int k = n; k > 0; k -= 255) { bo.write(0x1B); bo.write('J'); bo.write(Math.min(k, 255)); }
                     y += n;
@@ -122,17 +156,47 @@ public final class EscPosRaster {
             }
             if (bandStart < 0) bandStart = y;
             y++;
-            if (y - bandStart == BLE_BAND_ROWS) { writeBand(bo, rows, bandStart, BLE_BAND_ROWS); bandStart = -1; }
+            if (y - bandStart == BLE_BAND_ROWS) { writeBand(bo, rows, bandStart, BLE_BAND_ROWS, z); bandStart = -1; }
         }
-        if (bandStart >= 0) writeBand(bo, rows, bandStart, h - bandStart);
-        bo.write(0x1B); bo.write('d'); bo.write(4);
-        bo.write(0x1D); bo.write('V'); bo.write(66); bo.write(0);
+        if (bandStart >= 0) writeBand(bo, rows, bandStart, h - bandStart, z);
+        if (part != PART_HEAD) {
+            bo.write(0x1B); bo.write('d'); bo.write(4);
+            bo.write(0x1D); bo.write('V'); bo.write(66); bo.write(0);
+        }
         return bo.toByteArray();
     }
 
     private static boolean isBlank(byte[] rows, int y) {
         for (int i = y * ROW_BYTES, e = i + ROW_BYTES; i < e; i++) if (rows[i] != 0) return false;
         return true;
+    }
+
+    private static void writeBand(ByteArrayOutputStream bo, byte[] rows, int y0, int bh, boolean z) {
+        if (z) { writeZBand(bo, rows, y0, bh); return; }
+        writeBand(bo, rows, y0, bh);
+    }
+
+    /** GS ( Z pL pH：每列與上一列 XOR（帶內第一列與 0），再編成 0x80|n = n+1 個 0、n = 其後 n+1 個原樣位元組。 */
+    static void writeZBand(ByteArrayOutputStream bo, byte[] rows, int y0, int bh) {
+        int n = bh * ROW_BYTES, base = y0 * ROW_BYTES;
+        byte[] d = new byte[n];
+        for (int i = 0; i < n; i++) d[i] = (byte) (rows[base + i] ^ (i >= ROW_BYTES ? rows[base + i - ROW_BYTES] : 0));
+        ByteArrayOutputStream zb = new ByteArrayOutputStream(n / 2 + 16);
+        for (int k = 0; k < n; ) {
+            int e = k;
+            if (d[k] == 0) {
+                while (e < n && d[e] == 0 && e - k < 128) e++;
+                zb.write(0x80 | (e - k - 1));
+            } else {
+                while (e < n && e - k < 128 && !(d[e] == 0 && e + 1 < n && d[e + 1] == 0)) e++;
+                zb.write(e - k - 1);
+                zb.write(d, k, e - k);
+            }
+            k = e;
+        }
+        int plen = zb.size();
+        bo.write(0x1D); bo.write('('); bo.write('Z'); bo.write(plen & 0xFF); bo.write((plen >> 8) & 0xFF);
+        bo.write(zb.toByteArray(), 0, plen);
     }
 
     private static void writeBand(ByteArrayOutputStream bo, byte[] rows, int y0, int bh) {

@@ -162,6 +162,7 @@ final class POSStore: ObservableObject {
 
     private func setupB1NfcReader() {
         b1NfcAutoListen = b1NfcReader.autoListenEnabled
+        b1NfcReader.onLinkReady = { [weak self] in self?.scheduleHeadArm() }
         b1NfcReader.onStateChanged = { [weak self] in
             guard let self else { return }
             if self.b1NfcConnectedName != self.b1NfcReader.connectedName {
@@ -1437,7 +1438,7 @@ final class POSStore: ObservableObject {
 
     func runTestPrint() async {
         if usesLocalBle {
-            _ = await runLocalBleJob(label: "測試頁") { [api] in try await api.fetchTestEscPos() }
+            _ = await runLocalBleJob(label: "測試頁", copyLabel: "收執聯") { [api] z, head in try await api.fetchTestEscPos(z: z, head: head) }
             return
         }
         do {
@@ -1482,22 +1483,32 @@ final class POSStore: ObservableObject {
     private var localBleChain: Task<Bool, Never>?
 
     func printOrderViaLocalBle(id: Int64, label: String) async -> Bool {
-        await runLocalBleJob(label: label) { [api] in try await api.fetchOrderEscPos(orderId: id, label: label) }
+        await runLocalBleJob(label: label, copyLabel: label) { [api] z, head in
+            try await api.fetchOrderEscPos(orderId: id, label: label, z: z, head: head)
+        }
     }
 
+    /// The copy label checkout prints; its head is kept pre-sent in the B1 between sales.
+    private static let armedCopyLabel = "收執聯"
+
     /// Jobs run one after another (receipt, then stub) on the same BLE link that reads badges.
-    private func runLocalBleJob(label: String, fetch: @escaping () async throws -> Data) async -> Bool {
+    private func runLocalBleJob(label: String, copyLabel: String,
+                                fetch: @escaping B1BleNfcReader.EscPosFetch) async -> Bool {
         let prev = localBleChain
         let job = Task { @MainActor [weak self] () -> Bool in
             _ = await prev?.value
             guard let self else { return false }
             guard await self.ensureLocalBleLink() else { return false }
             let dev = self.b1NfcReader.connectedName ?? "B1"
+            defer { self.scheduleHeadArm() }
             do {
-                let payload = try await fetch()
-                self.markRequestSucceeded()
                 try await self.b1NfcReader.printEscPos(
-                    payload,
+                    label: copyLabel,
+                    fetch: { [weak self] z, head in
+                        let r = try await fetch(z, head)
+                        self?.markRequestSucceeded()
+                        return r
+                    },
                     density: self.info?.printer?.density,
                     beep: self.info?.printer?.b1Beep ?? false
                 )
@@ -1513,6 +1524,33 @@ final class POSStore: ObservableObject {
         }
         localBleChain = job
         return await job.value
+    }
+
+    private var headArmTask: Task<Void, Never>?
+
+    /// Pre-sends the next receipt's head into the B1 (fast receipt firmware): after a print (retrying while the B1
+    /// is still printing it) and whenever the BLE link comes up. Each attempt queues behind print jobs.
+    func scheduleHeadArm() {
+        guard usesLocalBle else { return }
+        headArmTask?.cancel()
+        headArmTask = Task { @MainActor [weak self] in
+            for attempt in 0..<10 {
+                try? await Task.sleep(nanoseconds: attempt == 0 ? 600_000_000 : 2_000_000_000)
+                guard !Task.isCancelled, let self, self.usesLocalBle, self.b1NfcReader.isLinkReady else { return }
+                let prev = self.localBleChain
+                let job = Task { @MainActor [weak self] () -> Bool in
+                    _ = await prev?.value
+                    guard let self else { return true }
+                    let label = Self.armedCopyLabel
+                    let r = await self.b1NfcReader.armHead(label: label) { [api = self.api] in
+                        try await api.fetchEscPosHead(label: label)
+                    }
+                    return r != .retryLater
+                }
+                self.localBleChain = job
+                if await job.value { return }
+            }
+        }
     }
 
     /// Reconnects the saved B1 over BLE if needed (up to ~8 s).

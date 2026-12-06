@@ -2121,7 +2121,7 @@ dialog::backdrop {
       const mPlain = cd.match(/filename="([^"]+)"/i);
       if (mPlain) filename = mPlain[1];
     }
-    return { blob: await res.blob(), filename };
+    return { blob: await res.blob(), filename, headers: res.headers };
   }
 
   async function downloadAuthorizedCsv(path, fallbackName) {
@@ -2759,6 +2759,10 @@ dialog::backdrop {
     statusWaiter: null,
     chunk: 160,
     sentDensity: null,
+    fast: null,        // 新版 receipt 韌體（ESC h 收據頭暫存＋GS ( Z 壓縮）：null = 這條連線尚未確認
+    armed: null,       // 已預送並暫存在 B1 的收據頭 { label, hash }
+    mustDrop: false,   // 收據頭傳到一半中斷：下一個工作前先請 B1 丟掉
+    armTimer: null,
     jobChain: Promise.resolve()
   };
 
@@ -2942,6 +2946,9 @@ dialog::backdrop {
     if (ev && ev.target && ev.target !== b1Nfc.device) return;
     if (b1Nfc.statusWaiter) { const w = b1Nfc.statusWaiter; b1Nfc.statusWaiter = null; w(null); }
     b1Nfc.sentDensity = null;
+    b1Nfc.fast = null; // B1 斷線即丟掉暫存的收據頭
+    b1Nfc.armed = null;
+    b1Nfc.mustDrop = false;
     stopB1NfcPoll();
     b1Nfc.char = null;
     updateB1NfcUi();
@@ -3017,6 +3024,7 @@ dialog::backdrop {
       resetB1CardWarning();
       b1Nfc.writeErrors = 0;
       syncB1NfcListenContext();
+      if (usesLocalBle()) scheduleB1HeadArm();
     } catch (e) {
       if (e && e.name === 'NotFoundError') return;
       stopB1NfcPoll();
@@ -3034,7 +3042,12 @@ dialog::backdrop {
     const out = [];
     let start = 0, i = 0;
     while (i < b.length) {
-      if (i + 8 <= b.length && b[i] === 0x1D && b[i + 1] === 0x76 && b[i + 2] === 0x30) {
+      if (i + 5 <= b.length && b[i] === 0x1D && b[i + 1] === 0x28 && b[i + 2] === 0x5A) { // GS ( Z pL pH 壓縮點陣
+        const end = Math.min(b.length, i + 5 + (b[i + 3] | (b[i + 4] << 8)));
+        out.push(b.subarray(start, end));
+        start = end;
+        i = end;
+      } else if (i + 8 <= b.length && b[i] === 0x1D && b[i + 1] === 0x76 && b[i + 2] === 0x30) {
         const w = b[i + 4] | (b[i + 5] << 8);
         const h = b[i + 6] | (b[i + 7] << 8);
         const end = Math.min(b.length, i + 8 + w * h);
@@ -3066,6 +3079,11 @@ dialog::backdrop {
   }
 
   async function b1BleStatus(n, timeoutMs) {
+    return b1BleReply(new Uint8Array([0x10, 0x04, n]), timeoutMs);
+  }
+
+  // 送出一個 B1 以 1 byte 回覆的指令（DLE EOT n、ESC h n）並等待該回覆
+  async function b1BleReply(cmd, timeoutMs) {
     if (!isB1Connected()) return null;
     if (b1Nfc.statusWaiter) { const w = b1Nfc.statusWaiter; b1Nfc.statusWaiter = null; w(null); }
     const p = new Promise((resolve) => {
@@ -3073,7 +3091,7 @@ dialog::backdrop {
       const done = (v) => { clearTimeout(t); resolve(v); };
       b1Nfc.statusWaiter = done;
     });
-    try { await b1BleWrite(new Uint8Array([0x10, 0x04, n])); } catch (_) {}
+    try { await b1BleWrite(cmd); } catch (_) {}
     return p;
   }
 
@@ -3102,19 +3120,22 @@ dialog::backdrop {
     return run;
   }
 
-  async function b1BlePrintBytes(payload) {
-    // 只查一次狀態：B1 缺紙與上蓋開啟都回報「離線」（DLE EOT 4 偵測不到缺紙）
-    const s1 = await b1BleStatus(1, 1500);
-    if (s1 === null) throw new Error('B1 沒有回應狀態查詢（請確認為支援 BLE 出單的新版 receipt 韌體）');
-    if ((s1 & 0x93) === 0x12 && (s1 & 0x08)) throw new Error('B1 未就緒：請確認已裝紙、上蓋已蓋好');
-    const p = (state.info && state.info.printer) || {};
-    const d = Math.max(1, Math.min(5, parseInt(p.density, 10) || 3));
-    if (b1Nfc.sentDensity !== d) { // 同一條連線只在濃度改變時重送（B1 關機前會記住）
-      await b1BleWrite(new Uint8Array([0x55, 0x55, 0x21, 0x01, d, 0x21 ^ 0x01 ^ d, 0xAA, 0xAA]));
-      await new Promise((r) => setTimeout(r, 150));
-      b1Nfc.sentDensity = d;
-    }
-    // B1 的 BLE 沒有上層流量控制：約每 4 KB（點陣帶邊界）等一次 DLE EOT 回覆；實機 20 KB 收據約 2 秒、無遺漏
+  const B1_ARMED_LABEL = '收執聯'; // 結帳出的聯別：兩筆交易之間把它的收據頭預送進 B1
+  const ESC_H = (n) => new Uint8Array([0x1B, 0x68, n]);
+
+  async function b1FetchEscPos(path, z, head) {
+    const q = new URLSearchParams();
+    if (z) q.set('z', '1');
+    if (head) q.set('head', head);
+    const extra = q.toString();
+    const { blob, headers } = await fetchAuthorizedBlob(extra ? `${path}${path.includes('?') ? '&' : '?'}${extra}` : path);
+    const data = new Uint8Array(await blob.arrayBuffer());
+    if (!data.length) throw new Error('主機回傳空白列印資料');
+    return { data, isBody: headers.get('X-B1-Part') === 'body' };
+  }
+
+  // B1 的 BLE 沒有上層流量控制：約每 4 KB（點陣帶邊界）等一次 DLE EOT 回覆；實機 20 KB 收據約 2 秒、無遺漏
+  async function b1BleSendPaced(payload) {
     const segs = splitEscPosSegments(payload);
     let sinceAck = 0;
     for (let i = 0; i < segs.length; i++) {
@@ -3125,31 +3146,113 @@ dialog::backdrop {
         if ((await b1BleStatus(1, 6000)) === null) throw new Error('B1 傳送途中沒有回應，請確認連線後補印');
       }
     }
+  }
+
+  // 新版韌體：收據頭（Logo／標題／聯別）已預送暫存在 B1，結帳後只送壓縮過的本體；舊韌體不回覆 ESC h，走原本整張未壓縮
+  async function b1BlePrintBytes(label, path) {
+    const armed = b1Nfc.armed && b1Nfc.armed.label === label ? b1Nfc.armed : null;
+    const askZ = b1Nfc.fast === true;
+    const fetching = b1FetchEscPos(path, askZ, armed && armed.hash); // 主機算圖與 B1 查詢同時進行
+    fetching.catch(() => {});
+    // 只查一次狀態：B1 缺紙與上蓋開啟都回報「離線」（DLE EOT 4 偵測不到缺紙）
+    const s1 = await b1BleStatus(1, 1500);
+    if (s1 === null) throw new Error('B1 沒有回應狀態查詢（請確認為支援 BLE 出單的新版 receipt 韌體）');
+    if ((s1 & 0x93) === 0x12 && (s1 & 0x08)) throw new Error('B1 未就緒：請確認已裝紙、上蓋已蓋好');
+    let held = false;
+    if (b1Nfc.armed || b1Nfc.mustDrop || b1Nfc.fast === null) {
+      const r = await b1BleReply(ESC_H(2), 800);
+      b1Nfc.fast = r !== null;
+      held = r === 0x31;
+    }
+    const wasArmed = !!b1Nfc.armed;
+    b1Nfc.armed = null;
+    let { data: payload, isBody } = await fetching;
+    if ((isBody && !(held && armed)) || (askZ && b1Nfc.fast !== true)) {
+      ({ data: payload, isBody } = await b1FetchEscPos(path, b1Nfc.fast === true, null)); // 收據頭不在了／舊韌體：整張
+    }
+    if ((held && !isBody) || b1Nfc.mustDrop || (wasArmed && !held && b1Nfc.fast === true)) {
+      await b1BleReply(ESC_H(0), 1000); // 丟掉不會用到的收據頭
+      b1Nfc.mustDrop = false;
+    }
+    const p = (state.info && state.info.printer) || {};
+    const d = Math.max(1, Math.min(5, parseInt(p.density, 10) || 3));
+    if (b1Nfc.sentDensity !== d) { // 同一條連線只在濃度改變時重送（B1 關機前會記住）
+      await b1BleWrite(new Uint8Array([0x55, 0x55, 0x21, 0x01, d, 0x21 ^ 0x01 ^ d, 0xAA, 0xAA]));
+      await new Promise((r) => setTimeout(r, 150));
+      b1Nfc.sentDensity = d;
+    }
+    await b1BleSendPaced(payload);
     if (p.b1Beep) {
       await b1BleWrite(new Uint8Array([0x1B, 0x42, 0x01, 0x01]));
       await b1BleStatus(1, 2000);
     }
   }
 
-  // 回傳與 /api/order/print 相同形狀的 { data }
-  async function b1BlePrintJob(label, path) {
+  // 回傳與 /api/order/print 相同形狀的 { data }；copyLabel = 收據上的聯別（決定能否用暫存的收據頭）
+  async function b1BlePrintJob(label, path, copyLabel) {
     try {
-      const { blob } = await fetchAuthorizedBlob(path);
-      const payload = new Uint8Array(await blob.arrayBuffer());
-      if (!payload.length) throw new Error('主機回傳空白列印資料');
       const dev = await b1BleExclusive(async () => {
-        await b1BlePrintBytes(payload);
+        await b1BlePrintBytes(copyLabel || label, path);
         return (b1Nfc.device && b1Nfc.device.name) || 'B1';
       });
       return { data: { ok: true, message: `✓ 已由 ${dev} 印出${label}（BLE 直連）` } };
     } catch (e) {
       return { data: { ok: false, error: `${label}列印失敗：${(e && e.message) || e}` } };
+    } finally {
+      scheduleB1HeadArm();
     }
+  }
+
+  // 預送下一張收據的收據頭：B1 暫存不印，直到本體與切紙送達或連線中斷。B1 還在印上一張時回 '0'，稍後重試。
+  // 回傳 'armed' | 'retry' | 'unavailable'（舊韌體或主機開著測試浮水印）
+  async function b1ArmHead(label) {
+    if (b1Nfc.fast === false) return 'unavailable';
+    if (b1Nfc.armed && b1Nfc.armed.label === label && !b1Nfc.mustDrop) return 'armed';
+    return b1BleExclusive(async () => {
+      if (b1Nfc.armed || b1Nfc.mustDrop) {
+        b1Nfc.armed = null;
+        if ((await b1BleReply(ESC_H(0), 1000)) === null) return 'retry';
+        b1Nfc.mustDrop = false;
+      }
+      const r = await b1BleReply(ESC_H(1), 1000);
+      if (r === null) { b1Nfc.fast = false; return 'unavailable'; }
+      b1Nfc.fast = true;
+      if (r !== 0x31) return 'retry';
+      let head = null;
+      try {
+        const res = await fetch('/api/printer/escpos-head?' + new URLSearchParams({ label, z: '1' }).toString(),
+          { method: 'GET', credentials: 'same-origin', headers: authHeaders() });
+        const hash = res.headers.get('X-B1-Head');
+        if (res.status === 200 && hash) head = { data: new Uint8Array(await res.arrayBuffer()), hash };
+      } catch (_) {}
+      if (!head || !head.data.length) { await b1BleReply(ESC_H(0), 1000); return 'unavailable'; }
+      try {
+        await b1BleSendPaced(head.data);
+        b1Nfc.armed = { label, hash: head.hash };
+        return 'armed';
+      } catch (_) {
+        b1Nfc.mustDrop = true;
+        return 'retry';
+      }
+    });
+  }
+
+  function scheduleB1HeadArm() {
+    if (b1Nfc.armTimer) clearTimeout(b1Nfc.armTimer);
+    let attempt = 0;
+    const tick = async () => {
+      b1Nfc.armTimer = null;
+      if (!usesLocalBle() || !isB1Connected()) return;
+      let r = 'retry';
+      try { r = await b1ArmHead(B1_ARMED_LABEL); } catch (_) {}
+      if (r === 'retry' && ++attempt < 10 && !b1Nfc.armTimer) b1Nfc.armTimer = setTimeout(tick, 2000);
+    };
+    b1Nfc.armTimer = setTimeout(tick, 600);
   }
 
   async function printOrderVia(id, label) {
     if (usesLocalBle()) {
-      return b1BlePrintJob(label, `/api/order/escpos?${new URLSearchParams({ id: String(id), label }).toString()}`);
+      return b1BlePrintJob(label, `/api/order/escpos?${new URLSearchParams({ id: String(id), label }).toString()}`, label);
     }
     return api('/api/order/print', { method: 'POST', json: { id, label, printerTarget: state.printerTarget } });
   }
@@ -4424,7 +4527,7 @@ dialog::backdrop {
 
   $('btn-test-print').addEventListener('click', async () => {
     if (usesLocalBle()) {
-      const { data: r } = await b1BlePrintJob('測試頁', '/api/printer/test-escpos?label=' + encodeURIComponent('收執聯'));
+      const { data: r } = await b1BlePrintJob('測試頁', '/api/printer/test-escpos?label=' + encodeURIComponent('收執聯'), '收執聯');
       toast(r.ok ? r.message : r.error, !r.ok);
       return;
     }

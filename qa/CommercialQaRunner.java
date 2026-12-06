@@ -152,8 +152,76 @@ public class CommercialQaRunner {
         for (int y = 0; y < hb; y++) same &= replay.get(y) == ink[y];
         check(same && feeds >= 3, "encodeForBle must replay to the original rows"); n++;
         check(fb.length < 5 + hb * 48 / 2, "encodeForBle should shrink blank-heavy receipts: " + fb.length); n++;
+        // GS ( Z 壓縮與收據頭／本體分段：依 B1 韌體規則重播（ESC J 待送空白、XOR 零值游程），必須與整張未壓縮逐點相同
+        final int hz = 300;
+        EscPosRaster.RowSource zsrc = new EscPosRaster.RowSource() {
+            @Override public void getRows(int[] dst, int y0, int rows) {
+                for (int r = 0; r < rows; r++) for (int x = 0; x < w; x++) {
+                    int y = y0 + r;
+                    boolean on = (y >= 10 && y < 60 && ((x * 7 + y * 3) % 11) < 5) || (y >= 90 && y < 200 && y % 24 < 20 && ((x / 6 + y / 3) % 4 == 0))
+                            || (y == 250 && x > 20 && x < 360);
+                    dst[r * w + x] = on ? 0xFF000000 : 0xFFFFFFFF;
+                }
+            }
+        };
+        byte[] zrows = EscPosRaster.packRows(w, hz, zsrc);
+        java.util.List<byte[]> ref = b1Replay(EscPosRaster.encodeRowsForBle(zrows, 0, hz, EscPosRaster.PART_FULL, false));
+        byte[] zfull = EscPosRaster.encodeRowsForBle(zrows, 0, hz, EscPosRaster.PART_FULL, true);
+        check(sameRows(ref, b1Replay(zfull)), "GS ( Z full replay differs"); n++;
+        for (int headRows : new int[] {5, 70, 89}) {
+            byte[] hd = EscPosRaster.encodeRowsForBle(zrows, 0, headRows, EscPosRaster.PART_HEAD, true);
+            byte[] bd = EscPosRaster.encodeRowsForBle(zrows, headRows, hz, EscPosRaster.PART_BODY, true);
+            byte[] both = new byte[hd.length + bd.length];
+            System.arraycopy(hd, 0, both, 0, hd.length);
+            System.arraycopy(bd, 0, both, hd.length, bd.length);
+            check(sameRows(ref, b1Replay(both)), "head(" + headRows + ") + body replay differs");
+            check(hd[hd.length - 1] != 0 || hd[hd.length - 4] != 0x1D, "head must not cut");
+        }
+        n++;
+        check(EscPosRaster.headHash(zrows, 70).equals(EscPosRaster.headHash(EscPosRaster.packRows(w, hz, zsrc), 70))
+                && !EscPosRaster.headHash(zrows, 70).equals(EscPosRaster.headHash(zrows, 71)), "headHash"); n++;
+        byte[] plain = EscPosRaster.encodeRowsForBle(zrows, 0, hz, EscPosRaster.PART_FULL, false);
+        check(zfull.length * 10 < plain.length * 7, "GS ( Z should save >30%: " + zfull.length + " vs " + plain.length); n++;
         System.out.println("B1_QA=PASS");
         System.out.println("B1_CHECKS=" + n);
+    }
+
+    /** 依 B1 receipt 韌體規則把 BLE 點陣工作重播成列（ESC J 累積待送空白並在下一帶前補上，上限 600；尾端空白不印）。 */
+    private static java.util.List<byte[]> b1Replay(byte[] b) {
+        java.util.List<byte[]> out = new java.util.ArrayList<byte[]>();
+        int i = 0, pend = 0;
+        while (i < b.length) {
+            int c0 = b[i] & 0xFF, c1 = i + 1 < b.length ? b[i + 1] & 0xFF : -1;
+            if (c0 == 0x1B && c1 == '@') { i += 2; continue; }
+            if (c0 == 0x1B && (c1 == 'a' || c1 == 'd')) { i += 3; continue; }
+            if (c0 == 0x1B && c1 == 'J') { pend = Math.min(600, pend + (b[i + 2] & 0xFF)); i += 3; continue; }
+            if (c0 == 0x1D && c1 == 'V') { i += 4; continue; }
+            for (; pend > 0; pend--) out.add(new byte[48]);
+            if (c0 == 0x1D && c1 == 'v') {
+                int bw = (b[i + 4] & 0xFF) | ((b[i + 5] & 0xFF) << 8), bh = (b[i + 6] & 0xFF) | ((b[i + 7] & 0xFF) << 8);
+                for (int r = 0; r < bh; r++) out.add(java.util.Arrays.copyOfRange(b, i + 8 + r * bw, i + 8 + r * bw + 48));
+                i += 8 + bw * bh;
+                continue;
+            }
+            check(c0 == 0x1D && c1 == '(' && b[i + 2] == 'Z', "replay: unexpected byte " + c0 + " at " + i);
+            int plen = (b[i + 3] & 0xFF) | ((b[i + 4] & 0xFF) << 8), k = i + 5, end = k + plen, col = 0, lit = 0;
+            byte[] row = new byte[48];
+            while (k < end) {
+                int v = b[k++] & 0xFF, adv = 1;
+                if (lit == 0) {
+                    if ((v & 0x80) != 0) adv = (v & 0x7F) + 1; else { lit = v + 1; adv = 0; }
+                } else { row[col] ^= (byte) v; lit--; }
+                while (adv-- > 0) if (++col == 48) { col = 0; out.add(row.clone()); }
+            }
+            i = end;
+        }
+        return out;
+    }
+
+    private static boolean sameRows(java.util.List<byte[]> a, java.util.List<byte[]> b) {
+        if (a.size() != b.size()) return false;
+        for (int y = 0; y < a.size(); y++) if (!java.util.Arrays.equals(a.get(y), b.get(y))) return false;
+        return true;
     }
 
     private static void runUnitSuite() throws Exception {

@@ -38,4 +38,13 @@ if (total !== b.length) throw new Error('segments lost bytes');
     throw new Error('ESC J must stay at the start of the next segment');
 }
 if (split(Uint8Array.from([0x1B, 0x42, 1, 1])).length !== 1) throw new Error('non-raster job must be one segment');
+// GS ( Z 壓縮點陣（新版 receipt 韌體）：長度取自 pL pH；內容裡出現 GS v 0 / GS ( Z 字樣也不可再切
+{
+  const zb = (n) => { const d = new Array(n).fill(0x11); d[0] = 0x1D; d[1] = 0x76; d[2] = 0x30; d[3] = 0x1D; d[4] = 0x28; d[5] = 0x5A;
+    return [0x1D, 0x28, 0x5A, n & 0xFF, n >> 8].concat(d); };
+  const j = Uint8Array.from([0x1B, 0x40, 0x1B, 0x61, 0x01].concat(zb(300), [0x1B, 0x4A, 0x10], zb(7), [0x1B, 0x64, 0x04, 0x1D, 0x56, 0x42, 0x00]));
+  const sg = split(j);
+  if (sg.length !== 3 || sg[0].length !== 5 + 5 + 300 || sg[1].length !== 3 + 5 + 7 || sg[2].length !== 7)
+    throw new Error('GS ( Z segments ' + sg.map((x) => x.length).join(','));
+}
 console.log('WEB_B1_BLE_SPLIT=PASS');
