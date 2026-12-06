@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
+import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
 import android.bluetooth.le.ScanFilter;
@@ -184,30 +185,54 @@ public final class B1BleNfcReader {
             }
             if (found == null) return;
             final BluetoothGattCharacteristic targetChar = found;
+            txRxChar = targetChar;
+            boolean wroteDesc = false;
             try {
                 g.setCharacteristicNotification(targetChar, true);
                 BluetoothGattDescriptor cccd = targetChar.getDescriptor(CCCD_UUID);
                 if (cccd != null) {
                     if (Build.VERSION.SDK_INT >= 33) {
-                        g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+                        wroteDesc = (g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS);
                     } else {
-                        writeDescriptorLegacy(g, cccd);
+                        wroteDesc = writeDescriptorLegacy(g, cccd);
                     }
                 }
             } catch (SecurityException ignored) {}
+            final boolean waitDesc = wroteDesc;
             ui.post(new Runnable() {
                 @Override public void run() {
                     if (g != gatt) return;
                     txRxChar = targetChar;
                     notifyState();
-                    if (autoPollOnReady) {
+                    if (autoPollOnReady && !waitDesc) {
                         autoPollOnReady = false;
-                        // Brief settle delay after CCCD enable before first poll
                         ui.postDelayed(new Runnable() {
                             @Override public void run() {
-                                if (isConnected()) startPollingBadge(15000L);
+                                if (isConnected() && !pollingBadge) startPollingBadge(15000L);
                             }
-                        }, 180);
+                        }, 200);
+                    } else if (autoPollOnReady) {
+                        // Safety fallback in case stack doesn't fire onDescriptorWrite
+                        ui.postDelayed(new Runnable() {
+                            @Override public void run() {
+                                if (g == gatt && autoPollOnReady && isConnected() && !pollingBadge) {
+                                    autoPollOnReady = false;
+                                    startPollingBadge(15000L);
+                                }
+                            }
+                        }, 600);
+                    }
+                }
+            });
+        }
+
+        @Override public void onDescriptorWrite(final BluetoothGatt g, BluetoothGattDescriptor descriptor, int status) {
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    if (g != gatt) return;
+                    if (autoPollOnReady && isConnected() && !pollingBadge) {
+                        autoPollOnReady = false;
+                        startPollingBadge(15000L);
                     }
                 }
             });
@@ -232,11 +257,13 @@ public final class B1BleNfcReader {
     }
 
     @SuppressWarnings("deprecation")
-    private void writeDescriptorLegacy(BluetoothGatt g, BluetoothGattDescriptor d) {
+    private boolean writeDescriptorLegacy(BluetoothGatt g, BluetoothGattDescriptor d) {
         try {
             d.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
-            g.writeDescriptor(d);
-        } catch (SecurityException ignored) {}
+            return g.writeDescriptor(d);
+        } catch (SecurityException ignored) {
+            return false;
+        }
     }
 
     private BluetoothAdapter adapter() {
@@ -288,16 +315,17 @@ public final class B1BleNfcReader {
         stopDiscovery();
         discoveredMap.clear();
         scanner = sc;
-        List<ScanFilter> filters = new ArrayList<ScanFilter>();
-        filters.add(new ScanFilter.Builder().setServiceUuid(new ParcelUuid(SERVICE_UUID)).build());
+        // NOTE: NIIMBOT B1 BLE advertising packet only includes Flags + Complete Local Name ("B1-..."),
+        // NOT the 128-bit GATT service UUID (which appears only after GATT service discovery).
+        // Therefore we scan without a ServiceUuid ScanFilter and filter by name/UUID in onScanResult.
         ScanSettings settings = new ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
                 .build();
         try {
-            sc.startScan(filters, settings, scanCb);
+            sc.startScan(null, settings, scanCb);
             scanningDevices = true;
             ui.removeCallbacks(stopScanTimeout);
-            ui.postDelayed(stopScanTimeout, 10000);
+            ui.postDelayed(stopScanTimeout, 12000);
             notifyState();
         } catch (SecurityException e) {
             if (listener != null) listener.onB1Message("請允許「鄰近裝置／藍牙掃描」權限", true);

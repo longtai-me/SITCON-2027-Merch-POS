@@ -63,8 +63,10 @@ final class B1BleNfcReader: NSObject {
         }
         pendingStartScanAfterPowerOn = false
         isScanningDevices = true
+        // NOTE: NIIMBOT B1 BLE advertisement only includes Flags + Local Name ("B1-..."),
+        // NOT the 128-bit GATT service UUID, so we scan with withServices: nil and filter by name/UUID.
         central.scanForPeripherals(
-            withServices: [Self.serviceUUID],
+            withServices: nil,
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
         )
         onStateChanged?()
@@ -279,9 +281,12 @@ extension B1BleNfcReader: CBCentralManagerDelegate {
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
-        let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
-            ?? peripheral.name
-            ?? "NIIMBOT B1"
+        let localName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? ""
+        let advServices = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
+        let hasB1Service = advServices.contains(Self.serviceUUID)
+        let hasB1Name = localName.uppercased().hasPrefix("B1")
+        guard hasB1Service || hasB1Name else { return }
+        let name = localName.isEmpty ? "NIIMBOT B1" : localName
         let rssiVal = RSSI.intValue
         let id = peripheral.identifier
         Task { @MainActor [weak self] in
@@ -361,10 +366,17 @@ extension B1BleNfcReader: CBPeripheralDelegate {
                 self.txRxChar = ch
                 self.connectedName = peripheral.name ?? self.connectedName ?? "NIIMBOT B1"
                 self.onStateChanged?()
-                if self.pendingStartPollAfterConnect {
-                    self.pendingStartPollAfterConnect = false
-                    self.startPollingBadge()
-                }
+            }
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        guard error == nil, characteristic.isNotifying else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.pendingStartPollAfterConnect {
+                self.pendingStartPollAfterConnect = false
+                self.startPollingBadge()
             }
         }
     }

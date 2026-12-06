@@ -2839,7 +2839,7 @@ dialog::backdrop {
       let dev = (!forcePick && b1Nfc.device) ? b1Nfc.device : null;
       if (!dev) {
         dev = await navigator.bluetooth.requestDevice({
-          filters: [{ services: [B1_BLE_SERVICE] }, { namePrefix: 'B1' }],
+          filters: [{ namePrefix: 'B1' }],
           optionalServices: [B1_BLE_SERVICE]
         });
         dev.addEventListener('gattserverdisconnected', () => {
