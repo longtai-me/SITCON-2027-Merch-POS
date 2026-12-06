@@ -1,10 +1,12 @@
 package org.sitcon.merch.client;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Insets;
@@ -166,6 +168,11 @@ public class ClientMainActivity extends Activity {
     // Root container
     private LinearLayout rootLayout;
     private NfcAdapter nfcAdapter;
+    private LocalBtPrinter localBtPrinter;
+    private String localBtAddr = "";
+    private String localBtName = "";
+    private static final int REQ_BT_PERM = 1002;
+    private Runnable pendingLocalBtAction;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -177,10 +184,13 @@ public class ClientMainActivity extends Activity {
         if (defTerm.length() > 18) defTerm = defTerm.substring(0, 18);
         terminalName = sp.getString("terminal_name", defTerm);
         printerTarget = sp.getString("printer_target", "default");
+        localBtAddr = sp.getString("local_bt_addr", "");
+        localBtName = sp.getString("local_bt_name", "");
         keepAwake = sp.getBoolean("keep_awake", true);
 
         discovery = new LanHostDiscovery(this);
         nfcAdapter = NfcAdapter.getDefaultAdapter(this);
+        localBtPrinter = new LocalBtPrinter(this);
 
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.VERTICAL);
@@ -281,9 +291,133 @@ public class ClientMainActivity extends Activity {
         approvalPolling.set(false);
         stopBackgroundLoops();
         discovery.stop();
+        if (localBtPrinter != null) localBtPrinter.disconnect();
         ui.removeCallbacksAndMessages(null);
         netExec.shutdownNow();
         super.onDestroy();
+    }
+
+    private void withLocalBtPermission(Runnable action) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                pendingLocalBtAction = action;
+                requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN}, REQ_BT_PERM);
+                return;
+            }
+        }
+        action.run();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_BT_PERM) {
+            boolean ok = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            Runnable act = pendingLocalBtAction;
+            pendingLocalBtAction = null;
+            if (ok && act != null) act.run();
+            else toast("需要藍牙權限才能連線本機出單機");
+        }
+    }
+
+    private int currentHostDensity() {
+        JSONObject pObj = infoJson != null ? infoJson.optJSONObject("printer") : null;
+        return pObj != null ? pObj.optInt("density", 3) : 3;
+    }
+
+    private void printOrderViaLocalBt(final long orderId, final String label) {
+        withLocalBtPermission(new Runnable() {
+            @Override public void run() {
+                toast("本機藍牙列印中（" + label + "）…");
+                final String addr = localBtAddr;
+                final int density = currentHostDensity();
+                netExec.execute(new Runnable() {
+                    @Override public void run() {
+                        Bitmap bmp = null;
+                        try {
+                            byte[] png = api.fetchOrderPreviewPng(orderId, label);
+                            bmp = BitmapFactory.decodeByteArray(png, 0, png.length);
+                            if (bmp == null) throw new Exception("無法解析收據影像");
+                            localBtPrinter.printBitmap(bmp, addr, density, null);
+                            final String devName = localBtPrinter.getDeviceName();
+                            ui.post(new Runnable() {
+                                @Override public void run() {
+                                    if (!isUiDead()) toast("✓ 本機藍牙已印出：" + label + (devName.isEmpty() ? "" : "（" + devName + "）"));
+                                }
+                            });
+                        } catch (final Exception e) {
+                            ui.post(new Runnable() {
+                                @Override public void run() {
+                                    if (!isUiDead()) toast("本機藍牙列印失敗：" + e.getMessage());
+                                }
+                            });
+                        } finally {
+                            if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void showLocalBtPickerDialog() {
+        withLocalBtPermission(new Runnable() {
+            @Override public void run() {
+                try {
+                    final List<LocalBtPrinter.PairedDevice> list = localBtPrinter.listPairedDevices();
+                    if (list.isEmpty()) {
+                        toast("本機尚未配對任何藍牙出單機，請先至 Android「設定 → 藍牙」配對");
+                        return;
+                    }
+                    String[] labels = new String[list.size()];
+                    for (int i = 0; i < list.size(); i++) {
+                        labels[i] = list.get(i).name + "\n" + list.get(i).address;
+                    }
+                    new AlertDialog.Builder(ClientMainActivity.this)
+                            .setTitle("選擇本機藍牙出單機")
+                            .setItems(labels, new DialogInterface.OnClickListener() {
+                                @Override public void onClick(DialogInterface d, int which) {
+                                    final LocalBtPrinter.PairedDevice chosen = list.get(which);
+                                    localBtAddr = chosen.address;
+                                    localBtName = chosen.name;
+                                    printerTarget = "local_bt";
+                                    sp.edit()
+                                            .putString("local_bt_addr", localBtAddr)
+                                            .putString("local_bt_name", localBtName)
+                                            .putString("printer_target", "local_bt")
+                                            .apply();
+                                    toast("正在連線本機藍牙：" + localBtName + "…");
+                                    netExec.execute(new Runnable() {
+                                        @Override public void run() {
+                                            try {
+                                                localBtPrinter.connect(localBtAddr, null);
+                                                ui.post(new Runnable() {
+                                                    @Override public void run() {
+                                                        if (isUiDead()) return;
+                                                        toast("✓ 已連線本機藍牙：" + localBtName);
+                                                        renderMainScreen();
+                                                    }
+                                                });
+                                            } catch (final Exception e) {
+                                                ui.post(new Runnable() {
+                                                    @Override public void run() {
+                                                        if (isUiDead()) return;
+                                                        toast("本機藍牙連線失敗：" + e.getMessage());
+                                                        renderMainScreen();
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    });
+                                }
+                            })
+                            .setNegativeButton("取消", null)
+                            .show();
+                } catch (Exception e) {
+                    toast("無法讀取本機藍牙裝置：" + e.getMessage());
+                }
+            }
+        });
     }
 
     private int screenWidthDp() {
@@ -2408,6 +2542,8 @@ public class ClientMainActivity extends Activity {
         final String snapBadge = badgeUid;
         final String snapTerminal = terminalName;
         final String snapPrinter = printerTarget;
+        final boolean useLocalBt = "local_bt".equals(snapPrinter);
+        final String remotePrinter = useLocalBt ? "none" : snapPrinter;
         final String snapRef = paymentRef;
         final JSONArray linesArr = new JSONArray();
         try {
@@ -2425,7 +2561,7 @@ public class ClientMainActivity extends Activity {
                 try {
                     final JSONObject res = api.checkout(
                             linesArr, snapMethod, snapCoupon, paid, snapNote,
-                            snapOrderId, snapBadge, snapTerminal, snapPrinter, snapRef);
+                            snapOrderId, snapBadge, snapTerminal, remotePrinter, snapRef);
                     lastOkTs = System.currentTimeMillis();
                     ui.post(new Runnable() {
                         @Override public void run() {
@@ -2455,7 +2591,13 @@ public class ClientMainActivity extends Activity {
                                 toast("已完成 " + no + chMsg + fnote);
                             }
                             clearCart();
-                            if (res.optBoolean("stub", false) && ord != null) {
+                            if (useLocalBt && ord != null && !res.optBoolean("deduplicated", false)) {
+                                long oid = ord.optLong("id", 0);
+                                if (oid > 0) printOrderViaLocalBt(oid, "收執聯");
+                                if (infoJson != null && infoJson.optBoolean("stub", false)) {
+                                    showStubCountdownDialog(oid, no);
+                                }
+                            } else if (res.optBoolean("stub", false) && ord != null) {
                                 showStubCountdownDialog(ord.optLong("id", 0), no);
                             }
                             refreshInfoBg();
@@ -2531,6 +2673,10 @@ public class ClientMainActivity extends Activity {
     }
 
     private void triggerRemotePrintOrder(final long orderId, final String label) {
+        if ("local_bt".equals(printerTarget)) {
+            printOrderViaLocalBt(orderId, label);
+            return;
+        }
         netExec.execute(new Runnable() {
             @Override public void run() {
                 try {
@@ -3169,7 +3315,8 @@ public class ClientMainActivity extends Activity {
                     netExec.execute(new Runnable() {
                         @Override public void run() {
                             try {
-                                final JSONObject r = api.printReport(repMode, effShift, repTerminal, isAdmin() ? Integer.valueOf(effFloat) : null, counted, printerTarget);
+                                String repPrinter = "local_bt".equals(printerTarget) ? "default" : printerTarget;
+                                final JSONObject r = api.printReport(repMode, effShift, repTerminal, isAdmin() ? Integer.valueOf(effFloat) : null, counted, repPrinter);
                                 ui.post(new Runnable() {
                                     @Override public void run() {
                                         if (!r.optBoolean("ok", false)) { toast(r.optString("error", "列印失敗")); return; }
@@ -3334,6 +3481,8 @@ public class ClientMainActivity extends Activity {
             tIds.add("b1"); tLabels.add("主機預設藍牙出單機");
             tIds.add("none"); tLabels.add("不出單（僅記帳）");
         }
+        tIds.add("local_bt");
+        tLabels.add("本機藍牙直連（" + (localBtName.isEmpty() ? "點下方選擇裝置" : localBtName) + "）");
         Spinner spPr = new Spinner(this);
         spPr.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, tLabels));
         int pIdx = tIds.indexOf(printerTarget);
@@ -3345,11 +3494,83 @@ public class ClientMainActivity extends Activity {
                     printerTarget = sel;
                     sp.edit().putString("printer_target", sel).apply();
                     toast("本機出單機：" + tLabels.get(pos));
+                    renderMainScreen();
                 }
             }
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
         prCard.addView(spPr);
+
+        if ("local_bt".equals(printerTarget)) {
+            LinearLayout lbtBox = new LinearLayout(this);
+            lbtBox.setOrientation(LinearLayout.VERTICAL);
+            lbtBox.setBackground(roundBg(C_ACCENT_SOFT, 10, C_ACCENT));
+            lbtBox.setPadding(dp(10), dp(8), dp(10), dp(10));
+            String lbtSt = localBtPrinter.isConnected()
+                    ? ("已連線：" + localBtPrinter.getDeviceName())
+                    : (localBtName.isEmpty() ? "尚未選擇本機藍牙出單機" : ("未連線（上次：" + localBtName + "）"));
+            lbtBox.addView(tv("本機藍牙直連：" + lbtSt, 12, C_ACCENT, true));
+            LinearLayout lbtRow = hRow();
+            lbtRow.setPadding(0, dp(8), 0, 0);
+            Button bLPick = smallBtn("選擇本機藍牙", C_ACCENT, Color.WHITE);
+            bLPick.setSingleLine(true);
+            bLPick.setPadding(dp(8), dp(8), dp(8), dp(8));
+            bLPick.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showLocalBtPickerDialog(); }
+            });
+            Button bLConn = smallBtn("連線", C_CARD, C_TEXT);
+            bLConn.setBackground(roundBg(C_CARD, 8, C_BORDER));
+            bLConn.setSingleLine(true);
+            bLConn.setPadding(dp(8), dp(8), dp(8), dp(8));
+            bLConn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    withLocalBtPermission(new Runnable() {
+                        @Override public void run() {
+                            toast("連線本機藍牙中…");
+                            netExec.execute(new Runnable() {
+                                @Override public void run() {
+                                    try {
+                                        localBtPrinter.connect(localBtAddr, null);
+                                        localBtAddr = localBtPrinter.getDeviceAddress();
+                                        localBtName = localBtPrinter.getDeviceName();
+                                        sp.edit().putString("local_bt_addr", localBtAddr).putString("local_bt_name", localBtName).apply();
+                                        ui.post(new Runnable() {
+                                            @Override public void run() { if (!isUiDead()) { toast("✓ 已連線：" + localBtName); renderMainScreen(); } }
+                                        });
+                                    } catch (final Exception e) {
+                                        ui.post(new Runnable() {
+                                            @Override public void run() { if (!isUiDead()) toast("本機藍牙連線失敗：" + e.getMessage()); }
+                                        });
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+            Button bLDisc = smallBtn("中斷", 0xFFFEE2E2, C_RED);
+            bLDisc.setSingleLine(true);
+            bLDisc.setPadding(dp(8), dp(8), dp(8), dp(8));
+            bLDisc.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    localBtPrinter.disconnect();
+                    toast("已中斷本機藍牙");
+                    renderMainScreen();
+                }
+            });
+            LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f);
+            LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f);
+            l2.leftMargin = dp(6);
+            LinearLayout.LayoutParams l3 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f);
+            l3.leftMargin = dp(6);
+            lbtRow.addView(bLPick, l1);
+            lbtRow.addView(bLConn, l2);
+            lbtRow.addView(bLDisc, l3);
+            lbtBox.addView(lbtRow);
+            LinearLayout.LayoutParams lbtLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lbtLp.topMargin = dp(8);
+            prCard.addView(lbtBox, lbtLp);
+        }
 
         if (adm) {
             // 主機收執聯預設（NB55 分段列樣式，Pixel 10 綠色高亮）
@@ -3824,6 +4045,35 @@ public class ClientMainActivity extends Activity {
     }
 
     private void triggerTestPrint() {
+        if ("local_bt".equals(printerTarget)) {
+            withLocalBtPermission(new Runnable() {
+                @Override public void run() {
+                    toast("本機藍牙列印測試頁中…");
+                    final String addr = localBtAddr;
+                    final int density = currentHostDensity();
+                    netExec.execute(new Runnable() {
+                        @Override public void run() {
+                            Bitmap bmp = null;
+                            try {
+                                bmp = LocalBtPrinter.buildTestBitmap(terminalName, localBtName);
+                                localBtPrinter.printBitmap(bmp, addr, density, null);
+                                final String devName = localBtPrinter.getDeviceName();
+                                ui.post(new Runnable() {
+                                    @Override public void run() { if (!isUiDead()) toast("✓ 本機藍牙測試頁已印出（" + devName + "）"); }
+                                });
+                            } catch (final Exception e) {
+                                ui.post(new Runnable() {
+                                    @Override public void run() { if (!isUiDead()) toast("本機藍牙測試列印失敗：" + e.getMessage()); }
+                                });
+                            } finally {
+                                if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+                            }
+                        }
+                    });
+                }
+            });
+            return;
+        }
         netExec.execute(new Runnable() {
             @Override public void run() {
                 try {
