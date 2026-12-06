@@ -59,7 +59,7 @@ paths:
                 properties:
                   ok: { type: boolean }
                   service: { type: string, example: sitcon-merch-pos }
-                  appVersion: { type: string, example: "2.5.2" }
+                  appVersion: { type: string, example: "2.7.1" }
                   apiVersion: { type: string, example: v1 }
                   org: { type: string }
                   tls: { type: boolean }

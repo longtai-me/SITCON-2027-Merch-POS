@@ -12,16 +12,17 @@
 | 檔案 | 職責 |
 | --- | --- |
 | `src/org/sitcon/merch/Db.java` | SQLite Schema v8（`merch_order` 含 `badge_hash` / `client_order_id` / `shift` / `terminal` / `transfer_account`、`staff` 含 `role`、`audit_log`、`security_log`、`sync_event`、`ext_idempotency`） |
-| `src/org/sitcon/merch/AppCore.java` | 共享業務核心：原子結帳鎖（`checkoutLock`）、7-byte NTAG 驗證與 `operatorSelfScan` 防呆、每人限領（`perBadgeLimit`）、RBAC、智慧 CSV、樂觀鎖與持久化冪等、庫存快取、自動滾動備份、雙向即時同步匯流排 |
-| `src/org/sitcon/merch/WebServer.java` | 內嵌 HTTPS/1.1 伺服器、前置 IP 白名單、抗 Slowloris、早期 401/403 300ms 牆鐘排空 POST Body、HttpOnly `__Host-` Cookie、RBAC `403 ROLE_ADMIN_REQUIRED`、分台出單路由、`/api/v1/*` HMAC 簽章與 `409 Conflict` |
+| `src/org/sitcon/merch/AppCore.java` | 共享業務核心：原子結帳鎖（`checkoutLock`）、7-byte NTAG 驗證與 `operatorSelfScan` 防呆、\$0 折扣碼 `COUPON_NO_EFFECT` 防呆、每人限領（`perBadgeLimit`）、RBAC 與 7 組最後管理員守門（`validateBindAdminGuard`）、CSV 匯入回滾撤銷、批次調庫去重、樂觀鎖與持久化冪等、庫存快取、`web_host_desired` 意圖保存、離鎖自動滾動備份、雙向即時同步匯流排 |
+| `src/org/sitcon/merch/WebHostService.java` | 前景 HTTPS 主機服務：`START_STICKY` 程序重啟自動恢復（搭配 `web_host_desired`）、`WakeLock`/`WifiLock` 與 mDNS（`_sitconpos._tcp.`）廣播 |
+| `src/org/sitcon/merch/WebServer.java` | 內嵌 HTTPS/1.1 伺服器、前置 IP 白名單、抗 Slowloris、早期 401/403 300ms 牆鐘排空 POST Body、HttpOnly `__Host-` Cookie、RBAC `403 ROLE_ADMIN_REQUIRED`、分台出單路由、`/api/coupon/check` `COUPON_NO_EFFECT`、`/api/v1/*` HMAC 簽章與 `409 Conflict` |
 | `src/org/sitcon/merch/LocalTls.java` | 雙層 ECDSA P-256 X.509 v3（臨時 Root CA → `cA=FALSE` Leaf）、AEAD 加密套件白名單、強制 AndroidKeyStore AES-256-GCM + AAD 隔離 |
-| `src/org/sitcon/merch/MainActivity.java` | NB55 主機端原生介面（黑色系）：`結帳 | 紀錄 | 報表 | 設定` 四分頁、NFC 登入與會眾名牌感應、管理員／收銀員核准、兩欄商品卡＋內嵌結帳、訂單收據預覽、表格目錄編輯器、雙機分流印表機與藍牙管理 |
-| `android-client/` | 通用 Android 收銀端 App（`org.sitcon.merch.client`，綠色系）：與 NB55 統一四分頁與介面、100% Web POS 功能齊平、三層極速區網探索、強制 HTTPS + TLS SHA-256 指紋綁定、原生 NFC 7-byte NTAG 感應、分台出單、Android SAF CSV/JSON 匯出 |
-| `ios/` | 原生 iOS/iPadOS 收銀端 App（SwiftUI / XcodeGen）：Bonjour + 快速 `/24` 區網探索、TLS SHA-256 指紋綁定、CoreNFC、分台出單 |
-| `assets/web/index.html` | 單頁網頁收銀端：3 秒心跳 `/api/ping` + 長輪詢 `/api/sync`、離線狀態明確提示與結帳鎖定、角色權限收斂、全鍵盤結帳流（`⌘↵` + `Enter`）、表格化商品目錄編輯器 |
+| `src/org/sitcon/merch/MainActivity.java` | NB55 主機端原生介面（黑色系）：`結帳 | 紀錄 | 報表 | 設定` 四分頁、NFC 登入與會眾名牌感應、管理員／收銀員核准、兩欄商品卡＋內嵌結帳、`dbExec` 非阻塞結帳與 `checkoutInFlight` 防重入、收銀時保持螢幕常亮開關（`FLAG_KEEP_SCREEN_ON`）、訂單收據預覽、表格目錄編輯器、雙機分流印表機與非阻塞藍牙管理 |
+| `android-client/` | 通用 Android 收銀端 App（`org.sitcon.merch.client`，SITCON 綠）：與 NB55 統一四分頁與 8 卡設定、平板（≥ 720dp）響應式雙欄分屏與 Android 15 Insets、本機藍牙直連出單（`LocalBtPrinter.java` / `local_bt`，10 秒連線看門狗＋非阻塞斷線）、即時名牌格式檢查與員工卡彈窗、三層極速區網探索、依主機分存 TLS SHA-256 指紋綁定、原生 NFC 感應、Android SAF CSV/JSON 匯出 |
+| `ios/` | 原生 iOS/iPadOS 收銀端 App（SwiftUI / XcodeGen）：對齊 Pixel 10 介面與 8 卡管理員後台、即時名牌格式檢查與員工卡彈窗、逐欄位設定草稿比對、Bonjour + 快速 `/24` 區網探索、TLS SHA-256 指紋綁定（5 秒 TTL）、CoreNFC、分台出單 |
+| `assets/web/index.html` | 單頁網頁收銀端（SITCON 綠 4 分頁＋平板雙欄分屏＋8 卡設定）：3 秒心跳 `/api/ping` + 長輪詢 `/api/sync`、離線狀態提示／鎖定與一鍵「立即重連」、存根聯補印、角色權限收斂、全鍵盤結帳流（`⌘↵` + `Enter`）、表格化商品目錄編輯器 |
 | `examples/pos_client.py` / `pos_client.mjs` | 官方零依賴 Python / Node.js `/api/v1` 參考 SDK（強制 TLS CA + Leaf Pinning + HMAC-SHA256） |
 | `examples/game_bridge.mjs` | 串接 POS `/api/v1/events` 與 `sitcon-tw/2027-game`（`remotePacks` / `boothComplete`）的零依賴橋接器 |
-| `qa/run_commercial_qa.py` & `qa/CommercialQaRunner.java` | 標準化商業 QA 測試套件（支援 `--ci` 模式），自動驗證 APK、TLS 1.3、SDK Pinning、HMAC、NTAG、RBAC 與 OpenAPI |
+| `qa/run_commercial_qa.py` & `qa/CommercialQaRunner.java` | 標準化商業 QA 測試套件（29 項，支援 `--ci` 模式），自動驗證主機／收銀端 APK、TLS 1.3、SDK Pinning、HMAC、NTAG、RBAC、4 輪深審與 JVM 行為單元測試 |
 
 ## 不可違反的安全與現場不變量
 
@@ -48,4 +49,4 @@ sh ./package-release.sh
 ## 檔案編輯與文件同步規範
 
 - 變更任何 `/api/v1/*` 契約、錯誤碼或事件結構時，必須同步更新 `API.md`、`docs/openapi-v1.yaml` 與 `qa/run_commercial_qa.py`。
-- 變更版本號時，須同步更新 `AndroidManifest.xml`（`versionCode` / `versionName`）、`AppCore.APP_VERSION`、`package-release.sh`、`docs/openapi-v1.yaml`、`RELEASE_NOTES.md` 與 `qa/CommercialQaRunner.java`。
+- 變更版本號時，須同步更新 `AndroidManifest.xml`、`android-client/AndroidManifest.xml`（`versionCode` / `versionName`）、`ios/project.yml`、`AppCore.APP_VERSION`、`package-release.sh`、`docs/openapi-v1.yaml`、`API.md`、`README.md`、`docs/USER_MANUAL.md`、`RELEASE_NOTES.md`、`qa/CommercialQaRunner.java` 與 `qa/run_commercial_qa.py`。
