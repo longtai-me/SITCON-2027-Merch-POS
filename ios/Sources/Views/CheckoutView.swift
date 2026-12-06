@@ -423,13 +423,54 @@ struct CartCheckoutCardsContent: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
 
                 Button {
-                    store.scanAttendeeBadge()
+                    store.tapScanBadgeViaB1()
                 } label: {
-                    Label("感應", systemImage: "wave.3.right")
-                        .font(.subheadline.weight(.semibold))
+                    if store.b1NfcIsPolling {
+                        HStack(spacing: 5) {
+                            ProgressView().controlSize(.mini).tint(.white)
+                            Text("貼近 B1")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                    } else {
+                        Label("B1 感應", systemImage: "dot.radiowaves.left.and.right")
+                            .font(.subheadline.weight(.semibold))
+                    }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(store.cartRequiresBadge && !store.isBadgeFormatValid ? .orange : .accentColor)
+                .tint(store.b1NfcIsPolling ? .orange : (store.cartRequiresBadge && !store.isBadgeFormatValid ? .orange : .accentColor))
+
+                if NFCBadgeReader.isAvailable {
+                    Button {
+                        store.scanAttendeeBadge()
+                    } label: {
+                        Image(systemName: "wave.3.right")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("使用本機 NFC 感應")
+                }
+            }
+
+            HStack(spacing: 8) {
+                if let b1Name = store.b1NfcConnectedName {
+                    Text(store.b1NfcIsPolling ? "請將會眾名牌貼近 \(b1Name) 感應區…" : "已連線感應器：\(b1Name)")
+                        .font(.caption)
+                        .foregroundStyle(store.b1NfcIsPolling ? .orange : .secondary)
+                    Spacer()
+                    Button("切換") {
+                        store.openB1NfcPicker()
+                    }
+                    .font(.caption.weight(.medium))
+                } else {
+                    Text("免付費開發者帳號可用 B1 藍牙感應名牌")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("選取 B1") {
+                        store.openB1NfcPicker()
+                    }
+                    .font(.caption.weight(.medium))
+                }
             }
 
             if store.isBadgeFormatValid {
@@ -449,6 +490,10 @@ struct CartCheckoutCardsContent: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(store.cartRequiresBadge && store.badgeUid.isEmpty ? Color.orange : Color.clear, lineWidth: 1.5)
         )
+        .sheet(isPresented: $store.showB1NfcPicker, onDismiss: { store.closeB1NfcPicker() }) {
+            B1NfcPickerSheet()
+                .environmentObject(store)
+        }
     }
 
     private var paymentSection: some View {
@@ -623,5 +668,80 @@ struct CartCheckoutCardsContent: View {
             }
         }
         return parts.joined(separator: "\n")
+    }
+}
+
+struct B1NfcPickerSheet: View {
+    @EnvironmentObject private var store: POSStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let connected = store.b1NfcConnectedName {
+                    Section("目前連線的 B1 感應器") {
+                        HStack {
+                            Label(connected, systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(Color.accentColor)
+                            Spacer()
+                            Button("中斷", role: .destructive) {
+                                store.disconnectB1Nfc(forget: true)
+                            }
+                            .font(.subheadline)
+                        }
+                    }
+                }
+
+                Section {
+                    if store.b1NfcDiscovered.isEmpty {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("正在搜尋附近的 NIIMBOT B1（B1-SITCON-*）…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 8)
+                    } else {
+                        ForEach(store.b1NfcDiscovered) { dev in
+                            Button {
+                                store.connectB1Nfc(dev.id)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(dev.name)
+                                            .font(.body.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                        Text("訊號強度 \(dev.rssi) dBm")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("附近的 B1 出單機（BLE 感應名牌）")
+                } footer: {
+                    Text("連線後點「B1 感應」並將會眾名牌貼近 B1 機身感應區，即可免付費 Apple 開發者帳號讀取 7-byte NTAG 名牌，且不影響藍牙出單。")
+                }
+            }
+            .navigationTitle("選擇 B1 名牌感應器")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("關閉") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("重新掃描") {
+                        store.b1NfcReader.startDiscovery()
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

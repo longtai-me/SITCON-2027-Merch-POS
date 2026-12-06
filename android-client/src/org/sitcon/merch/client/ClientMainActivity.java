@@ -172,6 +172,13 @@ public class ClientMainActivity extends Activity {
     private LocalBtPrinter localBtPrinter;
     private String localBtAddr = "";
     private String localBtName = "";
+    private B1BleNfcReader b1BleNfc;
+    private String b1NfcAddr = "";
+    private String b1NfcName = "";
+    private Button liveB1ScanBtn;
+    private TextView liveB1StatusTv;
+    private AlertDialog b1NfcPickerDialog;
+    private LinearLayout b1NfcPickerListBox;
     private static final int REQ_BT_PERM = 1002;
     private Runnable pendingLocalBtAction;
 
@@ -187,11 +194,40 @@ public class ClientMainActivity extends Activity {
         printerTarget = sp.getString("printer_target", "default");
         localBtAddr = sp.getString("local_bt_addr", "");
         localBtName = sp.getString("local_bt_name", "");
+        b1NfcAddr = sp.getString("b1_ble_nfc_addr", "");
+        b1NfcName = sp.getString("b1_ble_nfc_name", "");
         keepAwake = sp.getBoolean("keep_awake", true);
 
         discovery = new LanHostDiscovery(this);
         nfcAdapter = NfcAdapter.getDefaultAdapter(this);
         localBtPrinter = new LocalBtPrinter(this);
+        b1BleNfc = new B1BleNfcReader(this, new B1BleNfcReader.Listener() {
+            @Override public void onB1StateChanged() {
+                if (isUiDead()) return;
+                if (b1BleNfc.isConnected() && !b1BleNfc.getConnectedAddr().isEmpty()) {
+                    b1NfcAddr = b1BleNfc.getConnectedAddr();
+                    b1NfcName = b1BleNfc.getConnectedName();
+                    sp.edit().putString("b1_ble_nfc_addr", b1NfcAddr).putString("b1_ble_nfc_name", b1NfcName).apply();
+                }
+                refreshB1BadgeUi();
+                refreshB1PickerList();
+            }
+
+            @Override public void onB1UidScanned(String uidHex14, String deviceName) {
+                if (isUiDead()) return;
+                badgeUid = uidHex14;
+                if (liveBadgeEditInDialog != null) {
+                    liveBadgeEditInDialog.setText(uidHex14);
+                    liveBadgeEditInDialog.setSelection(uidHex14.length());
+                }
+                refreshB1BadgeUi();
+                toast("已透過 " + deviceName + " 感應名牌（尾碼 ****" + uidHex14.substring(10) + "）");
+            }
+
+            @Override public void onB1Message(String msg, boolean isError) {
+                if (!isUiDead()) toast(msg);
+            }
+        });
 
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.VERTICAL);
@@ -255,6 +291,10 @@ public class ClientMainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         disableNfcReader();
+        if (b1BleNfc != null) {
+            b1BleNfc.stopPollingBadge();
+            b1BleNfc.stopDiscovery();
+        }
         stopBackgroundLoops();
         discovery.stop();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -293,6 +333,7 @@ public class ClientMainActivity extends Activity {
         stopBackgroundLoops();
         discovery.stop();
         if (localBtPrinter != null) localBtPrinter.forceDisconnect();
+        if (b1BleNfc != null) b1BleNfc.close();
         ui.removeCallbacksAndMessages(null);
         netExec.shutdownNow();
         super.onDestroy();
@@ -300,13 +341,155 @@ public class ClientMainActivity extends Activity {
 
     private void withLocalBtPermission(Runnable action) {
         if (Build.VERSION.SDK_INT >= 31) {
-            if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+                    || checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
                 pendingLocalBtAction = action;
                 requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN}, REQ_BT_PERM);
                 return;
             }
         }
         action.run();
+    }
+
+    private void refreshB1BadgeUi() {
+        if (b1BleNfc == null) return;
+        if (liveB1ScanBtn != null) {
+            if (b1BleNfc.isPolling()) {
+                liveB1ScanBtn.setText("貼近 B1…");
+                liveB1ScanBtn.setBackground(roundBg(C_ORANGE, 8, C_ORANGE));
+                liveB1ScanBtn.setTextColor(Color.WHITE);
+            } else {
+                liveB1ScanBtn.setText("B1 感應");
+                liveB1ScanBtn.setBackground(roundBg(C_ACCENT, 8, C_ACCENT));
+                liveB1ScanBtn.setTextColor(Color.WHITE);
+            }
+        }
+        if (liveB1StatusTv != null) {
+            if (b1BleNfc.isPolling()) {
+                String n = !b1BleNfc.getConnectedName().isEmpty() ? b1BleNfc.getConnectedName() : "B1";
+                liveB1StatusTv.setText("請將會眾名牌貼近 " + n + " 感應區…");
+                liveB1StatusTv.setTextColor(C_ORANGE);
+            } else if (b1BleNfc.isConnected()) {
+                liveB1StatusTv.setText("B1 感應器：" + b1BleNfc.getConnectedName() + "（已連線）");
+                liveB1StatusTv.setTextColor(C_ACCENT);
+            } else if (!b1NfcName.isEmpty()) {
+                liveB1StatusTv.setText("上次感應器：" + b1NfcName + "（點「B1 感應」自動重連）");
+                liveB1StatusTv.setTextColor(C_MUTED);
+            } else {
+                liveB1StatusTv.setText("無 NFC 平板／手機可透過 B1 藍牙感應名牌");
+                liveB1StatusTv.setTextColor(C_MUTED);
+            }
+        }
+    }
+
+    private void refreshB1PickerList() {
+        if (b1NfcPickerListBox == null || b1BleNfc == null) return;
+        b1NfcPickerListBox.removeAllViews();
+        List<B1BleNfcReader.DiscoveredB1> list = b1BleNfc.getDiscovered();
+        if (list.isEmpty()) {
+            TextView empty = tv(b1BleNfc.isScanningDevices()
+                    ? "正在搜尋附近的 NIIMBOT B1（B1-SITCON-*）…"
+                    : "尚未搜尋到 B1，請確認 B1 已開機後點「重新掃描」", 13, C_MUTED, false);
+            empty.setPadding(0, dp(8), 0, dp(8));
+            b1NfcPickerListBox.addView(empty);
+            return;
+        }
+        for (final B1BleNfcReader.DiscoveredB1 d : list) {
+            LinearLayout row = hRow();
+            row.setPadding(dp(12), dp(11), dp(12), dp(11));
+            row.setBackground(roundBg(C_BG, 10, C_BORDER));
+            LinearLayout info = new LinearLayout(this);
+            info.setOrientation(LinearLayout.VERTICAL);
+            info.addView(tv(d.name, 14, C_TEXT, true));
+            info.addView(tv(d.address + "  ·  " + d.rssi + " dBm", 11, C_MUTED, false));
+            row.addView(info, lpWeight(1));
+            Button btnUse = smallBtn("連線感應", C_ACCENT, Color.WHITE);
+            btnUse.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (b1NfcPickerDialog != null) b1NfcPickerDialog.dismiss();
+                    b1BleNfc.connect(d.address, d.name, true);
+                }
+            });
+            row.addView(btnUse);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = dp(8);
+            b1NfcPickerListBox.addView(row, rlp);
+        }
+    }
+
+    private void showB1NfcPickerDialog() {
+        withLocalBtPermission(new Runnable() {
+            @Override public void run() {
+                LinearLayout box = new LinearLayout(ClientMainActivity.this);
+                box.setOrientation(LinearLayout.VERTICAL);
+                box.setPadding(dp(18), dp(12), dp(18), dp(8));
+                if (b1BleNfc.isConnected()) {
+                    TextView cur = tv("目前連線：" + b1BleNfc.getConnectedName(), 13, C_ACCENT, true);
+                    cur.setPadding(0, 0, 0, dp(8));
+                    box.addView(cur);
+                }
+                b1NfcPickerListBox = new LinearLayout(ClientMainActivity.this);
+                b1NfcPickerListBox.setOrientation(LinearLayout.VERTICAL);
+                box.addView(b1NfcPickerListBox);
+                TextView tip = tv("連線後點「B1 感應」並將會眾名牌貼近 B1 機身感應區，不影響藍牙收據列印。", 12, C_MUTED, false);
+                tip.setPadding(0, dp(10), 0, 0);
+                box.addView(tip);
+
+                AlertDialog.Builder b = new AlertDialog.Builder(ClientMainActivity.this)
+                        .setTitle("選擇 B1 名牌感應器")
+                        .setView(box)
+                        .setNeutralButton("重新掃描", null)
+                        .setNegativeButton("關閉", null);
+                if (b1BleNfc.isConnected() || !b1NfcAddr.isEmpty()) {
+                    b.setPositiveButton("中斷並清除記憶", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            b1BleNfc.disconnect();
+                            b1NfcAddr = "";
+                            b1NfcName = "";
+                            sp.edit().remove("b1_ble_nfc_addr").remove("b1_ble_nfc_name").apply();
+                            refreshB1BadgeUi();
+                            toast("已中斷 B1 感應器");
+                        }
+                    });
+                }
+                b1NfcPickerDialog = b.create();
+                b1NfcPickerDialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+                    @Override public void onDismiss(DialogInterface d) {
+                        if (b1BleNfc != null) b1BleNfc.stopDiscovery();
+                        b1NfcPickerListBox = null;
+                        b1NfcPickerDialog = null;
+                    }
+                });
+                b1NfcPickerDialog.show();
+                Button btnRescan = b1NfcPickerDialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+                if (btnRescan != null) {
+                    btnRescan.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            b1BleNfc.startDiscovery();
+                            refreshB1PickerList();
+                        }
+                    });
+                }
+                b1BleNfc.startDiscovery();
+                refreshB1PickerList();
+            }
+        });
+    }
+
+    private void onTapB1ScanBadge() {
+        withLocalBtPermission(new Runnable() {
+            @Override public void run() {
+                if (b1BleNfc.isPolling()) {
+                    b1BleNfc.stopPollingBadge();
+                } else if (b1BleNfc.isConnected()) {
+                    b1BleNfc.startPollingBadge(15000L);
+                } else if (!b1NfcAddr.isEmpty()) {
+                    b1BleNfc.connect(b1NfcAddr, b1NfcName, true);
+                } else {
+                    showB1NfcPickerDialog();
+                }
+            }
+        });
     }
 
     @Override
@@ -1776,18 +1959,46 @@ public class ClientMainActivity extends Activity {
         liveBadgeTextInDialog = tv("", 12, C_MUTED, true);
         liveBadgeTextInDialog.setPadding(dp(10), dp(9), dp(10), dp(9));
         badgeRow.addView(liveBadgeTextInDialog, lpWeight(1));
+        Button btnB1Scan = smallBtn("B1 感應", C_ACCENT, Color.WHITE);
+        btnB1Scan.setPadding(dp(12), dp(9), dp(12), dp(9));
+        LinearLayout.LayoutParams bB1Lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bB1Lp.leftMargin = dp(8);
+        badgeRow.addView(btnB1Scan, bB1Lp);
+        liveB1ScanBtn = btnB1Scan;
         Button btnClrBadge = smallBtn("清除", C_BG, C_TEXT);
         btnClrBadge.setPadding(dp(12), dp(9), dp(12), dp(9));
         LinearLayout.LayoutParams bClrLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bClrLp.leftMargin = dp(8);
+        bClrLp.leftMargin = dp(6);
         badgeRow.addView(btnClrBadge, bClrLp);
         badgeCard.addView(badgeRow, bRowLp);
 
-        final EditText etBadge = inputField("直接靠背面 NFC 感應，或手動輸入 14 碼 UID", badgeUid, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        final EditText etBadge = inputField(nfcAdapter != null ? "靠背面 NFC / 點「B1 感應」，或輸入 14 碼 UID" : "點「B1 感應」刷名牌，或手動輸入 14 碼 UID", badgeUid, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
         liveBadgeEditInDialog = etBadge;
         LinearLayout.LayoutParams bEditLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bEditLp.topMargin = dp(8);
         badgeCard.addView(etBadge, bEditLp);
+
+        LinearLayout b1InfoRow = hRow();
+        LinearLayout.LayoutParams b1InfoLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        b1InfoLp.topMargin = dp(6);
+        liveB1StatusTv = tv("", 11.5f, C_MUTED, false);
+        b1InfoRow.addView(liveB1StatusTv, lpWeight(1));
+        TextView btnPickB1 = tv("選擇 B1", 12, C_ACCENT, true);
+        btnPickB1.setPadding(dp(8), dp(2), dp(2), dp(2));
+        btnPickB1.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (!submittingCheckout) showB1NfcPickerDialog();
+            }
+        });
+        b1InfoRow.addView(btnPickB1);
+        badgeCard.addView(b1InfoRow, b1InfoLp);
+
+        btnB1Scan.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (!submittingCheckout) onTapB1ScanBadge();
+            }
+        });
+        refreshB1BadgeUi();
 
         final Runnable updateInlineBadge = new Runnable() {
             @Override public void run() {

@@ -31,6 +31,7 @@ final class POSStore: ObservableObject {
 
     let api = POSAPIClient()
     let nfcReader = NFCBadgeReader()
+    let b1NfcReader = B1BleNfcReader()
     let lanBrowser = LANHostBrowser()
 
     // MARK: - Connection & Auth
@@ -81,6 +82,11 @@ final class POSStore: ObservableObject {
     @Published var isSubmittingCheckout = false
     @Published var pendingStubOrder: POSOrder?
     @Published var pendingBadgeError: String?
+    @Published var b1NfcConnectedName: String?
+    @Published var b1NfcIsPolling = false
+    @Published var b1NfcIsScanning = false
+    @Published var b1NfcDiscovered: [DiscoveredB1Device] = []
+    @Published var showB1NfcPicker = false
     private var activeClientOrderId: String = ""
 
     var normalizedBadgeUid: String {
@@ -136,6 +142,26 @@ final class POSStore: ObservableObject {
         self.keepScreenAwake = savedAwake
 
         startPathMonitor()
+        setupB1NfcReader()
+    }
+
+    private func setupB1NfcReader() {
+        b1NfcReader.onStateChanged = { [weak self] in
+            guard let self else { return }
+            self.b1NfcConnectedName = self.b1NfcReader.connectedName
+            self.b1NfcIsPolling = self.b1NfcReader.isPollingBadge
+            self.b1NfcIsScanning = self.b1NfcReader.isScanningDevices
+            self.b1NfcDiscovered = self.b1NfcReader.discovered
+        }
+        b1NfcReader.onUIDScanned = { [weak self] uid, devName in
+            guard let self else { return }
+            self.badgeUid = uid
+            let tail = String(uid.suffix(4))
+            self.showToast("已透過 \(devName) 感應名牌（尾碼 ****\(tail)）")
+        }
+        b1NfcReader.onStatusMessage = { [weak self] msg, isErr in
+            self?.showToast(msg, isError: isErr)
+        }
     }
 
     deinit {
@@ -969,7 +995,7 @@ final class POSStore: ObservableObject {
         }
     }
 
-    // MARK: - CoreNFC Badge Scan
+    // MARK: - CoreNFC & B1 BLE NFC Badge Scan
 
     func scanAttendeeBadge() {
         nfcReader.startScanning(
@@ -982,6 +1008,35 @@ final class POSStore: ObservableObject {
                 self?.showToast(errMsg, isError: true)
             }
         )
+    }
+
+    func tapScanBadgeViaB1() {
+        if !b1NfcReader.quickPollOrReconnect() {
+            openB1NfcPicker()
+        }
+    }
+
+    func openB1NfcPicker() {
+        showB1NfcPicker = true
+        b1NfcReader.startDiscovery()
+    }
+
+    func closeB1NfcPicker() {
+        b1NfcReader.stopDiscovery()
+        showB1NfcPicker = false
+    }
+
+    func connectB1Nfc(_ id: UUID) {
+        b1NfcReader.connect(deviceId: id, autoPoll: true)
+        showB1NfcPicker = false
+    }
+
+    func disconnectB1Nfc(forget: Bool = false) {
+        b1NfcReader.disconnect(forget: forget)
+    }
+
+    func stopB1NfcPolling() {
+        b1NfcReader.stopPollingBadge()
     }
 
     // MARK: - Checkout

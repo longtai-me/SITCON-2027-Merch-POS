@@ -43,6 +43,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NFCReaderUsageDescription: 用於感應 SITCON 會眾 NTAG 名牌，驗證每人限領紀念品資格。
+        NSBluetoothAlwaysUsageDescription: 用於透過藍牙連線 NIIMBOT B1 並讀取會眾 NTAG 名牌 UID。
         NSLocalNetworkUsageDescription: 用於透過區域網路 HTTPS 連線與自動探索現場 NB55 紀念品攤位收銀主機。
         NSBonjourServices:
           - _sitconpos._tcp
