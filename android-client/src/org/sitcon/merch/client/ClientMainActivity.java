@@ -6,6 +6,8 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
+import android.graphics.Insets;
 import android.net.Uri;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -27,6 +29,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.AdapterView;
@@ -182,6 +185,15 @@ public class ClientMainActivity extends Activity {
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.VERTICAL);
         rootLayout.setBackgroundColor(C_BG);
+        if (Build.VERSION.SDK_INT >= 30) {
+            rootLayout.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+                @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                    Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+                    v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                    return WindowInsets.CONSUMED;
+                }
+            });
+        }
         setContentView(rootLayout);
         applyLightSystemBars();
 
@@ -272,6 +284,48 @@ public class ClientMainActivity extends Activity {
         ui.removeCallbacksAndMessages(null);
         netExec.shutdownNow();
         super.onDestroy();
+    }
+
+    private int screenWidthDp() {
+        return getResources().getConfiguration().screenWidthDp;
+    }
+
+    private boolean isTabletWide() {
+        return screenWidthDp() >= 720;
+    }
+
+    private int productGridColumns() {
+        return screenWidthDp() >= 1000 ? 3 : 2;
+    }
+
+    private LinearLayout makeCenteredScrollBody(LinearLayout parent, int maxWidthDp, int padH, int padTop, int padBot) {
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(padH), dp(padTop), dp(padH), dp(padBot));
+        if (screenWidthDp() > maxWidthDp) {
+            LinearLayout centerWrap = new LinearLayout(this);
+            centerWrap.setOrientation(LinearLayout.VERTICAL);
+            centerWrap.setGravity(Gravity.CENTER_HORIZONTAL);
+            centerWrap.addView(body, new LinearLayout.LayoutParams(dp(maxWidthDp), ViewGroup.LayoutParams.WRAP_CONTENT));
+            sv.addView(centerWrap);
+        } else {
+            sv.addView(body);
+        }
+        parent.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return body;
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (isUiDead()) return;
+        if (authenticated) {
+            if (!isEditingSettingsDraft()) renderMainScreen();
+        } else if (!approvalPolling.get()) {
+            renderConnectScreen();
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -406,12 +460,7 @@ public class ClientMainActivity extends Activity {
 
     private void renderConnectScreen() {
         rootLayout.removeAllViews();
-        ScrollView sv = new ScrollView(this);
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(18), dp(24), dp(18), dp(32));
-        sv.addView(body);
-        rootLayout.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout body = makeCenteredScrollBody(rootLayout, 560, 18, 24, 32);
 
         // Title
         TextView title = tv("SITCON 2027 紀念品 POS", 22, C_TEXT, true);
@@ -1350,6 +1399,40 @@ public class ClientMainActivity extends Activity {
     // ---------- Tab 0: Checkout ----------
 
     private void buildCheckoutTab(LinearLayout parent) {
+        final boolean wide = isTabletWide();
+        final LinearLayout leftPane;
+        final LinearLayout rightPane;
+        final LinearLayout checkoutFormHost;
+
+        if (wide) {
+            LinearLayout split = new LinearLayout(this);
+            split.setOrientation(LinearLayout.HORIZONTAL);
+            leftPane = new LinearLayout(this);
+            leftPane.setOrientation(LinearLayout.VERTICAL);
+            rightPane = new LinearLayout(this);
+            rightPane.setOrientation(LinearLayout.VERTICAL);
+            rightPane.setBackgroundColor(C_BG);
+
+            View vDiv = new View(this);
+            vDiv.setBackgroundColor(C_BORDER);
+            split.addView(leftPane, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.45f));
+            split.addView(vDiv, new LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT));
+            split.addView(rightPane, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+            parent.addView(split, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+            ScrollView rightSv = new ScrollView(this);
+            LinearLayout rBody = new LinearLayout(this);
+            rBody.setOrientation(LinearLayout.VERTICAL);
+            rBody.setPadding(dp(14), dp(10), dp(14), dp(12));
+            rightSv.addView(rBody);
+            rightPane.addView(rightSv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            checkoutFormHost = rBody;
+        } else {
+            leftPane = parent;
+            rightPane = parent;
+            checkoutFormHost = null;
+        }
+
         // Category bar
         HorizontalScrollView hsv = new HorizontalScrollView(this);
         hsv.setHorizontalScrollBarEnabled(false);
@@ -1380,14 +1463,15 @@ public class ClientMainActivity extends Activity {
         });
         catRow.addView(customChip);
         hsv.addView(catRow);
-        parent.addView(hsv);
+        leftPane.addView(hsv);
 
-        // Product 2-column grid
+        // Product grid (2-col on phone/portrait, 3-col on landscape tablet)
         final ScrollView sv = new ScrollView(this);
         checkoutScrollView = sv;
         LinearLayout grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
         grid.setPadding(dp(12), dp(4), dp(12), dp(12));
+        final LinearLayout formHost = wide ? checkoutFormHost : grid;
 
         JSONArray activeItems = null;
         if (cats != null) {
@@ -1399,20 +1483,21 @@ public class ClientMainActivity extends Activity {
                 }
             }
         }
+        int cols = productGridColumns();
         if (activeItems != null) {
-            for (int i = 0; i < activeItems.length(); i += 2) {
+            for (int i = 0; i < activeItems.length(); i += cols) {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setBaselineAligned(false);
                 LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 rlp.bottomMargin = dp(10);
-                row.addView(buildProductCard(activeItems.optJSONObject(i)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                View spacer = new View(this);
-                row.addView(spacer, new LinearLayout.LayoutParams(dp(10), dp(1)));
-                if (i + 1 < activeItems.length()) {
-                    row.addView(buildProductCard(activeItems.optJSONObject(i + 1)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                } else {
-                    row.addView(new View(this), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                for (int c = 0; c < cols; c++) {
+                    if (c > 0) row.addView(new View(this), new LinearLayout.LayoutParams(dp(10), dp(1)));
+                    if (i + c < activeItems.length()) {
+                        row.addView(buildProductCard(activeItems.optJSONObject(i + c)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    } else {
+                        row.addView(new View(this), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    }
                 }
                 grid.addView(row, rlp);
             }
@@ -1458,7 +1543,7 @@ public class ClientMainActivity extends Activity {
                 row.addView(del, dlp);
                 selCard.addView(row);
             }
-            grid.addView(selCard);
+            formHost.addView(selCard);
         }
 
         // Inline Coupon Card (NB55 style, Pixel 10 green theme)
@@ -1534,7 +1619,7 @@ public class ClientMainActivity extends Activity {
                 toast("已清除折扣碼");
             }
         });
-        grid.addView(cpCard);
+        formHost.addView(cpCard);
 
         // Inline Attendee NFC Badge Card (NB55 style, Pixel 10 green theme + manual entry)
         LinearLayout badgeCard = card();
@@ -1594,7 +1679,7 @@ public class ClientMainActivity extends Activity {
                 updateInlineBadge.run();
             }
         });
-        grid.addView(badgeCard);
+        formHost.addView(badgeCard);
 
         // Inline Payment Method, Cash Quick Chips, Transfer Ref & Note Card (NB55 style, Pixel 10 green theme)
         LinearLayout payCard = card();
@@ -1759,7 +1844,7 @@ public class ClientMainActivity extends Activity {
             @Override public void afterTextChanged(Editable s) { orderNote = s == null ? "" : s.toString().trim(); }
         });
         payCard.addView(etNote);
-        grid.addView(payCard);
+        formHost.addView(payCard);
 
         sv.addView(grid);
         if (checkoutScrollY > 0) {
@@ -1768,10 +1853,10 @@ public class ClientMainActivity extends Activity {
                 @Override public void run() { sv.scrollTo(0, targetY); }
             });
         }
-        parent.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        leftPane.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Bottom Checkout Bar (NB55 style, Pixel 10 green theme — direct submit)
-        parent.addView(divider());
+        // Bottom Checkout Bar (NB55 style, Pixel 10 green theme — pinned in right pane on tablet)
+        rightPane.addView(divider());
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -1835,7 +1920,7 @@ public class ClientMainActivity extends Activity {
             }
         });
         bar.addView(btnGo);
-        parent.addView(bar);
+        rightPane.addView(bar);
     }
 
     private View buildProductCard(final JSONObject it) {
@@ -2484,12 +2569,7 @@ public class ClientMainActivity extends Activity {
     }
 
     private void buildOrdersTab(LinearLayout parent) {
-        ScrollView sv = new ScrollView(this);
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(14), dp(12), dp(14), dp(24));
-        sv.addView(body);
-        parent.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout body = makeCenteredScrollBody(parent, 980, 14, 12, 24);
 
         if (ordersJson != null) {
             JSONObject ss = ordersJson.optJSONObject("shiftStats");
@@ -2786,12 +2866,7 @@ public class ClientMainActivity extends Activity {
     }
 
     private void buildReportTab(LinearLayout parent) {
-        ScrollView sv = new ScrollView(this);
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(14), dp(12), dp(14), dp(24));
-        sv.addView(body);
-        parent.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout body = makeCenteredScrollBody(parent, 980, 14, 12, 24);
 
         // 1. 頂部分段列（依班別 / 全場總表 — NB55 風格，Pixel 10 綠色配色）
         LinearLayout modeTrack = hRow();
@@ -3211,12 +3286,26 @@ public class ClientMainActivity extends Activity {
     // ---------- Tab 3: Settings ----------
 
     private void buildSettingsTab(LinearLayout parent) {
-        ScrollView sv = new ScrollView(this);
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(14), dp(12), dp(14), dp(24));
-        sv.addView(body);
-        parent.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        final boolean twoColSettings = screenWidthDp() >= 900;
+        LinearLayout body = makeCenteredScrollBody(parent, twoColSettings ? 1180 : 760, 14, 12, 24);
+        final LinearLayout leftCol;
+        final LinearLayout rightCol;
+        if (twoColSettings) {
+            LinearLayout colsRow = new LinearLayout(this);
+            colsRow.setOrientation(LinearLayout.HORIZONTAL);
+            colsRow.setBaselineAligned(false);
+            leftCol = new LinearLayout(this);
+            leftCol.setOrientation(LinearLayout.VERTICAL);
+            rightCol = new LinearLayout(this);
+            rightCol.setOrientation(LinearLayout.VERTICAL);
+            colsRow.addView(leftCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            colsRow.addView(new View(this), new LinearLayout.LayoutParams(dp(14), dp(1)));
+            colsRow.addView(rightCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            body.addView(colsRow);
+        } else {
+            leftCol = body;
+            rightCol = body;
+        }
 
         final boolean adm = isAdmin() && infoJson != null;
         JSONObject pObj = infoJson != null ? infoJson.optJSONObject("printer") : null;
@@ -3379,7 +3468,7 @@ public class ClientMainActivity extends Activity {
             });
             prCard.addView(btnTestC, tlp);
         }
-        body.addView(prCard);
+        leftCol.addView(prCard);
 
         // 2. 收據選項（管理員，對齊 NB55 順序 #2）
         final boolean[] stubState = {adm && infoJson.optBoolean("stub", false)};
@@ -3443,7 +3532,7 @@ public class ClientMainActivity extends Activity {
                 @Override public void onClick(View v) { triggerTestPrint(); }
             });
             rcCard.addView(btnTest, testLp);
-            body.addView(rcCard);
+            leftCol.addView(rcCard);
         }
 
         // 3. 收銀端與主機連線（對齊 NB55 順序 #3「網頁主機」位置）
@@ -3561,7 +3650,7 @@ public class ClientMainActivity extends Activity {
         actRow.addView(btnRe, reLp);
         actRow.addView(btnLogout, loLp);
         connCard.addView(actRow);
-        body.addView(connCard);
+        leftCol.addView(connCard);
 
         if (!adm) return;
 
@@ -3580,7 +3669,7 @@ public class ClientMainActivity extends Activity {
         etShifts.setMaxLines(Integer.MAX_VALUE);
         etShifts.setVerticalScrollBarEnabled(false);
         baseCard.addView(etShifts);
-        body.addView(baseCard);
+        rightCol.addView(baseCard);
 
         // 5. 折扣碼（對齊 NB55 順序 #5）
         LinearLayout cpCard = card();
@@ -3595,7 +3684,7 @@ public class ClientMainActivity extends Activity {
         etCoupons.setTypeface(Typeface.MONOSPACE);
         etCoupons.setTextSize(12);
         cpCard.addView(etCoupons);
-        body.addView(cpCard);
+        rightCol.addView(cpCard);
 
         // 6. 商品目錄與庫存（對齊 NB55 順序 #6：標題列含「表格編輯」＋「＋ 快速補貨」）
         LinearLayout catCard = card();
@@ -3626,7 +3715,7 @@ public class ClientMainActivity extends Activity {
         catHint.setPadding(0, dp(6), 0, dp(8));
         catCard.addView(catHint);
         catCard.addView(etCatalog);
-        body.addView(catCard);
+        rightCol.addView(catCard);
 
         // 7. 授權人員（對齊 NB55 順序 #7）
         LinearLayout stCard = card();
@@ -3659,7 +3748,7 @@ public class ClientMainActivity extends Activity {
             }
         });
         stCard.addView(btnStaffCsv, scLp);
-        body.addView(stCard);
+        rightCol.addView(stCard);
 
         // 8. 備份與稽核（對齊 NB55 順序 #8）
         LinearLayout bkCard = card();
@@ -3695,7 +3784,7 @@ public class ClientMainActivity extends Activity {
         bkRow.addView(btnBk, bk1Lp);
         bkRow.addView(btnAud, bk2Lp);
         bkCard.addView(bkRow);
-        body.addView(bkCard);
+        leftCol.addView(bkCard);
 
         // 底部「儲存設定」主按鈕（對齊 NB55 底部位置）
         Button btnSaveAll = primaryBtn("儲存設定");
