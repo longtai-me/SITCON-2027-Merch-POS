@@ -23,6 +23,7 @@ import android.os.Looper;
 import android.os.ParcelUuid;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -42,6 +43,9 @@ public final class B1BleNfcReader {
             0x55, 0x55, 0x1A, 0x01, 0x55, 0x4E, (byte) 0xAA, (byte) 0xAA
     };
     private static final long POLL_INTERVAL_MS = 420L;
+    private static final long CONNECT_TIMEOUT_MS = 10000L;
+    private static final long AUTO_RECONNECT_BACKOFF_MS = 8000L;
+    private static final long SCAN_UI_THROTTLE_MS = 600L;
 
     public static final class DiscoveredB1 {
         public final String address;
@@ -64,17 +68,21 @@ public final class B1BleNfcReader {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Listener listener;
 
-    private BluetoothGatt gatt;
-    private BluetoothGattCharacteristic txRxChar;
+    private volatile BluetoothGatt gatt;
+    private volatile BluetoothGattCharacteristic txRxChar;
     private BluetoothLeScanner scanner;
-    private boolean scanningDevices = false;
-    private boolean pollingBadge = false;
-    private boolean connecting = false;
-    private boolean autoListenEnabled = true;
-    private boolean shouldListenNow = false;
+    private volatile boolean scanningDevices = false;
+    private volatile boolean pollingBadge = false;
+    private volatile boolean connecting = false;
+    private volatile boolean autoListenEnabled = true;
+    private volatile boolean shouldListenNow = false;
     private String holdUidUntilLiftOff = null;
-    private String connectedAddr = "";
-    private String connectedName = "";
+    private volatile String connectedAddr = "";
+    private volatile String connectedName = "";
+    private long lastAutoConnectAttemptMs = 0L;
+    private long lastScanUiNotifyMs = 0L;
+    private boolean scanUiNotifyPending = false;
+    private ToneGenerator activeTone;
 
     private final byte[] rxBuf = new byte[256];
     private int rxLen = 0;
@@ -92,6 +100,24 @@ public final class B1BleNfcReader {
     private final Runnable stopScanTimeout = new Runnable() {
         @Override public void run() {
             stopDiscovery();
+        }
+    };
+
+    private final Runnable connectTimeoutTick = new Runnable() {
+        @Override public void run() {
+            if (connecting) {
+                closeInternal();
+                if (listener != null) listener.onB1Message("連線 B1 逾時，請確認 B1 已開機且在附近", true);
+                notifyState();
+            }
+        }
+    };
+
+    private final Runnable scanUiNotifyTick = new Runnable() {
+        @Override public void run() {
+            scanUiNotifyPending = false;
+            lastScanUiNotifyMs = System.currentTimeMillis();
+            notifyState();
         }
     };
 
@@ -120,7 +146,28 @@ public final class B1BleNfcReader {
             final DiscoveredB1 item = new DiscoveredB1(addr, name, result.getRssi());
             ui.post(new Runnable() {
                 @Override public void run() {
+                    boolean isNew = !discoveredMap.containsKey(item.address);
                     discoveredMap.put(item.address, item);
+                    long now = System.currentTimeMillis();
+                    if (isNew || now - lastScanUiNotifyMs >= SCAN_UI_THROTTLE_MS) {
+                        ui.removeCallbacks(scanUiNotifyTick);
+                        scanUiNotifyPending = false;
+                        lastScanUiNotifyMs = now;
+                        notifyState();
+                    } else if (!scanUiNotifyPending) {
+                        scanUiNotifyPending = true;
+                        ui.postDelayed(scanUiNotifyTick, SCAN_UI_THROTTLE_MS);
+                    }
+                }
+            });
+        }
+
+        @Override public void onScanFailed(final int errorCode) {
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    scanningDevices = false;
+                    ui.removeCallbacks(stopScanTimeout);
+                    if (listener != null) listener.onB1Message("BLE 掃描失敗（錯誤碼 " + errorCode + "），請確認藍牙與定位服務已開啟", true);
                     notifyState();
                 }
             });
@@ -128,15 +175,22 @@ public final class B1BleNfcReader {
     };
 
     private final BluetoothGattCallback gattCb = new BluetoothGattCallback() {
-        @Override public void onConnectionStateChange(final BluetoothGatt g, int status, int newState) {
+        @Override public void onConnectionStateChange(final BluetoothGatt g, final int status, final int newState) {
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 ui.post(new Runnable() {
                     @Override public void run() {
-                        if (g != gatt) return;
-                        connecting = false;
+                        if (g != gatt) {
+                            try { g.disconnect(); } catch (Exception ignored) {}
+                            try { g.close(); } catch (Exception ignored) {}
+                            return;
+                        }
                         try {
-                            g.discoverServices();
+                            if (!g.discoverServices()) {
+                                closeInternal();
+                                if (listener != null) listener.onB1Message("探索 B1 BLE 服務失敗", true);
+                            }
                         } catch (SecurityException e) {
+                            closeInternal();
                             if (listener != null) listener.onB1Message("缺少藍牙權限", true);
                         }
                         notifyState();
@@ -156,51 +210,56 @@ public final class B1BleNfcReader {
             }
         }
 
-        @Override public void onServicesDiscovered(final BluetoothGatt g, int status) {
-            if (status != BluetoothGatt.GATT_SUCCESS) return;
-            BluetoothGattService svc = g.getService(SERVICE_UUID);
-            if (svc == null) {
-                ui.post(new Runnable() {
-                    @Override public void run() {
-                        if (listener != null) listener.onB1Message("此藍牙裝置不是 NIIMBOT B1", true);
-                        closeInternal();
-                        notifyState();
-                    }
-                });
-                return;
-            }
-            BluetoothGattCharacteristic found = null;
-            for (BluetoothGattCharacteristic ch : svc.getCharacteristics()) {
-                int props = ch.getProperties();
-                boolean canNotify = (props & BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0;
-                boolean canWrite = (props & (BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE | BluetoothGattCharacteristic.PROPERTY_WRITE)) != 0;
-                if (canNotify && canWrite) {
-                    found = ch;
-                    break;
-                }
-            }
-            if (found == null) return;
-            final BluetoothGattCharacteristic targetChar = found;
-            txRxChar = targetChar;
-            boolean wroteDesc = false;
-            try {
-                g.setCharacteristicNotification(targetChar, true);
-                BluetoothGattDescriptor cccd = targetChar.getDescriptor(CCCD_UUID);
-                if (cccd != null) {
-                    if (Build.VERSION.SDK_INT >= 33) {
-                        wroteDesc = (g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS);
-                    } else {
-                        wroteDesc = writeDescriptorLegacy(g, cccd);
-                    }
-                }
-            } catch (SecurityException ignored) {}
-            final boolean waitDesc = wroteDesc;
+        @Override public void onServicesDiscovered(final BluetoothGatt g, final int status) {
             ui.post(new Runnable() {
                 @Override public void run() {
                     if (g != gatt) return;
-                    txRxChar = targetChar;
+                    if (status != BluetoothGatt.GATT_SUCCESS) {
+                        closeInternal();
+                        if (listener != null) listener.onB1Message("探索 B1 BLE 服務失敗（狀態 " + status + "）", true);
+                        notifyState();
+                        return;
+                    }
+                    BluetoothGattService svc = g.getService(SERVICE_UUID);
+                    if (svc == null) {
+                        if (listener != null) listener.onB1Message("此藍牙裝置不是 NIIMBOT B1", true);
+                        closeInternal();
+                        notifyState();
+                        return;
+                    }
+                    BluetoothGattCharacteristic found = null;
+                    for (BluetoothGattCharacteristic ch : svc.getCharacteristics()) {
+                        int props = ch.getProperties();
+                        boolean canNotify = (props & BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0;
+                        boolean canWrite = (props & (BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE | BluetoothGattCharacteristic.PROPERTY_WRITE)) != 0;
+                        if (canNotify && canWrite) {
+                            found = ch;
+                            break;
+                        }
+                    }
+                    if (found == null) {
+                        if (listener != null) listener.onB1Message("找不到 B1 通訊特徵值", true);
+                        closeInternal();
+                        notifyState();
+                        return;
+                    }
+                    ui.removeCallbacks(connectTimeoutTick);
+                    connecting = false;
+                    txRxChar = found;
+                    boolean wroteDesc = false;
+                    try {
+                        g.setCharacteristicNotification(found, true);
+                        BluetoothGattDescriptor cccd = found.getDescriptor(CCCD_UUID);
+                        if (cccd != null) {
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                wroteDesc = (g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS);
+                            } else {
+                                wroteDesc = writeDescriptorLegacy(g, cccd);
+                            }
+                        }
+                    } catch (SecurityException ignored) {}
                     notifyState();
-                    if (!waitDesc) {
+                    if (!wroteDesc) {
                         ui.postDelayed(new Runnable() {
                             @Override public void run() {
                                 if (g == gatt) syncPollingState();
@@ -230,12 +289,12 @@ public final class B1BleNfcReader {
         @Override public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic ch) {
             if (Build.VERSION.SDK_INT < 33) {
                 byte[] val = ch.getValue();
-                if (val != null && val.length > 0) handleRxBytes(val);
+                if (val != null && val.length > 0) handleRxBytes(Arrays.copyOf(val, val.length));
             }
         }
 
         @Override public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic ch, byte[] value) {
-            if (value != null && value.length > 0) handleRxBytes(value);
+            if (value != null && value.length > 0) handleRxBytes(Arrays.copyOf(value, value.length));
         }
     };
 
@@ -356,12 +415,25 @@ public final class B1BleNfcReader {
     }
 
     public void connect(String address, String name) {
+        connectInternal(address, name, false);
+    }
+
+    public void autoConnectWithBackoff(String address, String name) {
+        connectInternal(address, name, true);
+    }
+
+    private void connectInternal(String address, String name, boolean isAuto) {
         if (address == null || address.isEmpty()) return;
         stopDiscovery();
         if (address.equalsIgnoreCase(connectedAddr) && (isConnected() || connecting)) {
             syncPollingState();
             return;
         }
+        long now = System.currentTimeMillis();
+        if (isAuto && (now - lastAutoConnectAttemptMs < AUTO_RECONNECT_BACKOFF_MS)) {
+            return;
+        }
+        lastAutoConnectAttemptMs = now;
         BluetoothAdapter ad = adapter();
         if (ad == null || !ad.isEnabled()) return;
         closeInternal();
@@ -371,10 +443,16 @@ public final class B1BleNfcReader {
             connectedName = (name != null && !name.isEmpty()) ? name : "NIIMBOT B1";
             connecting = true;
             gatt = dev.connectGatt(ctx, false, gattCb, BluetoothDevice.TRANSPORT_LE);
+            if (gatt == null) {
+                closeInternal();
+            } else {
+                ui.removeCallbacks(connectTimeoutTick);
+                ui.postDelayed(connectTimeoutTick, CONNECT_TIMEOUT_MS);
+            }
             notifyState();
         } catch (Exception e) {
             closeInternal();
-            if (listener != null) listener.onB1Message("連線 B1 失敗：" + e.getMessage(), true);
+            if (!isAuto && listener != null) listener.onB1Message("連線 B1 失敗：" + e.getMessage(), true);
             notifyState();
         }
     }
@@ -410,11 +488,13 @@ public final class B1BleNfcReader {
 
     public void close() {
         disconnect();
+        releaseTone();
         ui.removeCallbacksAndMessages(null);
     }
 
     private void closeInternal() {
         ui.removeCallbacks(pollTick);
+        ui.removeCallbacks(connectTimeoutTick);
         pollingBadge = false;
         connecting = false;
         txRxChar = null;
@@ -429,12 +509,23 @@ public final class B1BleNfcReader {
         }
     }
 
+    private void releaseTone() {
+        ToneGenerator tg = activeTone;
+        activeTone = null;
+        if (tg != null) {
+            try { tg.release(); } catch (Exception ignored) {}
+        }
+    }
+
     private void playBeep() {
         try {
+            releaseTone();
             final ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85);
+            activeTone = tg;
             tg.startTone(ToneGenerator.TONE_PROP_BEEP, 95);
             ui.postDelayed(new Runnable() {
                 @Override public void run() {
+                    if (activeTone == tg) activeTone = null;
                     try { tg.release(); } catch (Exception ignored) {}
                 }
             }, 220);

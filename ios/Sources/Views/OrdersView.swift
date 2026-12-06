@@ -132,6 +132,7 @@ struct OrdersView: View {
         .refreshable {
             await store.loadOrders(query: searchText)
         }
+        .scrollDismissesKeyboard(.interactively)
         .task {
             await store.loadOrders(query: searchText)
         }
@@ -166,7 +167,7 @@ struct OrdersView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(.systemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
@@ -370,7 +371,8 @@ struct OrderDetailSheet: View {
                     Button("完成") { dismiss() }
                 }
             }
-            .task {
+            .scrollDismissesKeyboard(.interactively)
+        .task {
                 await loadPreview()
             }
             .alert("作廢訂單 \(order.no)", isPresented: $showVoidSheet) {

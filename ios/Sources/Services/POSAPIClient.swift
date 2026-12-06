@@ -203,11 +203,11 @@ final class POSAPIClient {
         let maxAttempts = allowConnectionLostRetry ? 2 : 1
         var attempt = 0
         while true {
-            stateLock.lock()
-            let activeSession = useSyncSession ? syncSession : session
-            let activeDelegate = useSyncSession ? syncDelegate : mainDelegate
-            let isLan = isPrivateLanHost
-            stateLock.unlock()
+            let (activeSession, activeDelegate, isLan) = stateLock.withLock {
+                (useSyncSession ? syncSession : session,
+                 useSyncSession ? syncDelegate : mainDelegate,
+                 isPrivateLanHost)
+            }
 
             guard let activeSession else {
                 resetSessions()

@@ -189,7 +189,8 @@ public class WebServer {
         while (running && serverSocket != null && !serverSocket.isClosed()) {
             try {
                 final Socket s = serverSocket.accept();
-                if (!running || pool == null) { closeQuiet(s); break; }
+                ExecutorService p = pool;
+                if (!running || p == null) { closeQuiet(s); break; }
                 final String ip = extractSocketIp(s);
                 // 若所有啟用通道皆已設白名單且來源 IP 全數不符，在進入執行緒池與 TLS 握手前即刻丟棄
                 if (!core.isWebIpAllowed(ip) && !(core.extApiEnabled() && core.isExtApiIpAllowed(ip))) {
@@ -202,7 +203,7 @@ public class WebServer {
                     continue;
                 }
                 try {
-                    pool.submit(new Runnable() {
+                    p.submit(new Runnable() {
                         @Override public void run() {
                             try { handleClient(s, ip); } finally { releaseIpSlot(ip); }
                         }

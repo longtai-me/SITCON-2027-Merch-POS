@@ -85,7 +85,14 @@ final class POSStore: ObservableObject {
     @Published var appliedCoupon: CouponCheckResponse? {
         didSet { if oldValue?.code != appliedCoupon?.code || oldValue?.discount != appliedCoupon?.discount { invalidateActiveOrderId() } }
     }
-    @Published var isSubmittingCheckout = false
+    @Published var isSubmittingCheckout = false {
+        didSet {
+            if oldValue != isSubmittingCheckout {
+                syncB1NfcListenContext()
+            }
+        }
+    }
+    private var isCoreNfcScanning = false
     @Published var pendingStubOrder: POSOrder?
     @Published var pendingBadgeError: String?
     @Published var b1NfcConnectedName: String?
@@ -157,11 +164,21 @@ final class POSStore: ObservableObject {
         b1NfcAutoListen = b1NfcReader.autoListenEnabled
         b1NfcReader.onStateChanged = { [weak self] in
             guard let self else { return }
-            self.b1NfcConnectedName = self.b1NfcReader.connectedName
-            self.b1NfcIsPolling = self.b1NfcReader.isPollingBadge
-            self.b1NfcIsScanning = self.b1NfcReader.isScanningDevices
-            self.b1NfcAutoListen = self.b1NfcReader.autoListenEnabled
-            self.b1NfcDiscovered = self.b1NfcReader.discovered
+            if self.b1NfcConnectedName != self.b1NfcReader.connectedName {
+                self.b1NfcConnectedName = self.b1NfcReader.connectedName
+            }
+            if self.b1NfcIsPolling != self.b1NfcReader.isPollingBadge {
+                self.b1NfcIsPolling = self.b1NfcReader.isPollingBadge
+            }
+            if self.b1NfcIsScanning != self.b1NfcReader.isScanningDevices {
+                self.b1NfcIsScanning = self.b1NfcReader.isScanningDevices
+            }
+            if self.b1NfcAutoListen != self.b1NfcReader.autoListenEnabled {
+                self.b1NfcAutoListen = self.b1NfcReader.autoListenEnabled
+            }
+            if self.b1NfcDiscovered != self.b1NfcReader.discovered {
+                self.b1NfcDiscovered = self.b1NfcReader.discovered
+            }
         }
         b1NfcReader.onUIDScanned = { [weak self] uid, devName in
             guard let self else { return }
@@ -214,6 +231,7 @@ final class POSStore: ObservableObject {
             isInBackground = true
             stopBackgroundLoops()
             lanBrowser.stop()
+            b1NfcReader.stopDiscovery()
             syncB1NfcListenContext()
             UIApplication.shared.isIdleTimerDisabled = false
         case .inactive:
@@ -603,8 +621,10 @@ final class POSStore: ObservableObject {
     func cancelLoginAndDisconnect() {
         connectTask?.cancel()
         stopBackgroundLoops()
+        api.clearCookies()
         api.resetSessions()
         authStage = .connect
+        syncB1NfcListenContext()
         updateIdleTimer()
     }
 
@@ -752,6 +772,7 @@ final class POSStore: ObservableObject {
 
     private func handleSessionExpired(needPin: Bool, needWebLogin: Bool) {
         stopBackgroundLoops()
+        api.clearCookies()
         if needPin {
             authStage = .pinRequired
             showToast("請重新輸入網頁存取碼", isError: true)
@@ -759,6 +780,7 @@ final class POSStore: ObservableObject {
             authStage = .connect
             showToast("連線已登出，請重新核准登入", isError: true)
         }
+        syncB1NfcListenContext()
         updateIdleTimer()
     }
 
@@ -883,8 +905,8 @@ final class POSStore: ObservableObject {
         paymentRef = ""
         orderNote = ""
         let prevBadge = normalizedBadgeUid
-        badgeUid = ""
         b1NfcReader.markBadgeConsumed(prevBadge)
+        badgeUid = ""
         invalidateActiveOrderId()
     }
 
@@ -961,10 +983,13 @@ final class POSStore: ObservableObject {
         do {
             let res = try await api.checkCoupon(code: code, subtotal: cartSubtotal)
             markRequestSucceeded()
-            if res.ok {
+            if res.ok && (res.discount ?? 0) > 0 {
                 appliedCoupon = res
                 couponInput = res.code ?? code
                 showToast("已套用折扣碼：\(res.label ?? code)（折 \(POSFormat.currency(res.discount ?? 0))）")
+            } else if res.ok {
+                appliedCoupon = nil
+                showToast("折扣碼對此訂單無可折抵金額", isError: true)
             } else {
                 appliedCoupon = nil
                 showToast(res.error ?? "折扣碼無效", isError: true)
@@ -994,9 +1019,9 @@ final class POSStore: ObservableObject {
             do {
                 let res = try await self.api.checkCoupon(code: code, subtotal: subtotal)
                 guard !Task.isCancelled else { return }
-                if res.ok && self.cartSubtotal == subtotal {
+                if res.ok && (res.discount ?? 0) > 0 && self.cartSubtotal == subtotal {
                     self.appliedCoupon = res
-                } else if !res.ok {
+                } else if !res.ok || (res.discount ?? 0) <= 0 {
                     self.appliedCoupon = nil
                 }
             } catch let POSAPIError.httpError(code, _, _, _, _) {
@@ -1012,14 +1037,22 @@ final class POSStore: ObservableObject {
     // MARK: - CoreNFC & B1 BLE NFC Badge Scan
 
     func scanAttendeeBadge() {
+        isCoreNfcScanning = true
+        syncB1NfcListenContext()
         nfcReader.startScanning(
             onResult: { [weak self] uid in
                 guard let self else { return }
+                self.isCoreNfcScanning = false
                 self.badgeUid = uid
-                self.showToast("已感應會眾名牌：\(uid)")
+                let tail = String(uid.suffix(4))
+                self.showToast("已感應會眾名牌（尾碼 ****\(tail)）")
+                self.syncB1NfcListenContext()
             },
             onError: { [weak self] errMsg in
-                self?.showToast(errMsg, isError: true)
+                guard let self else { return }
+                self.isCoreNfcScanning = false
+                self.syncB1NfcListenContext()
+                self.showToast(errMsg, isError: true)
             }
         )
     }
@@ -1030,7 +1063,7 @@ final class POSStore: ObservableObject {
     }
 
     func syncB1NfcListenContext() {
-        let active = isCheckoutVisible && authStage == .authenticated && !isInBackground && !isSubmittingCheckout
+        let active = isCheckoutVisible && authStage == .authenticated && !isInBackground && !isSubmittingCheckout && !isCoreNfcScanning
         let empty = badgeUid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         b1NfcReader.updateListenContext(active: active, currentBadgeEmpty: empty)
     }
@@ -1172,6 +1205,9 @@ final class POSStore: ObservableObject {
             } else if errorCode == "OPERATOR_SELF_SCAN" || errorCode == "INVALID_NTAG_UID" {
                 badgeUid = ""
                 pendingBadgeError = msg
+            } else if errorCode == "COUPON_NO_EFFECT" || errorCode == "COUPON_INVALID" {
+                appliedCoupon = nil
+                showToast(msg, isError: true)
             } else {
                 showToast(msg, isError: true)
             }
@@ -1227,6 +1263,9 @@ final class POSStore: ObservableObject {
             } else if errorCode == "OPERATOR_SELF_SCAN" || errorCode == "INVALID_NTAG_UID" {
                 badgeUid = ""
                 pendingBadgeError = msg
+            } else if errorCode == "COUPON_NO_EFFECT" || errorCode == "COUPON_INVALID" {
+                appliedCoupon = nil
+                showToast(msg, isError: true)
             } else {
                 showToast(msg, isError: true)
             }
@@ -1271,6 +1310,9 @@ final class POSStore: ObservableObject {
             } else if errorCode == "OPERATOR_SELF_SCAN" || errorCode == "INVALID_NTAG_UID" {
                 badgeUid = ""
                 pendingBadgeError = msg
+            } else if errorCode == "COUPON_NO_EFFECT" || errorCode == "COUPON_INVALID" {
+                appliedCoupon = nil
+                showToast(msg, isError: true)
             } else {
                 showToast(msg, isError: true)
             }

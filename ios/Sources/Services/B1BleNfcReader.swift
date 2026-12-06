@@ -20,14 +20,17 @@ final class B1BleNfcReader: NSObject {
     private static let savedNameKey = "b1_ble_nfc_name"
     private static let autoListenKey = "b1_ble_nfc_auto_listen"
 
-    private var central: CBCentralManager!
+    private var central: CBCentralManager?
     private var peripheralsById: [UUID: CBPeripheral] = [:]
     private var activePeripheral: CBPeripheral?
     private var txRxChar: CBCharacteristic?
     private var rxBuffer: [UInt8] = []
     private var pollTimer: Timer?
+    private var scanTimeoutTimer: Timer?
     private var pendingAutoConnectId: UUID?
     private var pendingStartScanAfterPowerOn = false
+    private var lastAutoConnectAttempt: Date = .distantPast
+    private var userInitiatedDisconnect = false
 
     /// Lift-off debounce: ignore the same UID until at least one empty poll (0x00) is observed.
     private var holdUidUntilLiftOff: String?
@@ -57,7 +60,13 @@ final class B1BleNfcReader: NSObject {
             self.autoListenEnabled = UserDefaults.standard.bool(forKey: Self.autoListenKey)
         }
         super.init()
-        central = CBCentralManager(delegate: self, queue: .main)
+    }
+
+    private func ensureCentral() -> CBCentralManager {
+        if let c = central { return c }
+        let c = CBCentralManager(delegate: self, queue: .main)
+        central = c
+        return c
     }
 
     func setAutoListenEnabled(_ enabled: Bool) {
@@ -73,10 +82,15 @@ final class B1BleNfcReader: NSObject {
         if active && autoListenEnabled && activePeripheral == nil,
            let savedStr = UserDefaults.standard.string(forKey: Self.savedIdKey),
            let savedId = UUID(uuidString: savedStr) {
-            if central.state == .poweredOn {
-                connect(deviceId: savedId)
-            } else {
-                pendingAutoConnectId = savedId
+            let now = Date()
+            if now.timeIntervalSince(lastAutoConnectAttempt) >= 8.0 {
+                lastAutoConnectAttempt = now
+                let c = ensureCentral()
+                if c.state == .poweredOn {
+                    connect(deviceId: savedId)
+                } else {
+                    pendingAutoConnectId = savedId
+                }
             }
         }
         syncPollingState()
@@ -93,16 +107,17 @@ final class B1BleNfcReader: NSObject {
     }
 
     func startDiscovery() {
+        let c = ensureCentral()
         discovered = []
         peripheralsById.removeAll()
         if let p = activePeripheral, p.state == .connected {
             peripheralsById[p.identifier] = p
         }
-        guard central.state == .poweredOn else {
+        guard c.state == .poweredOn else {
             pendingStartScanAfterPowerOn = true
-            if central.state == .unauthorized {
+            if c.state == .unauthorized {
                 onStatusMessage?("請至 iOS「設定 → 隱私權 → 藍牙」允許本 App 使用藍牙", true)
-            } else if central.state == .poweredOff {
+            } else if c.state == .poweredOff {
                 onStatusMessage?("請先開啟藍牙", true)
             }
             onStateChanged?()
@@ -111,22 +126,35 @@ final class B1BleNfcReader: NSObject {
         pendingStartScanAfterPowerOn = false
         isScanningDevices = true
         // NIIMBOT B1 BLE advertisement only includes Flags + Local Name ("B1-..."), not the 128-bit GATT UUID.
-        central.scanForPeripherals(
+        c.scanForPeripherals(
             withServices: nil,
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
         )
+        scanTimeoutTimer?.invalidate()
+        let t = Timer(timeInterval: 12.0, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.stopDiscovery()
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        scanTimeoutTimer = t
         onStateChanged?()
     }
 
     func stopDiscovery() {
+        scanTimeoutTimer?.invalidate()
+        scanTimeoutTimer = nil
+        pendingStartScanAfterPowerOn = false
         if isScanningDevices {
-            central.stopScan()
+            central?.stopScan()
             isScanningDevices = false
             onStateChanged?()
         }
     }
 
     func connect(deviceId: UUID) {
+        let c = ensureCentral()
+        userInitiatedDisconnect = false
         stopDiscovery()
         if let existing = activePeripheral, existing.identifier == deviceId,
            (existing.state == .connected || existing.state == .connecting) {
@@ -136,7 +164,7 @@ final class B1BleNfcReader: NSObject {
             return
         }
         if let existing = activePeripheral {
-            central.cancelPeripheralConnection(existing)
+            c.cancelPeripheralConnection(existing)
             activePeripheral = nil
             txRxChar = nil
             connectedName = nil
@@ -145,7 +173,7 @@ final class B1BleNfcReader: NSObject {
             connectPeripheral(p)
             return
         }
-        let retrieved = central.retrievePeripherals(withIdentifiers: [deviceId])
+        let retrieved = c.retrievePeripherals(withIdentifiers: [deviceId])
         if let p = retrieved.first {
             peripheralsById[p.identifier] = p
             connectPeripheral(p)
@@ -171,14 +199,15 @@ final class B1BleNfcReader: NSObject {
               let savedId = UUID(uuidString: savedStr) else {
             return false
         }
+        let c = ensureCentral()
         shouldListenNow = true
-        if central.state == .poweredOn {
+        if c.state == .poweredOn {
             connect(deviceId: savedId)
         } else {
             pendingAutoConnectId = savedId
-            if central.state == .unauthorized {
+            if c.state == .unauthorized {
                 onStatusMessage?("請允許本 App 使用藍牙以連線 B1", true)
-            } else if central.state == .poweredOff {
+            } else if c.state == .poweredOff {
                 onStatusMessage?("請先開啟藍牙", true)
             }
         }
@@ -186,12 +215,13 @@ final class B1BleNfcReader: NSObject {
     }
 
     func disconnect(forget: Bool = false) {
+        userInitiatedDisconnect = true
         stopPollingInternal()
         stopDiscovery()
         pendingAutoConnectId = nil
         holdUidUntilLiftOff = nil
         if let p = activePeripheral {
-            central.cancelPeripheralConnection(p)
+            central?.cancelPeripheralConnection(p)
         }
         activePeripheral = nil
         txRxChar = nil
@@ -205,9 +235,10 @@ final class B1BleNfcReader: NSObject {
     }
 
     private func connectPeripheral(_ p: CBPeripheral) {
+        let c = ensureCentral()
         activePeripheral = p
         p.delegate = self
-        central.connect(p, options: nil)
+        c.connect(p, options: nil)
         onStateChanged?()
     }
 
@@ -219,11 +250,13 @@ final class B1BleNfcReader: NSObject {
             isPollingBadge = true
             onStateChanged?()
             sendPollOnce()
-            pollTimer = Timer.scheduledTimer(withTimeInterval: 0.42, repeats: true) { [weak self] _ in
+            let t = Timer(timeInterval: 0.42, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.sendPollOnce()
                 }
             }
+            RunLoop.main.add(t, forMode: .common)
+            pollTimer = t
         } else if !wantPoll && isPollingBadge {
             stopPollingInternal()
             onStateChanged?()
@@ -277,6 +310,10 @@ final class B1BleNfcReader: NSObject {
             let cmd = rxBuffer[2]
             let dlen = Int(rxBuffer[3])
             let total = 2 + 1 + 1 + dlen + 1 + 2
+            if total > 128 {
+                rxBuffer.removeFirst(2)
+                continue
+            }
             guard rxBuffer.count >= total else { return }
             let pkt = Array(rxBuffer.prefix(total))
             if pkt[total - 2] != 0xAA || pkt[total - 1] != 0xAA {
@@ -376,22 +413,23 @@ extension B1BleNfcReader: CBCentralManagerDelegate {
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        let name = peripheral.name ?? "NIIMBOT B1"
         let id = peripheral.identifier
         Task { @MainActor [weak self] in
             guard let self else { return }
-            UserDefaults.standard.set(id.uuidString, forKey: Self.savedIdKey)
-            UserDefaults.standard.set(name, forKey: Self.savedNameKey)
-            self.connectedName = name
+            guard self.activePeripheral?.identifier == id else {
+                central.cancelPeripheralConnection(peripheral)
+                return
+            }
             peripheral.discoverServices([Self.serviceUUID])
             self.onStateChanged?()
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        let id = peripheral.identifier
         let msg = error?.localizedDescription ?? "連線失敗"
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.activePeripheral?.identifier == id else { return }
             self.activePeripheral = nil
             self.txRxChar = nil
             self.connectedName = nil
@@ -401,55 +439,81 @@ extension B1BleNfcReader: CBCentralManagerDelegate {
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        let id = peripheral.identifier
         Task { @MainActor [weak self] in
             guard let self else { return }
+            guard self.activePeripheral?.identifier == id else { return }
             self.stopPollingInternal()
-            if self.activePeripheral?.identifier == peripheral.identifier {
-                self.activePeripheral = nil
-                self.txRxChar = nil
-                self.connectedName = nil
-            }
+            self.activePeripheral = nil
+            self.txRxChar = nil
+            self.connectedName = nil
             self.onStateChanged?()
+            // Unexpected disconnect while actively listening: attempt gentle delayed reconnect
+            if !self.userInitiatedDisconnect && self.autoListenEnabled && self.shouldListenNow {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    guard let self, !self.userInitiatedDisconnect,
+                          self.autoListenEnabled, self.shouldListenNow,
+                          self.activePeripheral == nil else { return }
+                    self.connect(deviceId: id)
+                }
+            }
         }
     }
 }
 
 extension B1BleNfcReader: CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard error == nil, let services = peripheral.services else { return }
-        for svc in services where svc.uuid == Self.serviceUUID {
+        let id = peripheral.identifier
+        let targetService = error == nil ? peripheral.services?.first(where: { $0.uuid == Self.serviceUUID }) : nil
+        Task { @MainActor [weak self] in
+            guard let self, self.activePeripheral?.identifier == id else { return }
+            guard let svc = targetService else {
+                self.onStatusMessage?("此藍牙裝置不是 NIIMBOT B1", true)
+                self.disconnect(forget: false)
+                return
+            }
             peripheral.discoverCharacteristics(nil, for: svc)
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard error == nil, let chars = service.characteristics else { return }
-        if let ch = chars.first(where: {
+        let id = peripheral.identifier
+        let name = peripheral.name ?? "NIIMBOT B1"
+        let targetChar = error == nil ? service.characteristics?.first(where: {
             $0.properties.contains(.notify) && ($0.properties.contains(.writeWithoutResponse) || $0.properties.contains(.write))
-        }) {
-            peripheral.setNotifyValue(true, for: ch)
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.txRxChar = ch
-                self.connectedName = peripheral.name ?? self.connectedName ?? "NIIMBOT B1"
-                self.onStateChanged?()
+        }) : nil
+        Task { @MainActor [weak self] in
+            guard let self, self.activePeripheral?.identifier == id else { return }
+            guard let ch = targetChar else {
+                self.onStatusMessage?("找不到 B1 通訊特徵值", true)
+                self.disconnect(forget: false)
+                return
             }
+            peripheral.setNotifyValue(true, for: ch)
+            self.txRxChar = ch
+            self.connectedName = name
+            UserDefaults.standard.set(id.uuidString, forKey: Self.savedIdKey)
+            UserDefaults.standard.set(name, forKey: Self.savedNameKey)
+            self.onStateChanged?()
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        let id = peripheral.identifier
         guard error == nil, characteristic.isNotifying else { return }
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.activePeripheral?.identifier == id else { return }
             self.syncPollingState()
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        let id = peripheral.identifier
         guard error == nil, let data = characteristic.value, !data.isEmpty else { return }
         let bytes = Array(data)
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.activePeripheral?.identifier == id else { return }
             self.rxBuffer.append(contentsOf: bytes)
             if self.rxBuffer.count > 256 {
                 self.rxBuffer.removeFirst(self.rxBuffer.count - 128)

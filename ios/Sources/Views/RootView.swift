@@ -42,6 +42,15 @@ struct RootView: View {
             }
         }
         .toastOverlay(store: store)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+                .font(.body.weight(.semibold))
+            }
+        }
         .sheet(isPresented: Binding(
             get: { store.pendingCertPrompt != nil },
             set: {
@@ -247,7 +256,8 @@ struct TLSCertConfirmSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 18) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 12) {
                     Image(systemName: cert.isMismatch ? "exclamationmark.shield.fill" : "lock.shield.fill")
                         .font(.system(size: 36))
@@ -316,8 +326,9 @@ struct TLSCertConfirmSheet: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                 }
+                }
+                .padding(20)
             }
-            .padding(20)
             .navigationTitle("HTTPS 憑證綁定")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -337,7 +348,8 @@ struct StubPrintCountdownSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
+            ScrollView {
+                VStack(spacing: 20) {
                 Image(systemName: "printer.fill")
                     .font(.system(size: 44))
                     .foregroundStyle(Color.accentColor)
@@ -378,8 +390,9 @@ struct StubPrintCountdownSheet: View {
                     .padding(.vertical, 8)
                     .disabled(isPrinting)
                 }
+                }
+                .padding(24)
             }
-            .padding(24)
             .navigationTitle("列印存根聯")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {

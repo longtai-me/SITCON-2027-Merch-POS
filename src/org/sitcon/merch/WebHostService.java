@@ -80,10 +80,23 @@ public class WebHostService extends Service {
             core.setWebHostDesired(false);
             unregisterNsd();
             releaseLocks();
-            core.stopWebServer();
-            core.notifyDataChanged(AppCore.REV_SETTINGS);
             stopForeground(true);
-            stopSelf();
+            ExecutorService exec = hostExec;
+            if (exec != null && !exec.isShutdown()) {
+                exec.execute(new Runnable() {
+                    @Override public void run() {
+                        core.stopWebServer();
+                        core.audit("NOTIFICATION", "LOCAL", "WEB_HOST_STOP", "自系統通知列停止網頁主機");
+                        core.notifyDataChanged(AppCore.REV_SETTINGS);
+                        stopSelf();
+                    }
+                });
+            } else {
+                core.stopWebServer();
+                core.audit("NOTIFICATION", "LOCAL", "WEB_HOST_STOP", "自系統通知列停止網頁主機");
+                core.notifyDataChanged(AppCore.REV_SETTINGS);
+                stopSelf();
+            }
             return START_NOT_STICKY;
         }
         if (intent == null && !core.webHostDesired()) {
@@ -118,6 +131,7 @@ public class WebHostService extends Service {
                     if (nm != null) nm.notify(NOTIF_ID, buildNotification(core));
                     core.notifyDataChanged(AppCore.REV_SETTINGS);
                 } catch (Exception e) {
+                    core.setWebHostDesired(false);
                     core.setWebError(e.getMessage());
                     unregisterNsd();
                     releaseLocks();

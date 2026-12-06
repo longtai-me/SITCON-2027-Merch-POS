@@ -115,13 +115,15 @@ public class ClientMainActivity extends Activity {
     private String terminalName;
     private String printerTarget;
     private boolean keepAwake;
-    private boolean authenticated = false;
-    private boolean offline = false;
+    private volatile boolean authenticated = false;
+    private volatile boolean offline = false;
     private int activeTab = TAB_CHECKOUT;
     private JSONObject infoJson;
-    private long lastSyncRev = 0L;
+    private volatile long lastSyncRev = 0L;
     private long lastOkTs = 0L;
     private int pingFails = 0;
+    private Bitmap cachedLogoBmp;
+    private volatile boolean localBtPrinting = false;
 
     private final AtomicBoolean bgRunning = new AtomicBoolean(false);
     private final AtomicBoolean approvalPolling = new AtomicBoolean(false);
@@ -237,7 +239,7 @@ public class ClientMainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 30) {
             rootLayout.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
                 @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
-                    Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+                    Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
                     v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
                     return WindowInsets.CONSUMED;
                 }
@@ -347,18 +349,18 @@ public class ClientMainActivity extends Activity {
             return checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
                     && checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
         }
-        return true;
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
     private void syncB1NfcContext() {
         if (b1BleNfc == null) return;
-        boolean active = authenticated && activeTab == TAB_CHECKOUT && !submittingCheckout && !isUiDead();
+        boolean active = authenticated && activeTab == TAB_CHECKOUT && !submittingCheckout && !localBtPrinting && !isUiDead();
         boolean badgeEmpty = (liveBadgeEditInDialog != null)
                 ? liveBadgeEditInDialog.getText().toString().trim().isEmpty()
                 : badgeUid.isEmpty();
         if (active && b1BleNfc.isAutoListenEnabled() && !b1BleNfc.isConnected() && !b1BleNfc.isConnecting()
                 && !b1NfcAddr.isEmpty() && hasBtPermissions()) {
-            b1BleNfc.connect(b1NfcAddr, b1NfcName);
+            b1BleNfc.autoConnectWithBackoff(b1NfcAddr, b1NfcName);
         }
         b1BleNfc.updateListenContext(active, badgeEmpty);
     }
@@ -366,7 +368,11 @@ public class ClientMainActivity extends Activity {
     private void withLocalBtPermission(Runnable action) {
         if (!hasBtPermissions()) {
             pendingLocalBtAction = action;
-            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN}, REQ_BT_PERM);
+            if (Build.VERSION.SDK_INT >= 31) {
+                requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN}, REQ_BT_PERM);
+            } else {
+                requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION}, REQ_BT_PERM);
+            }
             return;
         }
         action.run();
@@ -477,9 +483,11 @@ public class ClientMainActivity extends Activity {
                 tip.setPadding(0, dp(10), 0, 0);
                 box.addView(tip);
 
+                ScrollView svPicker = new ScrollView(ClientMainActivity.this);
+                svPicker.addView(box);
                 AlertDialog.Builder b = new AlertDialog.Builder(ClientMainActivity.this)
                         .setTitle("選擇 B1 名牌感應器")
-                        .setView(box)
+                        .setView(svPicker)
                         .setNeutralButton("重新掃描", null)
                         .setNegativeButton("關閉", null);
                 if (b1BleNfc.isConnected() || !b1NfcAddr.isEmpty()) {
@@ -550,11 +558,16 @@ public class ClientMainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_BT_PERM) {
-            boolean ok = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            boolean ok = grantResults != null && grantResults.length > 0;
+            if (ok) {
+                for (int r : grantResults) {
+                    if (r != PackageManager.PERMISSION_GRANTED) { ok = false; break; }
+                }
+            }
             Runnable act = pendingLocalBtAction;
             pendingLocalBtAction = null;
             if (ok && act != null) act.run();
-            else toast("需要藍牙權限才能連線本機出單機");
+            else toast("需要完整藍牙（及舊版定位）權限才能連線 B1 感應器與出單機");
         }
     }
 
@@ -566,6 +579,8 @@ public class ClientMainActivity extends Activity {
     private void printOrderViaLocalBt(final long orderId, final String label) {
         withLocalBtPermission(new Runnable() {
             @Override public void run() {
+                localBtPrinting = true;
+                syncB1NfcContext();
                 toast("本機藍牙列印中（" + label + "）…");
                 final String addr = localBtAddr;
                 final int density = currentHostDensity();
@@ -591,6 +606,12 @@ public class ClientMainActivity extends Activity {
                             });
                         } finally {
                             if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+                            ui.post(new Runnable() {
+                                @Override public void run() {
+                                    localBtPrinting = false;
+                                    syncB1NfcContext();
+                                }
+                            });
                         }
                     }
                 });
@@ -783,14 +804,15 @@ public class ClientMainActivity extends Activity {
                         @Override public void run() {
                             if (isUiDead() || !authenticated) return;
                             badgeUid = hex;
+                            String masked = hex.length() >= 4 ? ("****" + hex.substring(hex.length() - 4)) : hex;
                             if (liveBadgeTextInDialog != null) {
-                                liveBadgeTextInDialog.setText("✓ 已感應／輸入名牌：" + hex);
+                                liveBadgeTextInDialog.setText("✓ 已感應名牌：" + masked);
                                 liveBadgeTextInDialog.setTextColor(C_ACCENT);
                             }
                             if (liveBadgeEditInDialog != null) {
                                 liveBadgeEditInDialog.setText(hex);
                             }
-                            toast("已感應會眾名牌：" + hex);
+                            toast("已感應會眾名牌：" + masked);
                             if (activeTab == TAB_CHECKOUT && !submittingCheckout) renderMainScreen();
                         }
                     });
@@ -975,7 +997,8 @@ public class ClientMainActivity extends Activity {
                     @Override public void onClick(DialogInterface d, int w) {
                         trusted[0] = true;
                         pinnedFp = uce.fingerprint;
-                        savePinnedFpForUrl(serverUrl, pinnedFp);
+                        String hostKey = (uce.host != null && !uce.host.isEmpty()) ? ("https://" + uce.host) : serverUrl;
+                        savePinnedFpForUrl(hostKey, pinnedFp);
                         if (authenticated) reconnectNow(false);
                         else connectToHost();
                     }
@@ -1342,6 +1365,7 @@ public class ClientMainActivity extends Activity {
         authenticated = false;
         ui.post(new Runnable() {
             @Override public void run() {
+                if (b1BleNfc != null) b1BleNfc.stopPollingBadge();
                 updateKeepScreenOn();
                 toast(msg != null && !msg.isEmpty() ? msg : "連線已登出，請重新登入");
                 renderConnectScreen();
@@ -1516,8 +1540,9 @@ public class ClientMainActivity extends Activity {
                     ui.post(new Runnable() {
                         @Override public void run() {
                             if (seq != couponCheckSeq) return;
-                            if (r.optBoolean("ok", false)) {
-                                couponDiscount = r.optInt("discount", 0);
+                            int disc = r.optInt("discount", 0);
+                            if (r.optBoolean("ok", false) && disc > 0) {
+                                couponDiscount = disc;
                             } else {
                                 couponCode = ""; couponLabel = ""; couponDiscount = 0;
                             }
@@ -1526,6 +1551,18 @@ public class ClientMainActivity extends Activity {
                             if (activeTab == TAB_CHECKOUT && !submittingCheckout) renderMainScreen();
                         }
                     });
+                } catch (final PosApiClient.ApiHttpException ahe) {
+                    if (ahe.status == 400 || ahe.status == 404) {
+                        ui.post(new Runnable() {
+                            @Override public void run() {
+                                if (seq != couponCheckSeq) return;
+                                couponCode = ""; couponLabel = ""; couponDiscount = 0;
+                                if (afterUpdate != null) afterUpdate.run();
+                                if (isUiDead()) return;
+                                if (activeTab == TAB_CHECKOUT && !submittingCheckout) renderMainScreen();
+                            }
+                        });
+                    }
                 } catch (Exception ignored) {}
             }
         });
@@ -1690,37 +1727,41 @@ public class ClientMainActivity extends Activity {
         top.setPadding(dp(16), dp(12), dp(14), dp(12));
 
         ImageView logo = new ImageView(this);
-        try {
-            java.io.InputStream is = getAssets().open("logo.png");
-            logo.setImageBitmap(BitmapFactory.decodeStream(is));
-            is.close();
-        } catch (Exception ignored) {}
+        if (cachedLogoBmp == null || cachedLogoBmp.isRecycled()) {
+            try {
+                java.io.InputStream is = getAssets().open("logo.png");
+                cachedLogoBmp = BitmapFactory.decodeStream(is);
+                is.close();
+            } catch (Exception ignored) {}
+        }
+        if (cachedLogoBmp != null) logo.setImageBitmap(cachedLogoBmp);
         logo.setAdjustViewBounds(true);
         logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        top.addView(logo, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(24)));
+        top.addView(logo, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(18)));
 
-        TextView rolePill = tv("收銀端", 11.5f, C_MUTED, true);
+        TextView rolePill = tv("收銀端", 11f, C_MUTED, true);
         rolePill.setBackground(roundBg(C_BG, 999, 0));
-        rolePill.setPadding(dp(9), dp(4), dp(9), dp(4));
+        rolePill.setPadding(dp(7), dp(3), dp(7), dp(3));
         LinearLayout.LayoutParams roleLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        roleLp.leftMargin = dp(8);
+        roleLp.leftMargin = dp(6);
         top.addView(rolePill, roleLp);
 
-        TextView shiftPill = tv(currentShift(), 11.5f, C_ACCENT, true);
+        TextView shiftPill = tv(currentShift(), 11f, C_ACCENT, true);
         shiftPill.setBackground(roundBg(C_ACCENT_SOFT, 999, C_ACCENT));
-        shiftPill.setPadding(dp(9), dp(4), dp(9), dp(4));
+        shiftPill.setPadding(dp(7), dp(3), dp(7), dp(3));
         LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        shLp.leftMargin = dp(6);
+        shLp.leftMargin = dp(5);
         top.addView(shiftPill, shLp);
 
         View spacer = new View(this);
         top.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
-        TextView staffPill = tv("● " + staffName() + (isAdmin() ? "" : " · 收銀員"), 12.5f, offline ? C_RED : C_TEXT, true);
+        TextView staffPill = tv("● " + staffName() + (isAdmin() ? "" : " · 收銀員"), 12f, offline ? C_RED : C_TEXT, true);
         staffPill.setBackground(roundBg(C_BG, 999, C_BORDER));
-        staffPill.setPadding(dp(11), dp(6), dp(11), dp(6));
+        staffPill.setPadding(dp(9), dp(5), dp(9), dp(5));
         staffPill.setSingleLine(true);
         staffPill.setEllipsize(TextUtils.TruncateAt.END);
+        staffPill.setMaxWidth(isTabletWide() ? dp(240) : dp(136));
         staffPill.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 new AlertDialog.Builder(ClientMainActivity.this)
@@ -1806,7 +1847,7 @@ public class ClientMainActivity extends Activity {
 
             View vDiv = new View(this);
             vDiv.setBackgroundColor(C_BORDER);
-            split.addView(leftPane, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.45f));
+            split.addView(leftPane, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.22f));
             split.addView(vDiv, new LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT));
             split.addView(rightPane, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
             parent.addView(split, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1885,9 +1926,9 @@ public class ClientMainActivity extends Activity {
                 for (int c = 0; c < cols; c++) {
                     if (c > 0) row.addView(new View(this), new LinearLayout.LayoutParams(dp(10), dp(1)));
                     if (i + c < activeItems.length()) {
-                        row.addView(buildProductCard(activeItems.optJSONObject(i + c)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                        row.addView(buildProductCard(activeItems.optJSONObject(i + c)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
                     } else {
-                        row.addView(new View(this), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                        row.addView(new View(this), new LinearLayout.LayoutParams(0, dp(1), 1f));
                     }
                 }
                 grid.addView(row, rlp);
@@ -1907,21 +1948,19 @@ public class ClientMainActivity extends Activity {
                     @Override public void onClick(View v) {
                         if (submittingCheckout) return;
                         updateCartQty(l.key, -1);
-                        revalidateCouponIfNeeded(null);
                     }
                 });
                 TextView qTv = tv(" " + l.qty + " ", 13, C_TEXT, true);
-                Button bPls = smallBtn("＋", C_ACCENT_SOFT, C_ACCENT);
+                Button bPls = smallBtn("+", C_ACCENT_SOFT, C_ACCENT);
                 bPls.setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         if (submittingCheckout) return;
                         updateCartQty(l.key, 1);
-                        revalidateCouponIfNeeded(null);
                     }
                 });
                 Button del = smallBtn("✕", 0xFFFEE2E2, C_RED);
                 LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                dlp.leftMargin = dp(4);
+                dlp.leftMargin = dp(8);
                 del.setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         if (submittingCheckout) return;
@@ -2082,7 +2121,7 @@ public class ClientMainActivity extends Activity {
                     liveBadgeTextInDialog.setBackground(roundBg(0xFFFEF3C7, 8, C_ORANGE));
                 } else if (cartRequiresBadge()) {
                     badgeUid = "";
-                    liveBadgeTextInDialog.setText("⚠️ 含限領商品，請靠手機背面感應名牌");
+                    liveBadgeTextInDialog.setText(nfcAdapter != null ? "⚠️ 含限領商品，請靠手機背面或 B1 感應名牌" : "⚠️ 含限領商品，請用 B1 感應器或手動輸入名牌");
                     liveBadgeTextInDialog.setTextColor(C_ORANGE);
                     liveBadgeTextInDialog.setBackground(roundBg(0xFFFEF3C7, 8, C_ORANGE));
                 } else {
@@ -2395,7 +2434,7 @@ public class ClientMainActivity extends Activity {
                 @Override public void onClick(View v) { if (!submittingCheckout) addToCart(it); }
             });
         }
-        card.addView(tapArea);
+        card.addView(tapArea, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // Inline decrement / remove / add stepper when in cart
         if (inQty > 0) {
@@ -2408,6 +2447,7 @@ public class ClientMainActivity extends Activity {
 
             TextView minus = tv(inQty == 1 ? "✕" : "−", 14, inQty == 1 ? C_RED : C_TEXT, true);
             minus.setGravity(Gravity.CENTER);
+            minus.setMinHeight(dp(34));
             minus.setPadding(0, dp(6), 0, dp(6));
             minus.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { if (!submittingCheckout) updateCartQty(key, -1); }
@@ -2416,8 +2456,9 @@ public class ClientMainActivity extends Activity {
             TextView qtyTv = tv(String.valueOf(inQty), 13, C_TEXT, true);
             qtyTv.setGravity(Gravity.CENTER);
 
-            TextView plus = tv("＋", 14, C_ACCENT, true);
+            TextView plus = tv("+", 14, C_ACCENT, true);
             plus.setGravity(Gravity.CENTER);
+            plus.setMinHeight(dp(34));
             plus.setPadding(0, dp(6), 0, dp(6));
             plus.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { if (!submittingCheckout) addToCart(it); }
@@ -2622,7 +2663,7 @@ public class ClientMainActivity extends Activity {
                     liveBadgeTextInDialog.setText("已感應／輸入名牌：" + curBadge);
                     liveBadgeTextInDialog.setTextColor(C_ACCENT);
                 } else if (cartRequiresBadge()) {
-                    liveBadgeTextInDialog.setText("⚠️ 含限領商品，請靠手機背面感應名牌");
+                    liveBadgeTextInDialog.setText(nfcAdapter != null ? "⚠️ 含限領商品，請靠手機背面或 B1 感應名牌" : "⚠️ 含限領商品，請用 B1 感應器或手動輸入名牌");
                     liveBadgeTextInDialog.setTextColor(C_ORANGE);
                 } else {
                     liveBadgeTextInDialog.setText("尚未感應（選填）");
@@ -2806,6 +2847,7 @@ public class ClientMainActivity extends Activity {
         final Runnable restoreBtn = new Runnable() {
             @Override public void run() {
                 submittingCheckout = false;
+                syncB1NfcContext();
                 if (dlg != null && dlg.isShowing()) {
                     dlg.setCancelable(true);
                     dlg.setCanceledOnTouchOutside(true);
@@ -2854,6 +2896,7 @@ public class ClientMainActivity extends Activity {
         } catch (Exception ignored) {}
 
         submittingCheckout = true;
+        syncB1NfcContext();
         toast("結帳送出中…");
         netExec.execute(new Runnable() {
             @Override public void run() {
@@ -2922,6 +2965,11 @@ public class ClientMainActivity extends Activity {
                                         .setMessage(ahe.getMessage())
                                         .setPositiveButton("重新感應", null)
                                         .show();
+                            } else if ("COUPON_NO_EFFECT".equals(ahe.errorCode) || "COUPON_INVALID".equals(ahe.errorCode)) {
+                                couponCode = ""; couponLabel = ""; couponDiscount = 0;
+                                if (dlg != null && dlg.isShowing()) dlg.dismiss();
+                                renderMainScreen();
+                                toast("折扣碼無效：" + ahe.getMessage());
                             } else {
                                 toast("結帳失敗：" + ahe.getMessage());
                             }
@@ -3054,9 +3102,9 @@ public class ClientMainActivity extends Activity {
                     (ss != null ? ss.optInt("count", 0) : 0) + " 筆 · 現金 " + money(ss != null ? ss.optInt("cash", 0) : 0), true);
             LinearLayout s2 = makeStatCard("全場累計", as != null ? as.optInt("total", 0) : 0,
                     (as != null ? as.optInt("count", 0) : 0) + " 筆", false);
-            LinearLayout.LayoutParams s1Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            LinearLayout.LayoutParams s1Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
             s1Lp.rightMargin = dp(5);
-            LinearLayout.LayoutParams s2Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            LinearLayout.LayoutParams s2Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
             s2Lp.leftMargin = dp(5);
             statsRow.addView(s1, s1Lp);
             statsRow.addView(s2, s2Lp);
@@ -4939,6 +4987,7 @@ public class ClientMainActivity extends Activity {
                 ui.post(new Runnable() {
                     @Override public void run() {
                         authenticated = false;
+                        if (b1BleNfc != null) b1BleNfc.stopPollingBadge();
                         infoJson = null;
                         ordersJson = null;
                         reportJson = null;
@@ -5070,6 +5119,7 @@ public class ClientMainActivity extends Activity {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.HORIZONTAL);
         l.setGravity(Gravity.CENTER_VERTICAL);
+        l.setBaselineAligned(false);
         return l;
     }
 

@@ -64,6 +64,8 @@
   --danger-bg: rgba(248, 113, 113, 0.14);
   --shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
 }
+[data-theme="dark"] .cat-cnt { color: #052E16; }
+[data-theme="dark"] .btn-danger { background: #DC2626; border-color: #EF4444; color: #FFFFFF; }
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body {
@@ -493,7 +495,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
-@media (max-width: 1120px) {
+@media (max-width: 1200px) {
   .merch-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .merch-tile {
@@ -514,7 +516,9 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .merch-tile.selected { border-color: var(--accent); background: var(--accent-bg); }
 .merch-tile.soldout { opacity: 0.5; background: var(--soft); cursor: not-allowed; }
 .merch-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.merch-badges { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; flex: none; }
 .merch-name { font-weight: 700; font-size: 14.5px; line-height: 1.35; }
+.hint { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
 .stock-badge {
   flex: none;
   font-size: 11.5px;
@@ -1003,12 +1007,17 @@ dialog::backdrop {
 .mobile-nav, .mobile-bar { display: none; }
 
 @media (max-width: 1160px) {
+  .topbar-inner { grid-template-columns: auto 1fr auto; gap: 10px; padding: 10px 12px; }
+  .nav-tab { padding: 6px 12px; font-size: 13.5px; }
   #sync-text, #top-printer-text { display: none; }
-  .pill-status { padding: 5px 8px; }
+  .pill-status { padding: 5px 8px; min-height: 28px; }
 }
 
 @media (pointer: coarse) {
   .kbd { display: none !important; }
+  .step-btn { width: 40px; height: 40px; }
+  .btn-icon { width: 34px; height: 34px; }
+  .btn-icon + .btn-icon { margin-left: 4px; }
 }
 
 @media (max-width: 960px) {
@@ -1053,10 +1062,17 @@ dialog::backdrop {
 }
 
 @media (max-width: 480px) {
+  .topbar-inner { gap: 6px; padding: 8px 10px; }
+  .brand-lockup { gap: 6px; }
+  .brand-svg { width: 68px; height: 20px; }
+  .brand-year { font-size: 14.5px; }
   .brand-pill:not(#brand-shift-badge) { display: none; }
+  .topbar-right { gap: 4px; }
+  .pill-btn { padding: 4px 8px; font-size: 12px; }
+  #top-staff { max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
   .merch-grid { grid-template-columns: 1fr; }
   .merch-tile { min-width: 0; }
-  #top-terminal { max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #top-terminal { max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1224,7 +1240,7 @@ dialog::backdrop {
                 <button id="btn-badge-b1" type="button" class="btn btn-primary hidden" title="透過 NIIMBOT B1 藍牙線圈感應會眾名牌">B1 感應</button>
                 <button id="btn-badge-clear" type="button" class="btn btn-soft hidden">清除</button>
               </div>
-              <div id="b1-nfc-status" class="help hidden" style="margin-top:6px;"></div>
+              <div id="b1-nfc-status" class="hint hidden" style="margin-top:6px;"></div>
               <div id="badge-feedback" class="hidden" role="status"></div>
             </div>
 
@@ -1909,6 +1925,7 @@ dialog::backdrop {
   }
 
   function setSyncStatus(mode) {
+    const wasOffline = state.offline;
     const dot = $('sync-dot');
     const txt = $('sync-text');
     const banner = $('offline-banner');
@@ -1928,7 +1945,7 @@ dialog::backdrop {
     }
     const confirmBtn = $('btn-confirm-submit');
     if (confirmBtn && !state.submitting) confirmBtn.disabled = state.offline;
-    renderCart();
+    if (wasOffline !== state.offline) renderCart();
   }
 
   function applyRolePermissions() {
@@ -2124,10 +2141,19 @@ dialog::backdrop {
   function showOnly(id) {
     ['scr-pin', 'scr-login', 'app-shell'].forEach((k) => $(k).classList.toggle('hidden', k !== id));
   }
+  function wipeSensitiveDom() {
+    if (typeof stopB1NfcPoll === 'function') stopB1NfcPoll();
+    if ($('attendee-badge')) $('attendee-badge').value = '';
+    if ($('transfer-account')) $('transfer-account').value = '';
+    if ($('order-note')) $('order-note').value = '';
+    if ($('audit-list')) $('audit-list').innerHTML = '';
+    if (typeof renderBadgeFeedback === 'function') renderBadgeFeedback();
+  }
   function showPinGate() {
     closeAllModals();
     stopLoginPolling();
     stopLiveSync();
+    wipeSensitiveDom();
     showOnly('scr-pin');
     $('pin-err').textContent = '';
     $('pin-input').value = '';
@@ -2136,6 +2162,7 @@ dialog::backdrop {
   function clearSession(startLogin = true) {
     closeAllModals();
     stopLiveSync();
+    wipeSensitiveDom();
     state.staff = null;
     if (startLogin) startNb55Login();
   }
@@ -2495,8 +2522,9 @@ dialog::backdrop {
       else if (lowStock) badgeHtml = `<span class="stock-badge low">剩 ${rem}</span>`;
       else if (hasStock) badgeHtml = `<span class="stock-badge">剩 ${rem}</span>`;
       if (it.perBadgeLimit > 0) {
-        badgeHtml += `<span class="stock-badge" style="background:var(--accent-bg);color:var(--accent);margin-left:4px;">限領 ${it.perBadgeLimit}</span>`;
+        badgeHtml += `<span class="stock-badge" style="background:var(--accent-bg);color:var(--accent);">限領 ${it.perBadgeLimit}</span>`;
       }
+      const badgesWrap = badgeHtml ? `<div class="merch-badges">${badgeHtml}</div>` : '';
 
       const priceHtml = it.price === 0
         ? '<span class="merch-price free">$0 兌換</span>'
@@ -2505,14 +2533,14 @@ dialog::backdrop {
       return `<div class="merch-tile${qty > 0 ? ' selected' : ''}${soldOut ? ' soldout' : ''}" data-tile-idx="${idx}">
         <div class="merch-top">
           <div class="merch-name">${esc(it.name)}</div>
-          ${badgeHtml}
+          ${badgesWrap}
         </div>
         <div class="merch-bottom">
           ${priceHtml}
           <div class="stepper">
             <button type="button" class="step-btn" data-act="dec" data-idx="${idx}" aria-label="減少 ${esc(it.name)}" ${qty <= 0 ? 'disabled' : ''}>−</button>
             <span class="step-qty">${qty}</span>
-            <button type="button" class="step-btn plus" data-act="inc" data-idx="${idx}" aria-label="增加 ${esc(it.name)}" ${soldOut || atMax ? 'disabled' : ''}>＋</button>
+            <button type="button" class="step-btn plus" data-act="inc" data-idx="${idx}" aria-label="增加 ${esc(it.name)}" ${soldOut || atMax ? 'disabled' : ''}>+</button>
           </div>
         </div>
       </div>`;
@@ -2603,9 +2631,9 @@ dialog::backdrop {
     if (!code) { clearCoupon(); return; }
     const sub = calcSubtotal();
     const { data } = await api('/api/coupon/check', { method: 'POST', json: { code, subtotal: sub } });
-    if (!data.ok) {
+    if (!data.ok || !(data.discount > 0)) {
       state.coupon = null;
-      state.couponError = data.error || '無效折扣碼';
+      state.couponError = data.ok ? '此訂單無可折抵金額，請先加入有價商品或移除折扣碼' : (data.error || '無效折扣碼');
       if (!silent) toast(state.couponError, true);
     } else {
       state.coupon = { code: data.code, label: data.label, discount: data.discount, used: data.used, maxUses: data.maxUses };
@@ -2630,8 +2658,13 @@ dialog::backdrop {
     const clearBtn = $('btn-coupon-clear');
     if (state.coupon) {
       const usageTxt = state.coupon.maxUses > 0 ? ` (${state.coupon.used}/${state.coupon.maxUses})` : '';
-      box.className = 'callout ok';
-      box.innerHTML = `<div class="row" style="justify-content:space-between;"><span>✓ <strong>${esc(state.coupon.code)}</strong> ${esc(state.coupon.label)}${esc(usageTxt)}</span><span class="mono">- NT$ ${fmt(state.coupon.discount)}</span></div>`;
+      if (!(state.coupon.discount > 0)) {
+        box.className = 'callout warn';
+        box.textContent = `⚠ ${state.coupon.code} 目前無可折抵金額（請移除或加入有價商品）`;
+      } else {
+        box.className = 'callout ok';
+        box.innerHTML = `<div class="row" style="justify-content:space-between;"><span>✓ <strong>${esc(state.coupon.code)}</strong> ${esc(state.coupon.label)}${esc(usageTxt)}</span><span class="mono">- NT$ ${fmt(state.coupon.discount)}</span></div>`;
+      }
       clearBtn.classList.remove('hidden');
     } else if (state.couponError) {
       box.className = 'callout err';
@@ -2672,6 +2705,7 @@ dialog::backdrop {
       fb.className = 'callout warn';
       fb.textContent = '請輸入或感應 7-byte NTAG 名牌（14 位十六進位，例：04A1B2C3D4E5F6）';
     }
+    if (typeof syncB1NfcListenContext === 'function') syncB1NfcListenContext();
   }
   $('attendee-badge').addEventListener('input', renderBadgeFeedback);
   $('attendee-badge').addEventListener('keydown', (e) => {
@@ -2702,14 +2736,29 @@ dialog::backdrop {
     polling: false,
     autoListen: true,
     holdUid: '',
-    writing: false
+    writing: false,
+    writeErrors: 0,
+    audioCtx: null
   };
+
+  function ensureB1AudioCtx() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!b1Nfc.audioCtx || b1Nfc.audioCtx.state === 'closed') {
+        b1Nfc.audioCtx = new AC();
+      }
+      if (b1Nfc.audioCtx.state === 'suspended') {
+        b1Nfc.audioCtx.resume().catch(() => {});
+      }
+      return b1Nfc.audioCtx;
+    } catch (_) { return null; }
+  }
 
   function playB1Beep() {
     try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      const ctx = new AC();
+      const ctx = ensureB1AudioCtx();
+      if (!ctx) return;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
@@ -2719,7 +2768,6 @@ dialog::backdrop {
       gain.connect(ctx.destination);
       osc.start();
       osc.stop(ctx.currentTime + 0.085);
-      setTimeout(() => { try { ctx.close(); } catch (_) {} }, 180);
     } catch (_) {}
   }
 
@@ -2776,11 +2824,14 @@ dialog::backdrop {
   }
 
   function syncB1NfcListenContext() {
-    const onPos = state.tab === 'pos' && !state.submitting && !document.hidden;
+    const confirmOpen = Boolean($('dlg-confirm') && $('dlg-confirm').open);
+    const appVisible = Boolean($('app-shell') && !$('app-shell').classList.contains('hidden'));
+    const onPos = appVisible && state.tab === 'pos' && !state.submitting && !confirmOpen && !document.hidden;
     const badgeEmpty = !($('attendee-badge') && $('attendee-badge').value.trim());
     const want = isB1Connected() && b1Nfc.autoListen && onPos && badgeEmpty;
     if (want && !b1Nfc.polling) {
       b1Nfc.rx = [];
+      b1Nfc.writeErrors = 0;
       b1Nfc.polling = true;
       updateB1NfcUi();
       sendB1NfcPollOnce();
@@ -2808,6 +2859,10 @@ dialog::backdrop {
       const cmd = buf[2];
       const dlen = buf[3];
       const total = 2 + 1 + 1 + dlen + 1 + 2;
+      if (total > 128) {
+        buf.splice(0, 2);
+        continue;
+      }
       if (buf.length < total) return;
       if (buf[total - 2] !== 0xAA || buf[total - 1] !== 0xAA) {
         buf.splice(0, 2);
@@ -2847,24 +2902,39 @@ dialog::backdrop {
   }
 
   function onB1NfcNotify(ev) {
-    const dv = ev.target && ev.target.value;
+    if (!b1Nfc.polling || state.submitting || ($('dlg-confirm') && $('dlg-confirm').open)) return;
+    if (!ev.target || ev.target !== b1Nfc.char) return;
+    const dv = ev.target.value;
     if (!dv) return;
     for (let i = 0; i < dv.byteLength; i++) b1Nfc.rx.push(dv.getUint8(i));
     if (b1Nfc.rx.length > 256) b1Nfc.rx.splice(0, b1Nfc.rx.length - 128);
     parseB1NfcRx();
   }
 
+  function onB1GattDisconnected(ev) {
+    if (ev && ev.target && ev.target !== b1Nfc.device) return;
+    stopB1NfcPoll();
+    b1Nfc.char = null;
+    updateB1NfcUi();
+  }
+
   async function sendB1NfcPollOnce() {
     if (!b1Nfc.polling || !b1Nfc.char || b1Nfc.writing) return;
     b1Nfc.writing = true;
     try {
-      if (b1Nfc.char.properties && b1Nfc.char.properties.writeWithoutResponse && b1Nfc.char.writeValueWithoutResponse) {
-        await b1Nfc.char.writeValueWithoutResponse(B1_NFC_POLL_PKT);
-      } else {
-        await b1Nfc.char.writeValue(B1_NFC_POLL_PKT);
-      }
+      const writePromise = (b1Nfc.char.properties && b1Nfc.char.properties.writeWithoutResponse && b1Nfc.char.writeValueWithoutResponse)
+        ? b1Nfc.char.writeValueWithoutResponse(B1_NFC_POLL_PKT)
+        : b1Nfc.char.writeValue(B1_NFC_POLL_PKT);
+      await Promise.race([
+        writePromise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('GATT write timeout')), 1500))
+      ]);
+      b1Nfc.writeErrors = 0;
     } catch (_) {
-      stopB1NfcPoll();
+      b1Nfc.writeErrors = (b1Nfc.writeErrors || 0) + 1;
+      if (b1Nfc.writeErrors >= 3 || !isB1Connected()) {
+        stopB1NfcPoll();
+      }
     } finally {
       b1Nfc.writing = false;
     }
@@ -2875,22 +2945,27 @@ dialog::backdrop {
       toast('此瀏覽器不支援 Web Bluetooth（請使用桌面／Android 版 Chrome 或 Edge）', true);
       return;
     }
+    ensureB1AudioCtx();
     try {
-      if (forcePick && b1Nfc.device && b1Nfc.device.gatt && b1Nfc.device.gatt.connected) {
-        stopB1NfcPoll();
-        try { b1Nfc.device.gatt.disconnect(); } catch (_) {}
-      }
-      let dev = (!forcePick && b1Nfc.device) ? b1Nfc.device : null;
+      const prevDevice = b1Nfc.device;
+      const prevChar = b1Nfc.char;
+      let dev = (!forcePick && prevDevice) ? prevDevice : null;
       if (!dev) {
         dev = await navigator.bluetooth.requestDevice({
           filters: [{ namePrefix: 'B1' }],
           optionalServices: [B1_BLE_SERVICE]
         });
-        dev.addEventListener('gattserverdisconnected', () => {
+        if (prevDevice && prevDevice !== dev) {
           stopB1NfcPoll();
+          try { prevDevice.removeEventListener('gattserverdisconnected', onB1GattDisconnected); } catch (_) {}
+          if (prevChar) { try { prevChar.removeEventListener('characteristicvaluechanged', onB1NfcNotify); } catch (_) {} }
+          if (prevDevice.gatt && prevDevice.gatt.connected) {
+            try { prevDevice.gatt.disconnect(); } catch (_) {}
+          }
           b1Nfc.char = null;
-          updateB1NfcUi();
-        });
+        }
+        dev.removeEventListener('gattserverdisconnected', onB1GattDisconnected);
+        dev.addEventListener('gattserverdisconnected', onB1GattDisconnected);
         b1Nfc.device = dev;
       }
       const server = dev.gatt.connected ? dev.gatt : await dev.gatt.connect();
@@ -2902,12 +2977,16 @@ dialog::backdrop {
         return;
       }
       if (b1Nfc.char !== target) {
+        if (b1Nfc.char) {
+          try { b1Nfc.char.removeEventListener('characteristicvaluechanged', onB1NfcNotify); } catch (_) {}
+        }
         target.addEventListener('characteristicvaluechanged', onB1NfcNotify);
         await target.startNotifications();
         b1Nfc.char = target;
       }
       b1Nfc.autoListen = true;
       b1Nfc.holdUid = '';
+      b1Nfc.writeErrors = 0;
       syncB1NfcListenContext();
     } catch (e) {
       if (e && e.name === 'NotFoundError') return;
@@ -3198,10 +3277,18 @@ dialog::backdrop {
     html += '</div>';
 
     $('confirm-body').innerHTML = html;
+    state.confirmBadgeUid = normBadge;
     state.confirmOpenedAt = Date.now();
     $('dlg-confirm').showModal();
+    syncB1NfcListenContext();
     requestAnimationFrame(() => $('btn-confirm-submit').focus());
   }
+  $('dlg-confirm').addEventListener('cancel', (e) => {
+    if (state.submitting) e.preventDefault();
+  });
+  $('dlg-confirm').addEventListener('close', () => {
+    syncB1NfcListenContext();
+  });
 
   function openPrintRetryDialog(orderId, orderNo, label, errMsg) {
     state.retryPrintJob = { id: orderId, no: orderNo, label };
@@ -3237,6 +3324,7 @@ dialog::backdrop {
   $('btn-confirm-submit').addEventListener('click', async () => {
     if (state.submitting || state.offline) return;
     state.submitting = true;
+    syncB1NfcListenContext();
     $('btn-confirm-submit').disabled = true;
     try {
       const lines = Array.from(state.cart.values()).map((l) => ({
@@ -3244,13 +3332,17 @@ dialog::backdrop {
       }));
       const rawPaid = $('cash-paid').value.trim();
       const paid = state.method === '現金' && rawPaid ? parseInt(rawPaid, 10) : 0;
-      const badgeUid = $('attendee-badge') ? normalizeNtagUid($('attendee-badge').value) : '';
+      const badgeUid = state.confirmBadgeUid || ($('attendee-badge') ? normalizeNtagUid($('attendee-badge').value) : '');
       const transferAccount = (state.method === '轉帳' || state.method === 'LINE Pay') && $('transfer-account')
         ? $('transfer-account').value.trim() : '';
+      const noteText = $('order-note').value.trim();
       const orderSig = JSON.stringify({
         method: state.method,
         couponCode: state.coupon ? state.coupon.code : '',
         paid: isNaN(paid) ? 0 : paid,
+        badgeUid,
+        transferAccount,
+        note: noteText,
         lines
       });
       if (!state.pendingOrderKey || state.pendingOrderSig !== orderSig) {
@@ -3264,16 +3356,22 @@ dialog::backdrop {
         printerTarget: state.printerTarget,
         transferAccount,
         paymentRef: transferAccount,
-        note: $('order-note').value.trim(),
+        note: noteText,
         couponCode: state.coupon ? state.coupon.code : '',
         badgeUid,
         paid: isNaN(paid) ? 0 : paid,
         lines
       };
 
-      const { data } = await api('/api/checkout', { method: 'POST', json: payload });
+      const { data } = await api('/api/checkout', { method: 'POST', json: payload, timeoutMs: 30000 });
       $('dlg-confirm').close();
-      if (!data.ok) { toast(data.error || '結帳失敗', true); return; }
+      if (!data.ok) {
+        if (data.errorCode === 'COUPON_NO_EFFECT' || data.errorCode === 'COUPON_INVALID') {
+          clearCoupon();
+        }
+        toast(data.error || '結帳失敗', true);
+        return;
+      }
       if (data.printer) updatePrinterUI(data.printer);
       state.pendingOrderSig = '';
       resetCart();
@@ -3315,8 +3413,10 @@ dialog::backdrop {
       toast(`⚠ ${reason}，無法確認結帳結果；連線恢復後可安全重試（已啟用防重複扣款保護）`, true);
     } finally {
       state.submitting = false;
+      state.confirmBadgeUid = '';
       $('btn-confirm-submit').disabled = state.offline;
       renderCart();
+      syncB1NfcListenContext();
     }
   });
 
@@ -3491,11 +3591,19 @@ dialog::backdrop {
         toast(e.message || '無法載入收據預覽', true);
       }
     } else if (act === 'print') {
-      const label = o.voided ? '作廢單' : '收執聯・補印';
-      const { data } = await api('/api/order/print', { method: 'POST', json: { id, label, printerTarget: state.printerTarget } });
-      if (data.printer) updatePrinterUI(data.printer);
-      if (!data.ok) toast(data.error || '補印失敗', true);
-      else toast(data.message || '補印完成');
+      if (state.orderActionBusy) return;
+      state.orderActionBusy = true;
+      try {
+        const label = o.voided ? '作廢單' : '收執聯・補印';
+        const { data } = await api('/api/order/print', { method: 'POST', json: { id, label, printerTarget: state.printerTarget } });
+        if (data.printer) updatePrinterUI(data.printer);
+        if (!data.ok) toast(data.error || '補印失敗', true);
+        else toast(data.message || '補印完成');
+      } catch (e) {
+        toast('補印連線失敗，請稍後重試', true);
+      } finally {
+        state.orderActionBusy = false;
+      }
     } else if (act === 'void') {
       state.voidOrderId = id;
       $('void-summary').textContent = `${o.no} · NT$ ${fmt(o.total)}（${o.method}）`;
@@ -3508,25 +3616,45 @@ dialog::backdrop {
   if ($('btn-preview-stub')) {
     $('btn-preview-stub').addEventListener('click', async () => {
       const id = state.previewOrderId;
-      if (!id) return;
-      const { data } = await api('/api/order/print', { method: 'POST', json: { id, label: '存根聯', printerTarget: state.printerTarget } });
-      $('dlg-preview').close();
-      if (data.printer) updatePrinterUI(data.printer);
-      if (!data.ok) toast(data.error || '補印存根聯失敗', true);
-      else toast(data.message || '存根聯補印完成');
+      if (!id || state.orderActionBusy) return;
+      state.orderActionBusy = true;
+      $('btn-preview-stub').disabled = true;
+      try {
+        const { data } = await api('/api/order/print', { method: 'POST', json: { id, label: '存根聯', printerTarget: state.printerTarget } });
+        $('dlg-preview').close();
+        if (data.printer) updatePrinterUI(data.printer);
+        if (!data.ok) toast(data.error || '補印存根聯失敗', true);
+        else toast(data.message || '存根聯補印完成');
+      } catch (e) {
+        $('dlg-preview').close();
+        toast('補印存根聯連線失敗，請稍後重試', true);
+      } finally {
+        state.orderActionBusy = false;
+        $('btn-preview-stub').disabled = false;
+      }
     });
   }
 
   $('btn-preview-reprint').addEventListener('click', async () => {
     const id = state.previewOrderId;
-    if (!id) return;
-    const o = state.orders.find((x) => x.id === id);
-    const label = o && o.voided ? '作廢單' : '收執聯・補印';
-    const { data } = await api('/api/order/print', { method: 'POST', json: { id, label, printerTarget: state.printerTarget } });
-    $('dlg-preview').close();
-    if (data.printer) updatePrinterUI(data.printer);
-    if (!data.ok) toast(data.error || '補印失敗', true);
-    else toast(data.message || '補印完成');
+    if (!id || state.orderActionBusy) return;
+    state.orderActionBusy = true;
+    $('btn-preview-reprint').disabled = true;
+    try {
+      const o = state.orders.find((x) => x.id === id);
+      const label = o && o.voided ? '作廢單' : '收執聯・補印';
+      const { data } = await api('/api/order/print', { method: 'POST', json: { id, label, printerTarget: state.printerTarget } });
+      $('dlg-preview').close();
+      if (data.printer) updatePrinterUI(data.printer);
+      if (!data.ok) toast(data.error || '補印失敗', true);
+      else toast(data.message || '補印完成');
+    } catch (e) {
+      $('dlg-preview').close();
+      toast('補印連線失敗，請稍後重試', true);
+    } finally {
+      state.orderActionBusy = false;
+      $('btn-preview-reprint').disabled = false;
+    }
   });
   $('dlg-preview').addEventListener('close', () => {
     if (state.previewBlobUrl) {
@@ -3539,15 +3667,26 @@ dialog::backdrop {
   $('void-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const id = state.voidOrderId;
-    if (!id) return;
-    const { data } = await api('/api/order/void', {
-      method: 'POST',
-      json: { id, reason: $('void-reason').value.trim(), print: $('void-print').checked, printerTarget: state.printerTarget }
-    });
-    $('dlg-void').close();
-    if (!data.ok) { toast(data.error || '作廢失敗', true); return; }
-    toast(data.message || '已作廢');
-    await Promise.all([loadOrders(), refreshInfoOnly()]);
+    if (!id || state.orderActionBusy) return;
+    state.orderActionBusy = true;
+    const subBtn = $('void-form').querySelector('button[type="submit"]');
+    if (subBtn) subBtn.disabled = true;
+    try {
+      const { data } = await api('/api/order/void', {
+        method: 'POST',
+        json: { id, reason: $('void-reason').value.trim(), print: $('void-print').checked, printerTarget: state.printerTarget }
+      });
+      $('dlg-void').close();
+      if (!data.ok) { toast(data.error || '作廢失敗', true); return; }
+      toast(data.message || '已作廢');
+      await Promise.all([loadOrders(), refreshInfoOnly()]);
+    } catch (err) {
+      $('dlg-void').close();
+      toast('作廢連線失敗，請稍後重試', true);
+    } finally {
+      state.orderActionBusy = false;
+      if (subBtn) subBtn.disabled = false;
+    }
   });
 
   /* ---------- Closing Report ---------- */
@@ -4123,22 +4262,34 @@ dialog::backdrop {
     }).join('');
     box.querySelectorAll('[data-rs-idx]').forEach((b) => {
       b.addEventListener('click', async () => {
+        if (b.disabled) return;
         const it = items[Number(b.dataset.rsIdx)];
         let delta = Number(b.dataset.rsDelta);
         if (delta === 0) {
           const raw = prompt(`輸入「${it.name}」補貨數量（負數可扣減）：`, '20');
           if (raw === null) return;
           delta = parseInt(raw.trim(), 10);
-          if (isNaN(delta) || delta === 0) { toast('請輸入非零整數', true); return; }
+          if (isNaN(delta) || delta === 0) { alert('請輸入非零整數'); return; }
         }
-        const { data } = await api('/api/restock', {
-          method: 'POST',
-          json: { cat: it.cat, name: it.name, delta }
-        });
-        if (!data.ok) { toast(data.error || '補貨失敗', true); return; }
-        if (data.info) applyInfo(data.info);
-        renderRestockList();
-        toast(data.message || '補貨完成');
+        const allBtns = box.querySelectorAll('[data-rs-idx]');
+        allBtns.forEach((btn) => { btn.disabled = true; });
+        try {
+          const { data } = await api('/api/restock', {
+            method: 'POST',
+            json: { cat: it.cat, name: it.name, delta }
+          });
+          if (!data.ok) { alert(data.error || '補貨失敗'); return; }
+          if (data.info) {
+            state.info = data.info;
+            renderPos();
+          }
+          renderRestockList();
+          toast(data.message || '補貨完成');
+        } catch (err) {
+          alert('補貨連線失敗，請稍後重試');
+        } finally {
+          allBtns.forEach((btn) => { btn.disabled = false; });
+        }
       });
     });
   }

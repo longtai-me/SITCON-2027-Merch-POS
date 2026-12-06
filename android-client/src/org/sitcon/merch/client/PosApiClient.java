@@ -69,9 +69,20 @@ public class PosApiClient {
         }
     }
 
-    private volatile String baseUrl = "https://192.168.1.100:8081";
-    private volatile String pinnedHost = "";
-    private volatile String pinnedFp = "";
+    private static final class EndpointConfig {
+        final String baseUrl;
+        final String pinnedHost;
+        final String pinnedFp;
+        EndpointConfig(String baseUrl, String pinnedHost, String pinnedFp) {
+            this.baseUrl = baseUrl;
+            this.pinnedHost = pinnedHost;
+            this.pinnedFp = pinnedFp;
+        }
+    }
+
+    private volatile EndpointConfig endpoint = new EndpointConfig("https://192.168.1.100:8081", "", "");
+    private String cachedSslKey = "";
+    private SSLSocketFactory cachedSslFactory = null;
     private final Map<String, String> cookies = new LinkedHashMap<String, String>();
 
     public synchronized void configure(String rawBaseUrl, String fingerprint) throws IOException {
@@ -84,20 +95,19 @@ public class PosApiClient {
             throw new IOException("本副收銀端僅支援 HTTPS 加密連線，請改用 https://");
         }
         String newHost = u.getHost().toLowerCase(Locale.US);
-        if (!newHost.equalsIgnoreCase(this.pinnedHost) || !norm.equals(this.baseUrl)) {
+        EndpointConfig cur = this.endpoint;
+        if (!newHost.equalsIgnoreCase(cur.pinnedHost) || !norm.equals(cur.baseUrl)) {
             cookies.clear();
         }
         String normFp = normalizeFingerprint(fingerprint);
         if (fingerprint != null && !fingerprint.trim().isEmpty() && normFp.isEmpty()) {
             throw new IllegalArgumentException("TLS 指紋格式無效（須為 64 碼 SHA-256 十六進位字元）");
         }
-        this.baseUrl = norm;
-        this.pinnedHost = newHost;
-        this.pinnedFp = normFp;
+        this.endpoint = new EndpointConfig(norm, newHost, normFp);
     }
 
     public String getBaseUrl() {
-        return baseUrl;
+        return endpoint.baseUrl;
     }
 
     public synchronized void clearCookies() {
@@ -146,9 +156,13 @@ public class PosApiClient {
         return sb.toString();
     }
 
-    private SSLSocketFactory buildPinnedSslFactory(final String targetHost, final AtomicReference<UntrustedCertException> untrustedOut) throws Exception {
-        final String expHost = this.pinnedHost;
-        final String expFp = this.pinnedFp;
+    private synchronized SSLSocketFactory getOrBuildPinnedSslFactory(final String targetHost, final EndpointConfig cfg) throws Exception {
+        final String expHost = cfg.pinnedHost;
+        final String expFp = cfg.pinnedFp;
+        final String key = (targetHost == null ? "" : targetHost.toLowerCase(Locale.US)) + "|" + expHost + "|" + expFp;
+        if (cachedSslFactory != null && key.equals(cachedSslKey)) {
+            return cachedSslFactory;
+        }
         X509TrustManager tm = new X509TrustManager() {
             @Override public void checkClientTrusted(X509Certificate[] chain, String authType) {}
             @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
@@ -164,16 +178,26 @@ public class PosApiClient {
                 }
                 if (expFp != null && expFp.length() > 0 && (expHost.isEmpty() || expHost.equalsIgnoreCase(targetHost))) {
                     if (actualFp.equals(expFp)) return;
-                    untrustedOut.set(new UntrustedCertException(targetHost, actualFp, true, expFp));
-                    throw new CertificateException("TLS fingerprint mismatch");
+                    throw new CertificateException("TLS fingerprint mismatch", new UntrustedCertException(targetHost, actualFp, true, expFp));
                 }
-                untrustedOut.set(new UntrustedCertException(targetHost, actualFp, false, null));
-                throw new CertificateException("TLS certificate not yet trusted");
+                throw new CertificateException("TLS certificate not yet trusted", new UntrustedCertException(targetHost, actualFp, false, null));
             }
         };
         SSLContext sc = SSLContext.getInstance("TLS");
         sc.init(null, new TrustManager[]{tm}, new SecureRandom());
-        return sc.getSocketFactory();
+        SSLSocketFactory factory = sc.getSocketFactory();
+        cachedSslKey = key;
+        cachedSslFactory = factory;
+        return factory;
+    }
+
+    private static UntrustedCertException findUntrustedCert(Throwable t) {
+        Throwable cur = t;
+        for (int depth = 0; cur != null && depth < 12; depth++) {
+            if (cur instanceof UntrustedCertException) return (UntrustedCertException) cur;
+            cur = cur.getCause();
+        }
+        return null;
     }
 
     private synchronized String buildCookieHeader(boolean isHttps) {
@@ -215,15 +239,15 @@ public class PosApiClient {
         IOException lastErr = null;
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             HttpURLConnection conn = null;
-            final AtomicReference<UntrustedCertException> untrustedRef = new AtomicReference<UntrustedCertException>(null);
+            final EndpointConfig cfg = this.endpoint;
             try {
-                URL url = new URL(baseUrl + path);
+                URL url = new URL(cfg.baseUrl + path);
                 boolean isHttps = "https".equalsIgnoreCase(url.getProtocol());
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setInstanceFollowRedirects(false);
                 if (conn instanceof HttpsURLConnection) {
                     HttpsURLConnection https = (HttpsURLConnection) conn;
-                    https.setSSLSocketFactory(buildPinnedSslFactory(url.getHost(), untrustedRef));
+                    https.setSSLSocketFactory(getOrBuildPinnedSslFactory(url.getHost(), cfg));
                     https.setHostnameVerifier(new HostnameVerifier() {
                         @Override public boolean verify(String hostname, SSLSession session) {
                             return hostname != null && hostname.equalsIgnoreCase(url.getHost());
@@ -272,7 +296,7 @@ public class PosApiClient {
             } catch (ApiHttpException ahe) {
                 throw ahe;
             } catch (Exception e) {
-                UntrustedCertException uce = untrustedRef.get();
+                UntrustedCertException uce = findUntrustedCert(e);
                 if (uce != null) throw uce;
                 lastErr = (e instanceof IOException) ? (IOException) e : new IOException(e.getMessage(), e);
                 if (attempt < maxAttempts) {

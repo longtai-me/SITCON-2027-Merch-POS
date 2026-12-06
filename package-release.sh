@@ -55,7 +55,7 @@ echo "[4/4] 產生 SHA256SUMS.txt 並打包商業發佈壓縮檔..."
 )
 (
   cd dist
-  zip -rq "${BUNDLE_NAME}.zip" "${BUNDLE_NAME}"
+  zip -rq "${BUNDLE_NAME}.zip" "${BUNDLE_NAME}" -x "*.DS_Store" "*__MACOSX*"
 )
 
 echo ""

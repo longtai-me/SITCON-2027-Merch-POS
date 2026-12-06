@@ -740,19 +740,21 @@ public class AppCore {
     public void updateStaffRole(String sidRaw, String newRoleRaw, String actor, String source) {
         String sid = sidRaw == null ? "" : sidRaw.trim().toUpperCase(Locale.US);
         if (sid.length() == 0) throw new IllegalArgumentException("請指定人員編號");
-        Db.Staff st = db.staff(sid);
-        if (st == null) throw new IllegalArgumentException("找不到工作人員：" + sid);
         String targetRole = Db.normalizeRole(newRoleRaw, Db.ROLE_CASHIER);
-        boolean hasCard = st.card != null && st.card.length() > 0;
-        if (!Db.ROLE_ADMIN.equals(targetRole) && st.isAdmin() && hasCard && db.adminCardCount() <= 1) {
-            throw new IllegalStateException("至少需保留 1 位已綁 NFC 卡的管理員，無法降級");
-        }
-        db.updateStaffRole(sid, targetRole);
-        if (!Db.ROLE_ADMIN.equals(targetRole)) {
-            revokeWebSessionsForStaff(sid);
-        }
-        if (currentStaff != null && sid.equalsIgnoreCase(currentStaff.sid)) {
-            currentStaff.role = targetRole;
+        synchronized (checkoutLock) {
+            Db.Staff st = db.staff(sid);
+            if (st == null) throw new IllegalArgumentException("找不到工作人員：" + sid);
+            boolean hasCard = st.card != null && st.card.length() > 0;
+            if (!Db.ROLE_ADMIN.equals(targetRole) && st.isAdmin() && hasCard && db.adminCardCount() <= 1) {
+                throw new IllegalStateException("至少需保留 1 位已綁 NFC 卡的管理員，無法降級");
+            }
+            db.updateStaffRole(sid, targetRole);
+            if (!Db.ROLE_ADMIN.equals(targetRole)) {
+                revokeWebSessionsForStaff(sid);
+            }
+            if (currentStaff != null && sid.equalsIgnoreCase(currentStaff.sid)) {
+                currentStaff.role = targetRole;
+            }
         }
         audit(actor, source, "STAFF_ROLE_CHANGE", sid + " -> " + targetRole);
         notifyDataChanged(REV_STAFF);
@@ -1821,6 +1823,21 @@ public class AppCore {
                     if (keep != null && keep.trim().length() > 0) stSet.add(keep.trim().toUpperCase(Locale.US));
                 }
             }
+            // 核心層強制保護：白名單非空且存在已綁卡管理員時，至少保留一位已綁卡管理員避免系統鎖死
+            if (!stSet.isEmpty()) {
+                List<String> boundAdmins = new ArrayList<String>();
+                boolean hasBoundAdmin = false;
+                for (Db.Staff st : db.allStaff()) {
+                    if (st != null && st.isAdmin() && st.card != null && st.card.trim().length() > 0) {
+                        String up = st.sid.trim().toUpperCase(Locale.US);
+                        boundAdmins.add(up);
+                        if (stSet.contains(up)) hasBoundAdmin = true;
+                    }
+                }
+                if (!boundAdmins.isEmpty() && !hasBoundAdmin) {
+                    stSet.addAll(boundAdmins);
+                }
+            }
             saveStaffList(stSet);
             SharedPreferences.Editor ed = sp.edit()
                     .putString("prefix", pref)
@@ -2599,7 +2616,7 @@ public class AppCore {
                 } else if (iRole < 0 && (c.contains("角色") || c.contains("權限") || c.contains("職稱")
                         || c.contains("身分") || c.contains("身份") || cl.equals("role") || cl.contains("permission"))) {
                     iRole = i; header = true;
-                } else if (iCard < 0 && ((c.contains("卡") && !c.contains("狀態")) || cl.equals("uid") || cl.contains("nfc"))) {
+                } else if (iCard < 0 && ((c.contains("卡") && !c.contains("狀態")) || cl.equals("uid") || (cl.contains("nfc") && !c.contains("狀態")))) {
                     iCard = i; header = true;
                 }
             }
@@ -3018,6 +3035,7 @@ public class AppCore {
                 for (String bSid : db.boundStaffIds()) mergedStaff.add(bSid);
 
                 w.delete("merch_order", null, null);
+                w.delete("ext_idempotency", null, null);
                 if (ordArr != null) {
                     for (int i = 0; i < ordArr.length(); i++) {
                         JSONObject oj = ordArr.optJSONObject(i);

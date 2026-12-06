@@ -29,6 +29,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>用於透過藍牙連線 NIIMBOT B1 並讀取會眾 NTAG 名牌 UID。</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_sitconpos._tcp</string>

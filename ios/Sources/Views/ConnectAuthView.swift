@@ -250,11 +250,15 @@ struct ConnectAuthView: View {
                 .background(Color(.secondarySystemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .onSubmit {
-                    Task { await store.submitPin(pinInput) }
+                    let code = pinInput
+                    pinInput = ""
+                    Task { await store.submitPin(code) }
                 }
 
             Button {
-                Task { await store.submitPin(pinInput) }
+                let code = pinInput
+                pinInput = ""
+                Task { await store.submitPin(code) }
             } label: {
                 HStack {
                     if store.isConnecting {

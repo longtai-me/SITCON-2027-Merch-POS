@@ -135,6 +135,7 @@ struct CheckoutView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 24)
             }
+            .scrollDismissesKeyboard(.interactively)
             .refreshable {
                 await store.refreshInfo()
             }
@@ -194,7 +195,7 @@ struct ProductCardView: View {
                             .foregroundStyle(.orange)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -230,7 +231,7 @@ struct ProductCardView: View {
             }
         }
         .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 108, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 108, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(.systemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
@@ -257,6 +258,7 @@ struct CartCheckoutPanel: View {
             CartCheckoutCardsContent(onFinished: onFinished)
                 .padding(14)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Color(.systemGroupedBackground))
     }
 }
@@ -416,11 +418,12 @@ struct CartCheckoutCardsContent: View {
             }
 
             HStack(spacing: 8) {
-                TextField("感應或輸入 14 碼名牌 UID", text: $store.badgeUid)
+                TextField("14 碼名牌 UID", text: $store.badgeUid)
                     .font(.system(.subheadline, design: .monospaced))
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                     .padding(10)
+                    .frame(minWidth: 0, maxWidth: .infinity)
                     .background(Color(.secondarySystemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
 
@@ -432,20 +435,25 @@ struct CartCheckoutCardsContent: View {
                     }
                 } label: {
                     if store.b1NfcIsPolling {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             ProgressView().controlSize(.mini).tint(.white)
                             Text("待命中")
-                                .font(.subheadline.weight(.semibold))
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
                         }
                     } else if store.b1NfcConnectedName != nil && !store.badgeUid.isEmpty {
                         Label("重刷", systemImage: "arrow.clockwise")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
                     } else {
                         Label("B1 感應", systemImage: "dot.radiowaves.left.and.right")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
                     }
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .fixedSize(horizontal: true, vertical: false)
                 .tint(store.b1NfcIsPolling ? Color.accentColor : (store.cartRequiresBadge && !store.isBadgeFormatValid ? .orange : .accentColor))
 
                 if NFCBadgeReader.isAvailable {
@@ -453,9 +461,10 @@ struct CartCheckoutCardsContent: View {
                         store.scanAttendeeBadge()
                     } label: {
                         Image(systemName: "wave.3.right")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.bordered)
+                    .controlSize(.small)
                     .accessibilityLabel("使用本機 NFC 感應")
                 }
             }
@@ -516,6 +525,7 @@ struct CartCheckoutCardsContent: View {
         .sheet(isPresented: $store.showB1NfcPicker, onDismiss: { store.closeB1NfcPicker() }) {
             B1NfcPickerSheet()
                 .environmentObject(store)
+                .toastOverlay(store: store)
         }
     }
 

@@ -570,18 +570,32 @@ struct QuickRestockSheet: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Button("+10") {
+                                Button {
                                     Task { await store.restock(cat: item.cat, name: item.name, delta: 10) }
+                                } label: {
+                                    Text("+10")
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Color.accentColor.opacity(0.14))
+                                        .foregroundStyle(Color.accentColor)
+                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                .buttonStyle(.borderless)
 
-                                Button("自訂") {
+                                Button {
                                     selectedItem = item
                                     deltaText = "10"
+                                } label: {
+                                    Text("自訂")
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Color.accentColor)
+                                        .foregroundStyle(.white)
+                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
+                                .buttonStyle(.borderless)
                             }
                         }
                     }
