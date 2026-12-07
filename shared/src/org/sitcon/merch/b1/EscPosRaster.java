@@ -121,6 +121,36 @@ public final class EscPosRaster {
         return pack(w, h, src);
     }
 
+    /** B1 BLE 直連一次送出的列數上限：B1 列緩衝 800 列、滿 720 列會提早開印（實機會整張重印），每段留足餘裕。 */
+    public static final int B1_JOB_ROWS = 600;
+
+    /**
+     * 把超過 {@link #B1_JOB_ROWS} 的文件（報表）切成多段 [y0, y1)，每段各自是一張完整工作、印完再送下一段。
+     * 切點落在後半段「最長的整列空白」：前一段只留 1 列空白，其餘空白放在下一段開頭——接續段開印前倒退走紙，
+     * 齒輪回差讓頭幾列紙還沒前進，若一開頭就是字，字的上緣會被疊掉。找不到空白才硬切。
+     */
+    public static java.util.List<int[]> splitForB1(byte[] rows, int h) {
+        java.util.List<int[]> out = new java.util.ArrayList<int[]>();
+        int y0 = 0;
+        while (y0 < h) {
+            int end = Math.min(h, y0 + B1_JOB_ROWS);
+            if (end < h) {
+                int lo = y0 + B1_JOB_ROWS / 2;
+                int best = -1, bestLen = 0;
+                for (int r = lo; r < end; ) {
+                    if (!isBlank(rows, r)) { r++; continue; }
+                    int a = r;
+                    while (r < h && isBlank(rows, r)) r++;   // 空白可延伸到下一段
+                    if (r - a > bestLen) { bestLen = r - a; best = a; }
+                }
+                if (best >= 0) end = best + 1;
+            }
+            out.add(new int[] {y0, end});
+            y0 = end;
+        }
+        return out;
+    }
+
     /** 收據頭（前 headRows 列）的識別碼：B1 暫存的頭與這張收據的頭逐點相同時才只送本體。 */
     public static String headHash(byte[] rows, int headRows) {
         java.util.zip.CRC32 c = new java.util.zip.CRC32();

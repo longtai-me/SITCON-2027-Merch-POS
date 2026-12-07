@@ -385,6 +385,70 @@ final class B1BleNfcReader: NSObject {
         }
     }
 
+    /// Prints a long document (shift report) as several jobs, each ≤ 600 rows so the B1 never starts printing before
+    /// a job is complete (it would reprint it). The next chunk goes out only once the B1 is idle again.
+    func printChunks(_ chunks: [Data], density: Int?) async throws {
+        guard !isPrinting else { throw B1BlePrintError.busy }
+        guard isLinkReady else { throw B1BlePrintError.notConnected }
+        isPrinting = true
+        stopPollingInternal()
+        onStateChanged?()
+        defer {
+            isPrinting = false
+            syncPollingState()
+            onStateChanged?()
+        }
+        guard let s1 = await queryStatus(1, timeout: 1.5) else { throw B1BlePrintError.noReply }
+        if (s1 & 0x93) == 0x12 && (s1 & 0x08) != 0 { throw B1BlePrintError.offline }
+        if armedHead != nil || headMustDrop || fastFirmware != false {
+            // A held receipt head must not end up on top of the report. Older firmware never answers ESC h.
+            let r = await queryReply(Data([0x1B, 0x68, 0x00]), timeout: 0.8)
+            fastFirmware = r != nil
+            armedHead = nil
+            headMustDrop = false
+        }
+        if let d = density, sentDensity != d {
+            let v = UInt8(max(1, min(5, d)))
+            try await writeAll(Data([0x55, 0x55, 0x21, 0x01, v, 0x21 ^ 0x01 ^ v, 0xAA, 0xAA]))
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            sentDensity = d
+        }
+        for (i, chunk) in chunks.enumerated() {
+            if i > 0 {
+                try await waitUntilIdle(afterRows: chunk.count / 16)
+                // Continuation (firmware ≥ report-chunk build): backfeed over the gap the last chunk's tear feed left.
+                // Older fast firmware just answers '0'.
+                if fastFirmware == true {
+                    _ = await queryReply(Data([0x1B, 0x68, Self.contBackfeedDots]), timeout: 1.0)
+                }
+            }
+            try await sendPaced(chunk)
+        }
+    }
+
+    /// Backfeed (dots, 8/mm) before a continued report chunk. The previous chunk ends 12.7 mm (head → tear bar)
+    /// + 2 mm tail past the head; a normal job backfeeds 24 dots (9.7 mm top margin). Measured: 88 left ~3.7 mm; 118 aims at 0 (88 + 3.7 mm × 8).
+    static let contBackfeedDots: UInt8 = 118
+
+    /// Waits until the B1 has finished printing. Fast firmware: `ESC h 1` is accepted only by an idle B1 (then
+    /// released with `ESC h 0`). Older firmware: a time estimate.
+    private func waitUntilIdle(afterRows rows: Int) async throws {
+        guard fastFirmware == true else {
+            try? await Task.sleep(nanoseconds: UInt64(2_500_000_000 + rows * 4_000_000))
+            return
+        }
+        let deadline = Date().addingTimeInterval(60)
+        while Date() < deadline {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard isLinkReady else { throw B1BlePrintError.notConnected }
+            if await queryReply(Data([0x1B, 0x68, 0x01]), timeout: 1.0) == 0x31 {
+                _ = await queryReply(Data([0x1B, 0x68, 0x00]), timeout: 1.0)
+                return
+            }
+        }
+        throw B1BlePrintError.noReply
+    }
+
     enum HeadArmResult { case armed, retryLater, unavailable }
 
     /// Pre-sends the fixed top of the next receipt (`ESC h 1` + head bands); the B1 holds it, unprinted, until the

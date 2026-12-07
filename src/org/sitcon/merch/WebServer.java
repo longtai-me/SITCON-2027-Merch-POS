@@ -1177,6 +1177,27 @@ public class WebServer {
                     openFloat = reqFloat;
                 }
                 int countedCash = j.has("countedCash") && !j.isNull("countedCash") ? j.optInt("countedCash", -1) : -1;
+                // 收銀端 BLE 直連 B1：不在主機列印，改回傳分段的 ESC/POS（每段 ≤ 600 列，B1 的列緩衝放得下，逐段印完再送下一段）
+                if (j.optBoolean("escpos", false)) {
+                    AppCore.Report rep = core.buildShiftReport(shiftFilter, terminalFilter);
+                    Bitmap bmp = core.renderReport(rep, session.name, openFloat, countedCash);
+                    byte[] rows;
+                    int h;
+                    try { rows = EscPosRaster.packRows(bmp); h = bmp.getHeight(); } finally { bmp.recycle(); }
+                    boolean z = j.optBoolean("z", false);
+                    JSONArray chunks = new JSONArray();
+                    for (int[] c : EscPosRaster.splitForB1(rows, h)) {
+                        chunks.put(android.util.Base64.encodeToString(
+                                EscPosRaster.encodeRowsForBle(rows, c[0], c[1], EscPosRaster.PART_FULL, z), android.util.Base64.NO_WRAP));
+                    }
+                    core.audit(session.name, req.clientIp, "REPORT_PRINT_LOCAL", rep.title + "（" + chunks.length() + " 段）");
+                    sendJson(out, 200, new JSONObject().put("ok", true)
+                            .put("message", rep.title + "已列印")
+                            .put("currentShift", core.currentShift())
+                            .put("nextShift", core.nextShiftName(core.currentShift()))
+                            .put("chunks", chunks));
+                    return;
+                }
                 String printerTarget = Printer.normalizeTarget(j.optString("printerTarget", ""));
                 if (Printer.MODE_NONE.equals(printerTarget)) {
                     sendJson(out, 400, errJson("此收銀台設為「不出單」，請於設定選擇出單機後再列印報表"));

@@ -1361,14 +1361,21 @@ final class POSStore: ObservableObject {
 
     func printReport(mode: String, shift: String, terminal: String, cashFloat: Int?, countedCash: Int?) async {
         do {
-            let res = try await api.printReport(
-                mode: mode,
-                shift: shift,
-                terminal: terminal,
-                cashFloat: isAdmin ? cashFloat : nil,
-                countedCash: countedCash,
-                printerTarget: usesLocalBle ? "default" : printerTarget
-            )
+            let res: PrintReportResponse
+            if usesLocalBle {
+                guard let r = await printReportViaLocalBle(mode: mode, shift: shift, terminal: terminal,
+                                                           cashFloat: isAdmin ? cashFloat : nil, countedCash: countedCash) else { return }
+                res = r
+            } else {
+                res = try await api.printReport(
+                    mode: mode,
+                    shift: shift,
+                    terminal: terminal,
+                    cashFloat: isAdmin ? cashFloat : nil,
+                    countedCash: countedCash,
+                    printerTarget: printerTarget
+                )
+            }
             markRequestSucceeded()
             if res.ok {
                 showToast(res.message ?? "報表已列印")
@@ -1524,6 +1531,44 @@ final class POSStore: ObservableObject {
         }
         localBleChain = job
         return await job.value
+    }
+
+    /// Shift / total report on the local B1 over BLE: the host renders it into ≤ 600-row chunks, printed one by one.
+    /// Returns nil when printing failed (a toast was shown).
+    private func printReportViaLocalBle(mode: String, shift: String, terminal: String,
+                                        cashFloat: Int?, countedCash: Int?) async -> PrintReportResponse? {
+        let prev = localBleChain
+        var result: PrintReportResponse?
+        let job = Task { @MainActor [weak self] () -> Bool in
+            _ = await prev?.value
+            guard let self else { return false }
+            guard await self.ensureLocalBleLink() else { return false }
+            defer { self.scheduleHeadArm() }
+            do {
+                let res = try await self.api.printReport(mode: mode, shift: shift, terminal: terminal, cashFloat: cashFloat,
+                                                         countedCash: countedCash, escpos: true,
+                                                         z: self.b1NfcReader.fastFirmware == true)
+                self.markRequestSucceeded()
+                guard res.ok else { result = res; return false }
+                let chunks = (res.chunks ?? []).compactMap { Data(base64Encoded: $0) }
+                guard !chunks.isEmpty, chunks.count == res.chunks?.count else {
+                    self.showToast("主機版本過舊，無法以 BLE 直連列印報表", isError: true)
+                    return false
+                }
+                try await self.b1NfcReader.printChunks(chunks, density: self.info?.printer?.density)
+                result = res
+                return true
+            } catch let e as B1BlePrintError {
+                self.showToast("報表列印失敗：\(e.localizedDescription)", isError: true)
+                return false
+            } catch {
+                self.handleActionError(error)
+                return false
+            }
+        }
+        localBleChain = job
+        _ = await job.value
+        return result
     }
 
     private var headArmTask: Task<Void, Never>?

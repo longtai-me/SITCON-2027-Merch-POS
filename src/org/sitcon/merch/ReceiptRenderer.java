@@ -19,6 +19,11 @@ public class ReceiptRenderer {
     final Bitmap bmp;
     int y = 0;
     final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /**
+     * 文件（報表）模式：細體字加假粗體。熱感紙上 1 點寬的筆畫加熱不足會印得很淡，
+     * 報表細項（17–19 px 細體）因此越往後越不清楚（NB55 與 B1 皆然）。
+     */
+    boolean docMode = false;
 
     private ReceiptRenderer() { this(2400); }
 
@@ -156,10 +161,10 @@ public class ReceiptRenderer {
             }
             Object[] o = ops.get(i);
             String k = (String) o[0];
-            if (k.equals("center")) x.center((String) o[1], ((Number) o[2]).floatValue(), (Boolean) o[3]);
-            else if (k.equals("left")) x.left((String) o[1], ((Number) o[2]).floatValue());
-            else if (k.equals("kv")) x.kv((String) o[1], (String) o[2], ((Number) o[3]).floatValue(), (Boolean) o[4]);
-            else if (k.equals("wrap")) x.wrap((String) o[1], ((Number) o[2]).floatValue());
+            if (k.equals("center")) x.center((String) o[1], docSize(o[2]), (Boolean) o[3]);
+            else if (k.equals("left")) x.left((String) o[1], docSize(o[2]));
+            else if (k.equals("kv")) x.kv((String) o[1], (String) o[2], docSize(o[3]), (Boolean) o[4]);
+            else if (k.equals("wrap")) x.wrap((String) o[1], docSize(o[2]));
             else if (k.equals("dash")) x.dash();
             else if (k.equals("solid")) x.solid();
             else if (k.equals("gap")) x.y += ((Number) o[1]).intValue();
@@ -168,14 +173,22 @@ public class ReceiptRenderer {
         x.y += 4;
     }
 
+    /** 文件最小字級：17→19、18/19→20，其餘不變（量測與繪製一致）。 */
+    static float docSize(Object n) {
+        float s = ((Number) n).floatValue();
+        return s < 20f ? Math.min(20f, s + 2f) : s;
+    }
+
     public static Bitmap renderDoc(java.util.List<Object[]> ops, Bitmap logo, boolean testWatermark, int density) {
         final int MAX_DOC_H = 24000;
         // 兩階段零複製渲染：先無點陣圖量測精確高度，再單次配置目標 Bitmap（消除 37MB×2 雙份峰值）
         ReceiptRenderer m = new ReceiptRenderer(0, true);
+        m.docMode = true;
         drawDocOps(m, ops, logo, MAX_DOC_H);
         int exactH = Math.max(1, Math.min(m.y, MAX_DOC_H));
 
         ReceiptRenderer x = new ReceiptRenderer(exactH, false);
+        x.docMode = true;
         try {
             drawDocOps(x, ops, logo, MAX_DOC_H);
             applyInkDensity(x.bmp, density);
@@ -371,7 +384,7 @@ public class ReceiptRenderer {
     void font(float size, boolean bold) {
         p.setTextSize(size);
         p.setTypeface(Typeface.create(Typeface.SANS_SERIF, bold ? Typeface.BOLD : Typeface.NORMAL));
-        p.setFakeBoldText(false);
+        p.setFakeBoldText(docMode && !bold);
     }
 
     float base(float size) { Paint.FontMetrics fm = p.getFontMetrics(); return -fm.ascent + (size * 1.3f - (fm.descent - fm.ascent)) / 2f; }

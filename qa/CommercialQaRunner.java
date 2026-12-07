@@ -180,6 +180,24 @@ public class CommercialQaRunner {
         n++;
         check(EscPosRaster.headHash(zrows, 70).equals(EscPosRaster.headHash(EscPosRaster.packRows(w, hz, zsrc), 70))
                 && !EscPosRaster.headHash(zrows, 70).equals(EscPosRaster.headHash(zrows, 71)), "headHash"); n++;
+        // 報表分段：每段 ≤ 600 列、首尾相接涵蓋全部列，切點落在空白列（不切到字）
+        final int hr = 1700;
+        byte[] rrows = EscPosRaster.packRows(w, hr, new EscPosRaster.RowSource() {
+            @Override public void getRows(int[] dst, int y0, int rows) {
+                for (int r = 0; r < rows; r++) for (int x = 0; x < w; x++)
+                    dst[r * w + x] = ((y0 + r) % 30 < 24 && x % 5 == 0) ? 0xFF000000 : 0xFFFFFFFF;
+            }
+        });
+        java.util.List<int[]> parts = EscPosRaster.splitForB1(rrows, hr);
+        int expect = 0;
+        boolean partsOk = parts.size() >= 3;
+        for (int[] c : parts) {
+            partsOk &= c[0] == expect && c[1] - c[0] <= EscPosRaster.B1_JOB_ROWS && c[1] > c[0];
+            // 切在空白帶的第 1 列之後：前段結尾 1 列空白，下一段開頭其餘 5 列空白（吸收倒退後的齒輪回差）
+            if (c[1] < hr) partsOk &= (c[1] - 1) % 30 == 24;
+            expect = c[1];
+        }
+        check(partsOk && expect == hr, "splitForB1 parts"); n++;
         byte[] plain = EscPosRaster.encodeRowsForBle(zrows, 0, hz, EscPosRaster.PART_FULL, false);
         check(zfull.length * 10 < plain.length * 7, "GS ( Z should save >30%: " + zfull.length + " vs " + plain.length); n++;
         System.out.println("B1_QA=PASS");

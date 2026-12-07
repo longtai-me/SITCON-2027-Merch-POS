@@ -480,7 +480,9 @@ final class POSAPIClient {
         return try await sendJSON(path: "/api/report/cash-float", method: "POST", payload: Body(cashFloat: cashFloat), timeout: 8)
     }
 
-    func printReport(mode: String, shift: String, terminal: String, cashFloat: Int?, countedCash: Int?, printerTarget: String = "default") async throws -> PrintReportResponse {
+    /// `escpos`: return the report as B1 ESC/POS chunks instead of printing on the host (`z` = GS ( Z bands).
+    func printReport(mode: String, shift: String, terminal: String, cashFloat: Int?, countedCash: Int?,
+                     printerTarget: String = "default", escpos: Bool = false, z: Bool = false) async throws -> PrintReportResponse {
         struct Body: Encodable {
             let mode: String
             let shift: String
@@ -488,12 +490,15 @@ final class POSAPIClient {
             let cashFloat: Int?
             let countedCash: Int?
             let printerTarget: String
+            let escpos: Bool?
+            let z: Bool?
         }
         return try await sendJSON(
             path: "/api/report/print",
             method: "POST",
-            payload: Body(mode: mode, shift: shift, terminal: terminal, cashFloat: cashFloat, countedCash: countedCash, printerTarget: printerTarget),
-            timeout: 18
+            payload: Body(mode: mode, shift: shift, terminal: terminal, cashFloat: cashFloat, countedCash: countedCash,
+                          printerTarget: printerTarget, escpos: escpos ? true : nil, z: escpos ? z : nil),
+            timeout: 30
         )
     }
 

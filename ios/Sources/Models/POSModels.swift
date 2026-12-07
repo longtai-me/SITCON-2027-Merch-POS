@@ -412,6 +412,8 @@ struct PrintReportResponse: Decodable {
     let nextShift: String?
     let printer: PrinterStatus?
     let error: String?
+    /// `escpos: true`（本機 BLE 直連 B1）：主機不列印，回傳 base64 ESC/POS 分段，每段印完再送下一段。
+    let chunks: [String]?
 }
 
 struct ShiftActionResponse: Decodable {

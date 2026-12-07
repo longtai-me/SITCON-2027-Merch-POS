@@ -2565,11 +2565,16 @@ public class AppCore {
         return printReportAtomic(r, cashierName, openFloat, countedCash, printerTarget).rc;
     }
 
+    /** 報表點陣圖（NB55／藍牙列印與 B1 BLE 直連共用同一張）。呼叫端負責 recycle。 */
+    public Bitmap renderReport(Report r, String cashierName, int openFloat, int countedCash) {
+        return ReceiptRenderer.renderDoc(buildReportOps(r, cashierName, openFloat, countedCash), logoBw, testWatermarkEnabled(), printer.getDensity());
+    }
+
     public Printer.PrintResult printReportAtomic(Report r, String cashierName, int openFloat, int countedCash, String printerTarget) throws Exception {
         String normTarget = Printer.normalizeTarget(printerTarget);
         if (Printer.MODE_NONE.equals(normTarget)) return new Printer.PrintResult(0, "", "");
         String targetMode = normTarget.length() > 0 ? normTarget : printer.getMode();
-        Bitmap bmp = ReceiptRenderer.renderDoc(buildReportOps(r, cashierName, openFloat, countedCash), logoBw, testWatermarkEnabled(), printer.getDensity());
+        Bitmap bmp = renderReport(r, cashierName, openFloat, countedCash);
         try {
             return printer.printWithModeAtomic(bmp, targetMode);
         } finally {
