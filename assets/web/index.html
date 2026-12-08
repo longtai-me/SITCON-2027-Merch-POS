@@ -2432,7 +2432,7 @@ dialog::backdrop {
         const chosen = targets.find((t) => t.id === state.printerTarget);
         if (chosen) {
           const shortLbl = state.printerTarget === 'local_ble'
-            ? ((b1Nfc && b1Nfc.device && b1Nfc.device.name) || 'B1 BLE')
+            ? ((isB1Connected() && b1Nfc.device && b1Nfc.device.name) || 'B1 BLE')
             : state.printerTarget === 'none'
               ? '不出單'
               : state.printerTarget === 'nb55'
@@ -2882,6 +2882,10 @@ dialog::backdrop {
       btn.className = 'btn btn-primary';
       st.textContent = '';
       st.classList.add('hidden');
+    }
+    if (state.printerTarget === 'local_ble') {
+      if ($('top-printer-text')) $('top-printer-text').textContent = (connected && b1Nfc.device && b1Nfc.device.name) ? b1Nfc.device.name : 'B1 BLE';
+      if ($('top-printer-dot')) $('top-printer-dot').className = connected ? 'dot ok' : 'dot';
     }
   }
 
