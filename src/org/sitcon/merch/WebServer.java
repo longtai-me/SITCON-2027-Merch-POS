@@ -1026,7 +1026,17 @@ public class WebServer {
                 String fallback = o.voided ? "作廢單" : "收執聯";
                 String label = AppCore.normalizeReceiptLabel(req.query.get("label"), fallback);
                 String f = AppCore.isStubLabel(label) ? "" : core.footer();
-                sendBitmapPng(out, ReceiptRenderer.render(o, label, AppCore.ORG, f, core.logoBw, core.testWatermarkEnabled(), core.printer.getDensity()));
+                boolean acquired = false;
+                try {
+                    acquired = rasterRenderLock.tryAcquire(12, TimeUnit.SECONDS);
+                    if (!acquired) { sendJson(out, 503, errJson("主機點陣算圖忙碌中，請稍候重試")); return; }
+                    sendBitmapPng(out, ReceiptRenderer.render(o, label, AppCore.ORG, f, core.logoBw, core.testWatermarkEnabled(), core.printer.getDensity()));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    sendJson(out, 503, errJson("點陣算圖已中止"));
+                } finally {
+                    if (acquired) rasterRenderLock.release();
+                }
                 return;
             }
 
@@ -2668,15 +2678,43 @@ public class WebServer {
     /**
      * z=1：點陣改用 B1 receipt 韌體的 GS ( Z 壓縮。head=&lt;識別碼&gt;：收銀端說 B1 已暫存這個收據頭，
      * 與本張收據的頭逐點相同時只回本體（X-B1-Part: body），否則回整張（full）。
+     * split=1：當訂單高度超過 B1 600 列單段上限時，改以 JSON 分段（X-B1-Part: chunks）避免超過 B1 720 列重印門檻。
      */
     private void sendEscPos(OutputStream out, HttpReq req, Bitmap bmp, int headRows) throws IOException {
         byte[] rows;
         int h;
         try { rows = EscPosRaster.packRows(bmp); h = bmp.getHeight(); } finally { bmp.recycle(); }
         String want = safe(req.query.get("head"));
+        boolean z = "1".equals(req.query.get("z"));
         boolean body = headRows > 0 && headRows < h && want.length() > 0 && want.equals(EscPosRaster.headHash(rows, headRows));
+        if ("1".equals(req.query.get("split")) && h > EscPosRaster.B1_JOB_ROWS) {
+            List<int[]> segs = EscPosRaster.splitForB1(rows, h);
+            if (segs.size() > 1) {
+                boolean useBodyOnFirst = body && segs.get(0)[1] > headRows;
+                try {
+                    JSONArray chunks = new JSONArray();
+                    for (int i = 0; i < segs.size(); i++) {
+                        int y0 = (i == 0 && useBodyOnFirst) ? headRows : segs.get(i)[0];
+                        int y1 = segs.get(i)[1];
+                        int part = (i == 0 && useBodyOnFirst) ? EscPosRaster.PART_BODY : EscPosRaster.PART_FULL;
+                        chunks.put(android.util.Base64.encodeToString(
+                                EscPosRaster.encodeRowsForBle(rows, y0, y1, part, z), android.util.Base64.NO_WRAP));
+                    }
+                    JSONObject obj = new JSONObject()
+                            .put("ok", true)
+                            .put("part", useBodyOnFirst ? "body" : "full")
+                            .put("chunks", chunks);
+                    Map<String, String> hdr = new HashMap<String, String>();
+                    hdr.put("X-B1-Part", "chunks");
+                    sendBytes(out, 200, "OK", "application/json; charset=utf-8", obj.toString().getBytes("UTF-8"), hdr);
+                    return;
+                } catch (Exception je) {
+                    throw new IOException("分段收據編碼失敗", je);
+                }
+            }
+        }
         byte[] payload = EscPosRaster.encodeRowsForBle(rows, body ? headRows : 0, h,
-                body ? EscPosRaster.PART_BODY : EscPosRaster.PART_FULL, "1".equals(req.query.get("z")));
+                body ? EscPosRaster.PART_BODY : EscPosRaster.PART_FULL, z);
         Map<String, String> hdr = new HashMap<String, String>();
         hdr.put("X-B1-Part", body ? "body" : "full");
         sendBytes(out, 200, "OK", "application/octet-stream", payload, hdr);

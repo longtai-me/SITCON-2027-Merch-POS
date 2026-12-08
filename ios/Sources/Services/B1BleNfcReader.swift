@@ -266,6 +266,11 @@ final class B1BleNfcReader: NSObject {
 
     private func connectPeripheral(_ p: CBPeripheral) {
         let c = ensureCentral()
+        sentDensity = nil
+        fastFirmware = nil
+        armedHead = nil
+        headMustDrop = false
+        rxBuffer.removeAll()
         activePeripheral = p
         p.delegate = self
         c.connect(p, options: nil)
@@ -331,8 +336,9 @@ final class B1BleNfcReader: NSObject {
     nonisolated static let ackEveryBytes = 4096
 
     /// `fetch(z, head)`: host ESC/POS for this receipt — `z` asks for `GS ( Z` compressed bands, `head` is the hash
-    /// of the head the B1 holds; the host answers with only the body when that head matches (`isBody`).
-    typealias EscPosFetch = (_ z: Bool, _ head: String?) async throws -> (data: Data, isBody: Bool)
+    /// of the head the B1 holds; the host answers with only the body when that head matches (`isBody`), and splits
+    /// very long receipts (> 600 rows) into multiple chunks so the B1 never hits its 720-row early-start threshold.
+    typealias EscPosFetch = (_ z: Bool, _ head: String?) async throws -> (chunks: [Data], isBody: Bool)
 
     /// Prints a 58 mm raster ESC/POS job (from NB55 `/api/order/escpos`, 24-row bands, blank runs as ESC J).
     /// Data goes out as write-without-response; pacing is by `DLE EOT 1` replies every ~4 KB.
@@ -365,12 +371,12 @@ final class B1BleNfcReader: NSObject {
             held = r == 0x31
         }
         let wasArmed = armedHead != nil
-        var payload: Data
+        var chunks: [Data]
         var isBody: Bool
         do {
-            (payload, isBody) = try await fetchTask.value
+            (chunks, isBody) = try await fetchTask.value
             if (isBody && !(held && armed != nil)) || (askZ && fastFirmware != true) {
-                (payload, isBody) = try await fetch(fastFirmware == true, nil)   // head lost / old firmware: whole receipt
+                (chunks, isBody) = try await fetch(fastFirmware == true, nil)   // head lost / old firmware: whole receipt
             }
         } catch {
             if held || wasArmed { headMustDrop = true }
@@ -387,10 +393,27 @@ final class B1BleNfcReader: NSObject {
             try? await Task.sleep(nanoseconds: 150_000_000) // stock handler must apply it before the job starts
             sentDensity = d
         }
-        let total = max(1, payload.count)
+        let total = max(1, chunks.reduce(0) { $0 + $1.count })
+        var before = 0
+        var sentContBackfeed = false
         do {
-            try await sendPaced(payload) { [weak self] done in self?.onPrintProgress?(Double(done) / Double(total)) }
+            for (i, chunk) in chunks.enumerated() {
+                if i > 0 {
+                    try await waitUntilIdle(afterRows: chunks[i - 1].count / 16)
+                    if fastFirmware == true {
+                        _ = await queryReply(Data([0x1B, 0x68, Self.contBackfeedDots]), timeout: 1.0)
+                        sentContBackfeed = true
+                    }
+                }
+                let base = before
+                try await sendPaced(chunk) { [weak self] done in self?.onPrintProgress?(Double(base + done) / Double(total)) }
+                before += chunk.count
+            }
+            // Do NOT send ESC h 0 right after the last chunk: the motor may not have entered state 2 to read cont_extra yet.
+            // New firmware (dde18ea3) consumes cont_extra once; setting headMustDrop cleans up older firmware (c48e19dc) on the next idle op.
+            if sentContBackfeed && fastFirmware == true { headMustDrop = true }
         } catch {
+            if sentContBackfeed && fastFirmware == true { headMustDrop = true }
             if isLinkReady { delayPollAfterMidPrintAbort() }
             throw error
         }
@@ -468,17 +491,12 @@ final class B1BleNfcReader: NSObject {
                 try await sendPaced(chunk) { [weak self] done in self?.onPrintProgress?(Double(base + done) / Double(total)) }
                 before += chunk.count
             }
-            // Clear cont_extra on current firmware so a later SPP/USB or fast receipt does not inherit 118-dot backfeed.
-            if sentContBackfeed && fastFirmware == true && isLinkReady {
-                _ = await queryReply(Data([0x1B, 0x68, 0x00]), timeout: 0.8)
-            }
+            // Do NOT send ESC h 0 right after the last chunk: the motor may not have entered state 2 to read cont_extra yet.
+            // New firmware (dde18ea3) consumes cont_extra once; setting headMustDrop cleans up older firmware (c48e19dc) on the next idle op.
+            if sentContBackfeed && fastFirmware == true { headMustDrop = true }
         } catch {
-            if isLinkReady {
-                if sentContBackfeed && fastFirmware == true {
-                    _ = await queryReply(Data([0x1B, 0x68, 0x00]), timeout: 0.8)
-                }
-                delayPollAfterMidPrintAbort()
-            }
+            if sentContBackfeed && fastFirmware == true { headMustDrop = true }
+            if isLinkReady { delayPollAfterMidPrintAbort() }
             throw error
         }
     }
@@ -711,6 +729,7 @@ final class B1BleNfcReader: NSObject {
             guard cs == pkt[4 + dlen] else { continue }
 
             if cmd == 0x1B && dlen >= 1 {
+                guard isPollingBadge else { continue }
                 let uidLen = Int(pkt[4])
                 if uidLen == 0 {
                     warnedCardLen = 0

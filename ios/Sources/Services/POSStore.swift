@@ -1509,15 +1509,24 @@ final class POSStore: ObservableObject {
     func runTestBeep() async {
         guard !isPrintBusy else { return }
         if usesLocalBle {
+            let prev = localBleChain
             beginPrint("蜂鳴測試")
-            defer { endPrint() }
-            guard await ensureLocalBleLink() else { return }
-            do {
-                try await b1NfcReader.testBeep()
-                showToast("已讓 \(b1NfcReader.connectedName ?? "B1") 響一聲（BLE 直連）")
-            } catch {
-                showToast(error.localizedDescription, isError: true)
+            let job = Task { @MainActor [weak self] () -> Bool in
+                _ = await prev?.value
+                guard let self else { return false }
+                defer { self.endPrint() }
+                guard await self.ensureLocalBleLink() else { return false }
+                do {
+                    try await self.b1NfcReader.testBeep()
+                    self.showToast("已讓 \(self.b1NfcReader.connectedName ?? "B1") 響一聲（BLE 直連）")
+                    return true
+                } catch {
+                    self.showToast(error.localizedDescription, isError: true)
+                    return false
+                }
             }
+            localBleChain = job
+            _ = await job.value
             return
         }
         do {

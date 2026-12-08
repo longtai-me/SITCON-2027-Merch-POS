@@ -1277,14 +1277,16 @@ public class ClientMainActivity extends Activity {
         stopBackgroundLoops();
         bgRunning.set(true);
 
+        final int hbGen = sessionGen.get();
         heartbeatThread = new Thread(new Runnable() {
             @Override public void run() {
-                while (bgRunning.get()) {
+                while (bgRunning.get() && hbGen == sessionGen.get()) {
                     try { Thread.sleep(3000L); } catch (InterruptedException ie) { return; }
-                    if (!bgRunning.get()) return;
+                    if (!bgRunning.get() || hbGen != sessionGen.get()) return;
                     if (!offline && (System.currentTimeMillis() - lastOkTs) < 3000L) continue;
                     try {
                         api.ping();
+                        if (hbGen != sessionGen.get()) return;
                         lastOkTs = System.currentTimeMillis();
                         pingFails = 0;
                         if (offline) {
@@ -1292,30 +1294,36 @@ public class ClientMainActivity extends Activity {
                             refreshInfoBg();
                             ui.post(new Runnable() {
                                 @Override public void run() {
-                                    if (isUiDead()) return;
+                                    if (isUiDead() || !authenticated || hbGen != sessionGen.get()) return;
                                     toast("已恢復與 NB55 主機連線");
                                     if (!submittingCheckout && !isEditingSettingsDraft()) renderMainScreen();
                                 }
                             });
                         }
                     } catch (final PosApiClient.UntrustedCertException uce) {
+                        if (hbGen != sessionGen.get()) return;
                         offline = true;
                         bgRunning.set(false);
                         ui.post(new Runnable() {
-                            @Override public void run() { showTlsConfirmDialog(uce); }
+                            @Override public void run() {
+                                if (isUiDead() || hbGen != sessionGen.get()) return;
+                                showTlsConfirmDialog(uce);
+                            }
                         });
                         return;
                     } catch (final PosApiClient.ApiHttpException ahe) {
+                        if (hbGen != sessionGen.get()) return;
                         if (ahe.needPin || ahe.needWebLogin) {
                             handleSessionExpired(ahe.needPin, ahe.getMessage());
                             return;
                         }
                     } catch (Exception e) {
+                        if (hbGen != sessionGen.get()) return;
                         if (++pingFails >= 2 && !offline) {
                             offline = true;
                             ui.post(new Runnable() {
                                 @Override public void run() {
-                                    if (!isUiDead() && !submittingCheckout && !isEditingSettingsDraft()) renderMainScreen();
+                                    if (!isUiDead() && authenticated && hbGen == sessionGen.get() && !submittingCheckout && !isEditingSettingsDraft()) renderMainScreen();
                                 }
                             });
                         }
@@ -1449,14 +1457,16 @@ public class ClientMainActivity extends Activity {
     }
 
     private void refreshInfoBg() {
+        final int snapGen = sessionGen.get();
         netExec.execute(new Runnable() {
             @Override public void run() {
                 try {
                     final JSONObject info = api.fetchInfo(6000);
+                    if (snapGen != sessionGen.get()) return;
                     lastOkTs = System.currentTimeMillis();
                     ui.post(new Runnable() {
                         @Override public void run() {
-                            if (isUiDead()) return;
+                            if (isUiDead() || !authenticated || snapGen != sessionGen.get()) return;
                             applyInfo(info);
                             if (!submittingCheckout && !isEditingSettingsDraft()) renderMainScreen();
                         }
@@ -3099,19 +3109,22 @@ public class ClientMainActivity extends Activity {
     // ---------- Tab 1: Orders ----------
 
     private void loadOrdersBg() {
+        final int snapGen = sessionGen.get();
         netExec.execute(new Runnable() {
             @Override public void run() {
                 try {
                     final JSONObject r = api.fetchOrders(orderSearchQuery, 300);
+                    if (snapGen != sessionGen.get()) return;
                     lastOkTs = System.currentTimeMillis();
                     ui.post(new Runnable() {
                         @Override public void run() {
+                            if (isUiDead() || !authenticated || snapGen != sessionGen.get()) return;
                             ordersJson = r;
                             if (activeTab == TAB_ORDERS) renderMainScreen();
                         }
                     });
                 } catch (final Exception e) {
-                    handleActionError(e, "載入紀錄失敗");
+                    if (snapGen == sessionGen.get()) handleActionError(e, "載入紀錄失敗");
                 }
             }
         });
@@ -3405,19 +3418,22 @@ public class ClientMainActivity extends Activity {
 
     private void loadReportBg() {
         if (repShift.isEmpty()) repShift = currentShift();
+        final int snapGen = sessionGen.get();
         netExec.execute(new Runnable() {
             @Override public void run() {
                 try {
                     final JSONObject r = api.fetchReport(repMode, repShift, repTerminal);
+                    if (snapGen != sessionGen.get()) return;
                     lastOkTs = System.currentTimeMillis();
                     ui.post(new Runnable() {
                         @Override public void run() {
+                            if (isUiDead() || !authenticated || snapGen != sessionGen.get()) return;
                             reportJson = r;
                             if (activeTab == TAB_REPORT) renderMainScreen();
                         }
                     });
                 } catch (final Exception e) {
-                    handleActionError(e, "載入報表失敗");
+                    if (snapGen == sessionGen.get()) handleActionError(e, "載入報表失敗");
                 }
             }
         });
@@ -3724,7 +3740,8 @@ public class ClientMainActivity extends Activity {
                     repCountedText = etCounted.getText().toString().trim();
                     final Integer counted = repCountedText.isEmpty() ? null : Integer.valueOf(parseInt(repCountedText, 0));
                     final String effShift = repShift.isEmpty() ? currentShift() : repShift;
-                    final int effFloat = Math.max(0, parseInt(etFloat.getText().toString(), cashFloat));
+                    final String rawFloat = etFloat.getText().toString().trim();
+                    final int effFloat = rawFloat.isEmpty() ? 0 : Math.max(0, parseInt(rawFloat, 0));
                     final boolean useLocalBt = "local_bt".equals(printerTarget);
                     final Runnable runPrint = new Runnable() {
                         @Override public void run() {
@@ -3997,16 +4014,21 @@ public class ClientMainActivity extends Activity {
                             toast("連線本機藍牙中…");
                             final boolean hadBle = b1BleNfc != null && (b1BleNfc.isConnected() || b1BleNfc.isConnecting()) && !b1BleNfc.isSppMode();
                             if (hadBle) b1BleNfc.disconnect();
+                            final String targetAddr = localBtAddr;
                             netExec.execute(new Runnable() {
                                 @Override public void run() {
                                     try {
                                         if (hadBle) { try { Thread.sleep(320L); } catch (InterruptedException ignored) {} }
-                                        localBtPrinter.connect(localBtAddr, null);
-                                        localBtAddr = localBtPrinter.getDeviceAddress();
-                                        localBtName = localBtPrinter.getDeviceName();
-                                        sp.edit().putString("local_bt_addr", localBtAddr).putString("local_bt_name", localBtName).apply();
+                                        localBtPrinter.connect(targetAddr, null);
+                                        final String newAddr = localBtPrinter.getDeviceAddress();
+                                        final String newName = localBtPrinter.getDeviceName();
                                         ui.post(new Runnable() {
-                                            @Override public void run() { if (!isUiDead()) { toast("✓ 已連線：" + localBtName); renderMainScreen(); } }
+                                            @Override public void run() {
+                                                localBtAddr = newAddr;
+                                                localBtName = newName;
+                                                sp.edit().putString("local_bt_addr", localBtAddr).putString("local_bt_name", localBtName).apply();
+                                                if (!isUiDead()) { toast("✓ 已連線：" + localBtName); renderMainScreen(); }
+                                            }
                                         });
                                     } catch (final Exception e) {
                                         ui.post(new Runnable() {

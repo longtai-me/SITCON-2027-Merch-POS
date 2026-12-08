@@ -76,6 +76,8 @@ public class LocalBtPrinter {
     private volatile boolean polling;
     private volatile boolean pendingDisconnect;
     private volatile int sentDensity = -1;
+    /** 相容舊版 B1 receipt 韌體（c48e19dc）：不在末段送完當下發 ESC h 0，改於下一筆開始前清零。 */
+    private volatile boolean pendingContReset = false;
     private volatile String deviceName = "";
     private volatile String deviceAddr = "";
 
@@ -128,6 +130,7 @@ public class LocalBtPrinter {
         synchronized (closeLock) {
             connected = false;
             sentDensity = -1;
+            pendingContReset = false;
             InputStream i = this.in; this.in = null;
             OutputStream o = this.out; this.out = null;
             BluetoothSocket s = this.socket; this.socket = null;
@@ -177,6 +180,11 @@ public class LocalBtPrinter {
 
     public synchronized void connect(String savedAddress, StatusListener cb) throws IOException {
         pendingDisconnect = false;
+        connectInternal(savedAddress, cb);
+    }
+
+    private void connectInternal(String savedAddress, StatusListener cb) throws IOException {
+        if (pendingDisconnect) throw new IOException("藍牙連線已取消");
         closeActiveStreams();
         BluetoothAdapter adapter = getAdapter();
         try { adapter.cancelDiscovery(); } catch (Exception ignored) {}
@@ -305,11 +313,12 @@ public class LocalBtPrinter {
      * @return 讀卡結果；對象不是 B1 或逾時沒有回覆時為 null。連不上時拋出 IOException。
      */
     public synchronized B1Protocol.NfcReading pollB1Badge(String savedAddress) throws IOException {
+        if (pendingDisconnect) return null;
         polling = true;
         try {
             String wantAddr = savedAddress == null ? "" : savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
             boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
-            if (!isConnected() || addrMismatch) connect(savedAddress, null);
+            if (!isConnected() || addrMismatch) connectInternal(savedAddress, null);
             if (!isNiimbotB1()) return null;
             OutputStream o = this.out;
             if (o == null) return null;
@@ -332,7 +341,10 @@ public class LocalBtPrinter {
             throw e;
         } finally {
             polling = false;
-            if (pendingDisconnect) closeActiveStreams();
+            if (pendingDisconnect) {
+                pendingDisconnect = false;
+                closeActiveStreams();
+            }
         }
     }
 
@@ -441,10 +453,11 @@ public class LocalBtPrinter {
         boolean fastFw = false;
         try {
             boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
-            if (!isConnected() || addrMismatch) connect(savedAddress, cb);
+            if (!isConnected() || addrMismatch) connectInternal(savedAddress, cb);
             sendB1HardwareDensity(density);
             if (isNiimbotB1()) {
                 int r = queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 800L);
+                pendingContReset = false;
                 fastFw = (r >= 0);
             }
             for (int i = 0; i < chunks.size(); i++) {
@@ -457,18 +470,19 @@ public class LocalBtPrinter {
                 }
                 sendEscPosPayload(chunks.get(i), null, cb);
             }
-            if (sentCont && fastFw && isConnected()) {
-                queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 800L);
-            }
+            // 不在此立刻送 ESC h 0：末段 GS V 66 0 後馬達可能尚未進 state 2 讀取 cont_extra=118；
+            // 新版韌體（dde18ea3）會單次自動歸零，舊版（c48e19dc）則留待下一筆開始前清零。
+            if (sentCont && fastFw) pendingContReset = true;
         } catch (IOException e) {
-            if (sentCont && fastFw && isConnected()) {
-                try { queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 600L); } catch (Exception ignored) {}
-            }
+            if (sentCont && fastFw) pendingContReset = true;
             closeActiveStreams();
             throw e;
         } finally {
             printing = false;
-            if (pendingDisconnect) closeActiveStreams();
+            if (pendingDisconnect) {
+                pendingDisconnect = false;
+                closeActiveStreams();
+            }
         }
     }
 
@@ -480,18 +494,6 @@ public class LocalBtPrinter {
      * @param b1Beep 連線對象確認為 B1 時，於收據資料後附加 ESC B 1 1（新版 receipt 韌體收到整張收據即響一聲）；非 B1 一律不送。
      */
     public synchronized void printBitmap(Bitmap bmp, String savedAddress, int density, boolean b1Beep, StatusListener cb) throws IOException {
-        if (bmp != null && bmp.getHeight() > EscPosRaster.B1_JOB_ROWS && (isNiimbotB1() || B1Protocol.isB1Name(deviceName))) {
-            byte[] rows = EscPosRaster.packRows(bmp);
-            List<int[]> segs = EscPosRaster.splitForB1(rows, bmp.getHeight());
-            if (segs.size() > 1) {
-                List<byte[]> chunks = new ArrayList<byte[]>(segs.size());
-                for (int[] s : segs) {
-                    chunks.add(EscPosRaster.encodeRowsForBle(rows, s[0], s[1], EscPosRaster.PART_FULL, false));
-                }
-                printEscPosChunks(chunks, savedAddress, density, cb);
-                return;
-            }
-        }
         byte[] payload = EscPosRaster.encode(bmp);
         IOException firstErr = null;
         String wantAddr = savedAddress == null ? "" : savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
@@ -504,16 +506,50 @@ public class LocalBtPrinter {
                 try {
                     boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
                     if (!isConnected() || addrMismatch) {
-                        connect(savedAddress, cb);
+                        connectInternal(savedAddress, cb);
                     } else {
                         wasAlreadyConnected = true;
                     }
                     sendB1HardwareDensity(density);
+                    if (isNiimbotB1() && bmp != null && bmp.getHeight() > EscPosRaster.B1_JOB_ROWS) {
+                        byte[] rows = EscPosRaster.packRows(bmp);
+                        List<int[]> segs = EscPosRaster.splitForB1(rows, bmp.getHeight());
+                        if (segs.size() > 1) {
+                            int h0 = queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 800L);
+                            pendingContReset = false;
+                            boolean fastFw = (h0 >= 0);
+                            boolean sentCont = false;
+                            try {
+                                for (int si = 0; si < segs.size(); si++) {
+                                    if (si > 0) {
+                                        int prevRows = segs.get(si - 1)[1] - segs.get(si - 1)[0];
+                                        waitUntilB1Idle(fastFw, prevRows);
+                                        if (fastFw) {
+                                            queryEscPosByte(new byte[]{0x1B, 0x68, (byte) 118}, 1000L);
+                                            sentCont = true;
+                                        }
+                                    }
+                                    byte[] chunk = EscPosRaster.encodeRowsForBle(rows, segs.get(si)[0], segs.get(si)[1], EscPosRaster.PART_FULL, false);
+                                    byte[] tail = (si == segs.size() - 1 && b1Beep) ? B1Protocol.escBeepOnce() : null;
+                                    sendEscPosPayload(chunk, tail, cb);
+                                }
+                                if (sentCont && fastFw) pendingContReset = true;
+                            } catch (IOException se) {
+                                if (sentCont && fastFw) pendingContReset = true;
+                                throw se;
+                            }
+                            return;
+                        }
+                    }
+                    if (pendingContReset && isNiimbotB1()) {
+                        queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 800L);
+                        pendingContReset = false;
+                    }
                     sendEscPosPayload(payload, (b1Beep && isNiimbotB1()) ? B1Protocol.escBeepOnce() : null, cb);
                     return;
                 } catch (IOException e) {
                     firstErr = e;
-                    if (!wasAlreadyConnected || (e.getMessage() != null && (e.getMessage().contains("缺紙") || e.getMessage().contains("上蓋")))) {
+                    if (pendingDisconnect || !wasAlreadyConnected || (e.getMessage() != null && (e.getMessage().contains("缺紙") || e.getMessage().contains("上蓋")))) {
                         closeActiveStreams();
                         throw e;
                     }
@@ -528,6 +564,7 @@ public class LocalBtPrinter {
         } finally {
             printing = false;
             if (pendingDisconnect) {
+                pendingDisconnect = false;
                 closeActiveStreams();
             }
         }
@@ -540,7 +577,7 @@ public class LocalBtPrinter {
         pendingDisconnect = false;
         try {
             boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
-            if (!isConnected() || addrMismatch) connect(savedAddress, cb);
+            if (!isConnected() || addrMismatch) connectInternal(savedAddress, cb);
             if (!isNiimbotB1()) {
                 throw new IOException("「" + deviceName + "」不是 NIIMBOT B1，無法控制蜂鳴器");
             }
@@ -555,7 +592,10 @@ public class LocalBtPrinter {
             throw e;
         } finally {
             printing = false;
-            if (pendingDisconnect) closeActiveStreams();
+            if (pendingDisconnect) {
+                pendingDisconnect = false;
+                closeActiveStreams();
+            }
         }
     }
 

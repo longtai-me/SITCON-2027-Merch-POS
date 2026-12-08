@@ -71,6 +71,8 @@ public class EscPosBtPrinter {
     private volatile boolean disconnectRequested;
     private volatile String deviceName = "";
     private volatile String deviceAddr = "";
+    /** 相容舊版 B1 receipt 韌體（c48e19dc）：不在末段送完當下發 ESC h 0（會搶在 state 2 倒退前把 118 清零），改於下一筆開始前清零。 */
+    private volatile boolean pendingContReset = false;
 
     public EscPosBtPrinter(Context context) {
         this.ctx = context.getApplicationContext();
@@ -140,6 +142,7 @@ public class EscPosBtPrinter {
         synchronized (closeLock) {
             connected = false;
             sentDensity = -1;
+            pendingContReset = false;
             InputStream i = this.in; this.in = null;
             OutputStream o = this.out; this.out = null;
             BluetoothSocket s = this.socket; this.socket = null;
@@ -481,6 +484,7 @@ public class EscPosBtPrinter {
                             List<int[]> segs = EscPosRaster.splitForB1(rows, bmp.getHeight());
                             if (segs.size() > 1) {
                                 int h0 = queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 800L);
+                                pendingContReset = false;
                                 boolean fastFw = (h0 >= 0);
                                 boolean sentCont = false;
                                 try {
@@ -497,17 +501,19 @@ public class EscPosBtPrinter {
                                         byte[] tail = (si == segs.size() - 1 && b1Beep) ? B1Protocol.escBeepOnce() : null;
                                         sendEscPosPayload(chunk, tail, cb);
                                     }
-                                    if (sentCont && fastFw && isConnected()) {
-                                        queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 800L);
-                                    }
+                                    // 不在此立刻送 ESC h 0：末段 GS V 66 0 後馬達可能尚未進 state 2 讀取 cont_extra=118；
+                                    // 新版韌體（dde18ea3）會單次自動歸零，舊版（c48e19dc）則留待下一筆開始前清零。
+                                    if (sentCont && fastFw) pendingContReset = true;
                                 } catch (IOException se) {
-                                    if (sentCont && fastFw && isConnected()) {
-                                        try { queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 600L); } catch (Exception ignored) {}
-                                    }
+                                    if (sentCont && fastFw) pendingContReset = true;
                                     throw se;
                                 }
                                 return;
                             }
+                        }
+                        if (pendingContReset && isNiimbotB1()) {
+                            queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 800L);
+                            pendingContReset = false;
                         }
                         sendEscPosPayload(payload, (b1Beep && isNiimbotB1()) ? B1Protocol.escBeepOnce() : null, cb);
                         return;

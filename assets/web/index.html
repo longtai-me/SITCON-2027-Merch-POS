@@ -3014,6 +3014,8 @@ dialog::backdrop {
         });
         if (prevDevice && prevDevice !== dev) {
           stopB1NfcPoll();
+          if (b1Nfc.armTimer) { clearTimeout(b1Nfc.armTimer); b1Nfc.armTimer = null; }
+          if (b1Nfc.statusWaiter) { const w = b1Nfc.statusWaiter; b1Nfc.statusWaiter = null; w(null); }
           try { prevDevice.removeEventListener('gattserverdisconnected', onB1GattDisconnected); } catch (_) {}
           if (prevChar) { try { prevChar.removeEventListener('characteristicvaluechanged', onB1NfcNotify); } catch (_) {} }
           if (prevDevice.gatt && prevDevice.gatt.connected) {
@@ -3096,8 +3098,13 @@ dialog::backdrop {
       const part = bytes.slice(off, off + n);
       let wrote = false;
       for (let retry = 0; retry < 3 && !wrote; retry++) {
+        let wt = null;
         try {
-          await (b1Nfc.char.writeValueWithResponse ? b1Nfc.char.writeValueWithResponse(part) : b1Nfc.char.writeValue(part));
+          const writeP = b1Nfc.char.writeValueWithResponse ? b1Nfc.char.writeValueWithResponse(part) : b1Nfc.char.writeValue(part);
+          await Promise.race([
+            writeP,
+            new Promise((_, rej) => { wt = setTimeout(() => rej(new Error('B1 BLE 寫入逾時')), 6000); })
+          ]);
           wrote = true;
         } catch (e) {
           const msg = String((e && e.message) || e || '');
@@ -3113,6 +3120,8 @@ dialog::backdrop {
             break; // 以 20B 重算 part
           }
           throw e;
+        } finally {
+          if (wt) clearTimeout(wt);
         }
       }
       if (!wrote) continue;
@@ -3189,12 +3198,19 @@ dialog::backdrop {
   async function b1FetchEscPos(path, z, head) {
     const q = new URLSearchParams();
     if (z) q.set('z', '1');
+    q.set('split', '1');
     if (head) q.set('head', head);
     const extra = q.toString();
     const { blob, headers } = await fetchAuthorizedBlob(extra ? `${path}${path.includes('?') ? '&' : '?'}${extra}` : path);
+    if (headers.get('X-B1-Part') === 'chunks') {
+      const obj = JSON.parse(await blob.text());
+      const chunks = (obj.chunks || []).map((b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+      if (!chunks.length) throw new Error('主機回傳空白分段列印資料');
+      return { chunks, isBody: obj.part === 'body' };
+    }
     const data = new Uint8Array(await blob.arrayBuffer());
     if (!data.length) throw new Error('主機回傳空白列印資料');
-    return { data, isBody: headers.get('X-B1-Part') === 'body' };
+    return { chunks: [data], isBody: headers.get('X-B1-Part') === 'body' };
   }
 
   // B1 的 BLE 沒有上層流量控制：約每 4 KB（點陣帶邊界）等一次 DLE EOT 回覆；實機 20 KB 收據約 2 秒、無遺漏
@@ -3230,11 +3246,11 @@ dialog::backdrop {
       held = r === 0x31;
     }
     const wasArmed = !!b1Nfc.armed;
-    let payload, isBody;
+    let chunks, isBody;
     try {
-      ({ data: payload, isBody } = await fetching);
+      ({ chunks, isBody } = await fetching);
       if ((isBody && !(held && armed)) || (askZ && b1Nfc.fast !== true)) {
-        ({ data: payload, isBody } = await b1FetchEscPos(path, b1Nfc.fast === true, null)); // 收據頭不在了／舊韌體：整張
+        ({ chunks, isBody } = await b1FetchEscPos(path, b1Nfc.fast === true, null)); // 收據頭不在了／舊韌體：整張
       }
     } catch (e) {
       if (held || wasArmed) b1Nfc.mustDrop = true;
@@ -3252,9 +3268,23 @@ dialog::backdrop {
       await new Promise((r) => setTimeout(r, 150));
       b1Nfc.sentDensity = d;
     }
+    let sentCont = false;
     try {
-      await b1BleSendPaced(payload);
+      for (let i = 0; i < chunks.length; i++) {
+        if (i > 0) {
+          await b1WaitIdle(chunks[i - 1].length / 16);
+          if (b1Nfc.fast === true) {
+            await b1BleReply(ESC_H(B1_CONT_BACKFEED_DOTS), 1000);
+            sentCont = true;
+          }
+        }
+        await b1BleSendPaced(chunks[i]);
+      }
+      // 不在末段送完立刻發 ESC h 0（馬達可能尚未進 state 2 讀取 cont_extra=118）；
+      // 新版韌體（dde18ea3）單次自動歸零，舊版（c48e19dc）留待下次閒置操作清零。
+      if (sentCont && b1Nfc.fast === true) b1Nfc.mustDrop = true;
     } catch (e) {
+      if (sentCont && b1Nfc.fast === true) b1Nfc.mustDrop = true;
       if (isB1Connected()) delayB1PollAfterAbort();
       throw e;
     }
@@ -3311,14 +3341,12 @@ dialog::backdrop {
         }
         await b1BleSendPaced(chunks[i]);
       }
-      if (sentCont && b1Nfc.fast === true && isB1Connected()) {
-        await b1BleReply(ESC_H(0), 800);
-      }
+      // 不在末段送完立刻發 ESC h 0（馬達可能尚未進 state 2 讀取 cont_extra=118）；
+      // 新版韌體（dde18ea3）單次自動歸零，舊版（c48e19dc）留待下次閒置操作清零。
+      if (sentCont && b1Nfc.fast === true) b1Nfc.mustDrop = true;
     } catch (e) {
-      if (isB1Connected()) {
-        if (sentCont && b1Nfc.fast === true) await b1BleReply(ESC_H(0), 800);
-        delayB1PollAfterAbort();
-      }
+      if (sentCont && b1Nfc.fast === true) b1Nfc.mustDrop = true;
+      if (isB1Connected()) delayB1PollAfterAbort();
       throw e;
     }
   }
@@ -4164,6 +4192,10 @@ dialog::backdrop {
       const rawC = $('rep-cash-counted').value.trim();
       const countedCash = rawC ? Math.max(0, parseInt(rawC, 10) || 0) : null;
       const localBle = usesLocalBle();
+      if (localBle && !isB1Connected() && !b1Nfc.device) {
+        toast('尚未選擇 B1，請先於結帳頁點「B1 感應」以 BLE 連線', true);
+        return;
+      }
       const { data } = await api('/api/report/print', {
         method: 'POST',
         timeoutMs: 30000,
