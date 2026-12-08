@@ -142,9 +142,9 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   margin: 0 auto;
   padding: 10px 20px;
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
 }
 .topbar-inner > * { min-width: 0; }
 .topbar-inner > .brand-lockup { justify-self: start; min-width: 0; }
@@ -161,7 +161,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-2);
-  padding: 6px 20px;
+  padding: 6px 16px;
   border-radius: 8px;
   font-weight: 600;
   font-size: 14px;
@@ -181,7 +181,12 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
+#top-printer-text { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#top-terminal { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#btn-staff { max-width: 128px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pill-status {
   display: inline-flex;
   align-items: center;
@@ -1011,8 +1016,8 @@ dialog::backdrop {
 /* ---------- Mobile Bottom Nav & Sticky Bar ---------- */
 .mobile-nav, .mobile-bar { display: none; }
 
-@media (max-width: 1160px) {
-  .topbar-inner { grid-template-columns: auto 1fr auto; gap: 10px; padding: 10px 12px; }
+@media (max-width: 1200px) {
+  .topbar-inner { grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; padding: 10px 12px; }
   .nav-tab { padding: 6px 12px; font-size: 13.5px; }
   #sync-text, #top-printer-text { display: none; }
   .pill-status { padding: 5px 8px; min-height: 28px; }
@@ -2425,7 +2430,20 @@ dialog::backdrop {
       }
       if (state.printerTarget && state.printerTarget !== 'default') {
         const chosen = targets.find((t) => t.id === state.printerTarget);
-        if (chosen) $('top-printer-text').textContent = `本機：${chosen.label.replace(/^藍牙：/, '')}`;
+        if (chosen) {
+          const shortLbl = state.printerTarget === 'local_ble'
+            ? ((b1Nfc && b1Nfc.device && b1Nfc.device.name) || 'B1 BLE')
+            : state.printerTarget === 'none'
+              ? '不出單'
+              : state.printerTarget === 'nb55'
+                ? 'NB55 內建'
+                : chosen.label.replace(/^藍牙：/, '').replace(/（.*?）$/, '');
+          $('top-printer-text').textContent = shortLbl;
+          if ($('top-printer')) $('top-printer').title = `本機出單機：${chosen.label}`;
+          if (state.printerTarget === 'local_ble' && $('top-printer-dot')) {
+            $('top-printer-dot').className = isB1Connected() ? 'dot ok' : 'dot';
+          }
+        }
       }
     }
 
