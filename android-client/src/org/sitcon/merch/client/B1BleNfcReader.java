@@ -104,7 +104,9 @@ public final class B1BleNfcReader {
     private volatile String sppName = "";
     private final AtomicBoolean sppInFlight = new AtomicBoolean(false);
     private volatile long sppRetryAfterMs = 0L;
+    private volatile int sppFailCount = 0;
     private static final long SPP_RETRY_BACKOFF_MS = 4000L;
+    private static final long SPP_RETRY_MAX_MS = 15000L;
     private final ExecutorService sppExec = Executors.newSingleThreadExecutor();
 
     private final Map<String, DiscoveredB1> discoveredMap = new LinkedHashMap<String, DiscoveredB1>();
@@ -350,7 +352,7 @@ public final class B1BleNfcReader {
     }
 
     public boolean isPolling() {
-        return pollingBadge;
+        return pollingBadge && isConnected();
     }
 
     public boolean isAutoListenEnabled() {
@@ -564,10 +566,12 @@ public final class B1BleNfcReader {
             stopDiscovery();
             closeInternal();
             sppRetryAfterMs = 0L;
+            sppFailCount = 0;
             notifyState();
         } else if (link == null && wasSpp) {
             ui.removeCallbacks(pollTick);
             pollingBadge = false;
+            sppFailCount = 0;
             notifyState();
         }
         syncPollingState();
@@ -580,25 +584,31 @@ public final class B1BleNfcReader {
     private void sendPollSpp(final SppBadgeLink link) {
         if (System.currentTimeMillis() < sppRetryAfterMs) return;
         if (!sppInFlight.compareAndSet(false, true)) return;
+        final boolean wasUp = link.isLinkUp();
+        if (!wasUp) notifyState();
         sppExec.execute(new Runnable() {
             @Override public void run() {
                 B1Protocol.NfcReading r = null;
                 boolean failed = false;
                 try {
                     r = link.pollBadge();
+                    sppFailCount = 0;
                 } catch (Exception e) {
                     failed = true;
-                    sppRetryAfterMs = System.currentTimeMillis() + SPP_RETRY_BACKOFF_MS;
+                    sppFailCount = Math.min(4, sppFailCount + 1);
+                    long delay = Math.min(SPP_RETRY_MAX_MS, SPP_RETRY_BACKOFF_MS << (sppFailCount - 1));
+                    sppRetryAfterMs = System.currentTimeMillis() + delay;
                 } finally {
                     sppInFlight.set(false);
                 }
                 final B1Protocol.NfcReading fr = r;
                 final boolean ff = failed;
+                final boolean nowUp = link.isLinkUp();
                 ui.post(new Runnable() {
                     @Override public void run() {
                         if (sppLink != link) return;
                         if (fr != null && pollingBadge) handleReading(fr, sppName.isEmpty() ? "B1" : sppName);
-                        if (ff) notifyState();
+                        if (ff || wasUp != nowUp) notifyState();
                     }
                 });
             }
@@ -637,6 +647,7 @@ public final class B1BleNfcReader {
     private void handleRxBytes(final byte[] chunk) {
         ui.post(new Runnable() {
             @Override public void run() {
+                if (!pollingBadge) return;
                 for (B1Protocol.Frame f : rxParser.feed(chunk)) {
                     if (handleFrame(f)) return;
                 }

@@ -51,89 +51,95 @@ public class ReceiptRenderer {
         return render(o, copyLabel, title, footer, logo, testWatermark, density, null);
     }
 
+    private static void drawOrder(ReceiptRenderer x, Db.Order o, String copyLabel, String title, String footer, Bitmap logo, int[] headOut) {
+        x.y = 0;
+        if (logo != null) {
+            if (x.c != null) x.c.drawBitmap(logo, (W - logo.getWidth()) / 2f, x.y, null);
+            x.y += logo.getHeight() + 6;
+        } else if (title != null && title.length() > 0) {
+            x.center(title, 26, true);
+            x.y += 4;
+        }
+        x.center("紀念品購買明細", 32, true);
+        if (copyLabel != null && copyLabel.length() > 0) x.center("（" + copyLabel + "）", 20, false);
+        x.y += 4;
+        if (headOut != null) headOut[0] = x.y;
+        x.kv("單號", o.no, 22, true);
+        x.kv("時間", new SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.TAIWAN).format(new Date(o.ts)), 20, false);
+        x.dash();
+
+        String lastCat = null;
+        int totalQty = 0;
+        for (Db.Line l : o.lines) {
+            totalQty += l.qty;
+            if (l.cat.length() > 0 && !l.cat.equals(lastCat)) {
+                if (lastCat != null) x.y += 6;
+                x.leftAt(M, "【" + l.cat + "】", 19, true);
+                x.y += 2;
+            }
+            lastCat = l.cat;
+            int itemX = l.cat.length() > 0 ? INDENT : M;
+            x.kvAt(itemX, l.name, "$" + fmt(l.amount()), 23, false);
+            if (l.qty != 1) {
+                x.y -= 2;
+                x.leftAt(itemX, "$" + fmt(l.price) + " × " + l.qty, 19, false);
+            }
+            x.y += 3;
+        }
+
+        x.solid();
+        if (o.discount > 0 || (o.couponCode != null && o.couponCode.length() > 0)) {
+            x.kvAt(M, "小計（共 " + totalQty + " 件）", "$" + fmt(o.subtotal), 21, false);
+            String dLbl = (o.couponCode != null && o.couponCode.length() > 0)
+                    ? ("折扣碼 " + o.couponCode)
+                    : "折扣優惠";
+            x.kvAt(M, dLbl, "-$" + fmt(o.discount), 21, false);
+        } else {
+            x.kvAt(M, "商品件數", "共 " + totalQty + " 件", 20, false);
+        }
+        x.kvFit("合計", "NT$ " + fmt(o.total), 32, 22, true);
+        x.kvAt(M, "付款方式", o.method, 22, false);
+        if ("現金".equals(o.method) && o.paid > 0) {
+            x.kvAt(M, "實收金額", "$" + fmt(o.paid), 21, false);
+            x.kvAt(M, "找零", "$" + fmt(o.changeAmt), 23, true);
+        } else if ("轉帳".equals(o.method) && o.transferAccount != null && o.transferAccount.length() > 0) {
+            x.kvAt(M, "轉帳帳戶", o.transferAccount, 20, false);
+        } else if ("LINE Pay".equals(o.method) && o.transferAccount != null && o.transferAccount.length() > 0) {
+            x.kvAt(M, "交易編號", o.transferAccount, 20, false);
+        }
+        if (o.cashier.length() > 0) x.kvAt(M, "攤位人員", o.cashier, 20, false);
+        if (o.note.length() > 0) x.wrap("備註：" + o.note, 20);
+        x.dash();
+        if (footer != null && footer.length() > 0) x.wrapCenter(footer, 18);
+        if (o.voided) {
+            x.y += 8;
+            x.box("作　廢", 44);
+            if (o.voidReason.length() > 0) x.center("原因：" + o.voidReason, 20, false);
+            if (o.voidBy != null && o.voidBy.length() > 0) x.center("作廢人員：" + o.voidBy, 18, false);
+        }
+        x.y += 4;
+    }
+
     /**
      * headOut[0] 收到「收據頭」高度：Logo／標題／聯別，與訂單內容無關（單號以上）。
      * B1 BLE 直連可在結帳前先把這段送進 B1 暫存（ESC h），結帳後只送其下的本體。
      */
     public static Bitmap render(Db.Order o, String copyLabel, String title, String footer, Bitmap logo, boolean testWatermark, int density, int[] headOut) {
-        int footerLines = (footer != null && footer.length() > 0) ? (footer.split("\n").length + 2) : 1;
-        int estH = Math.max(1200, Math.min(16000, o.lines.size() * 84 + footerLines * 32 + 760));
-        ReceiptRenderer x = new ReceiptRenderer(estH);
-        Bitmap out = null;
+        final int MAX_ORDER_H = 16000;
+        // 兩階段零複製渲染：精確量測高度，絕不截斷長頁尾／長備註／作廢章，亦無雙份 Bitmap 記憶體峰值
+        ReceiptRenderer m = new ReceiptRenderer(0, true);
+        drawOrder(m, o, copyLabel, title, footer, logo, headOut);
+        int exactH = Math.max(1, Math.min(m.y, MAX_ORDER_H));
+
+        ReceiptRenderer x = new ReceiptRenderer(exactH, false);
         try {
-            x.y = 0;
-            if (logo != null) {
-                x.c.drawBitmap(logo, (W - logo.getWidth()) / 2f, x.y, null);
-                x.y += logo.getHeight() + 6;
-            } else if (title != null && title.length() > 0) {
-                x.center(title, 26, true);
-                x.y += 4;
-            }
-            x.center("紀念品購買明細", 32, true);
-            if (copyLabel != null && copyLabel.length() > 0) x.center("（" + copyLabel + "）", 20, false);
-            x.y += 4;
-            if (headOut != null) headOut[0] = x.y;
-            x.kv("單號", o.no, 22, true);
-            x.kv("時間", new SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.TAIWAN).format(new Date(o.ts)), 20, false);
-            x.dash();
-
-            String lastCat = null;
-            int totalQty = 0;
-            for (Db.Line l : o.lines) {
-                totalQty += l.qty;
-                if (l.cat.length() > 0 && !l.cat.equals(lastCat)) {
-                    if (lastCat != null) x.y += 6;
-                    x.leftAt(M, "【" + l.cat + "】", 19, true);
-                    x.y += 2;
-                }
-                lastCat = l.cat;
-                int itemX = l.cat.length() > 0 ? INDENT : M;
-                x.kvAt(itemX, l.name, "$" + fmt(l.amount()), 23, false);
-                if (l.qty != 1) {
-                    x.y -= 2;
-                    x.leftAt(itemX, "$" + fmt(l.price) + " × " + l.qty, 19, false);
-                }
-                x.y += 3;
-            }
-
-            x.solid();
-            if (o.discount > 0 || (o.couponCode != null && o.couponCode.length() > 0)) {
-                x.kvAt(M, "小計（共 " + totalQty + " 件）", "$" + fmt(o.subtotal), 21, false);
-                String dLbl = (o.couponCode != null && o.couponCode.length() > 0)
-                        ? ("折扣碼 " + o.couponCode)
-                        : "折扣優惠";
-                x.kvAt(M, dLbl, "-$" + fmt(o.discount), 21, false);
-            } else {
-                x.kvAt(M, "商品件數", "共 " + totalQty + " 件", 20, false);
-            }
-            x.kvFit("合計", "NT$ " + fmt(o.total), 32, 22, true);
-            x.kvAt(M, "付款方式", o.method, 22, false);
-            if ("現金".equals(o.method) && o.paid > 0) {
-                x.kvAt(M, "實收金額", "$" + fmt(o.paid), 21, false);
-                x.kvAt(M, "找零", "$" + fmt(o.changeAmt), 23, true);
-            } else if ("轉帳".equals(o.method) && o.transferAccount != null && o.transferAccount.length() > 0) {
-                x.kvAt(M, "轉帳帳戶", o.transferAccount, 20, false);
-            } else if ("LINE Pay".equals(o.method) && o.transferAccount != null && o.transferAccount.length() > 0) {
-                x.kvAt(M, "交易編號", o.transferAccount, 20, false);
-            }
-            if (o.cashier.length() > 0) x.kvAt(M, "攤位人員", o.cashier, 20, false);
-            if (o.note.length() > 0) x.wrap("備註：" + o.note, 20);
-            x.dash();
-            if (footer != null && footer.length() > 0) x.wrapCenter(footer, 18);
-            if (o.voided) {
-                x.y += 8;
-                x.box("作　廢", 44);
-                if (o.voidReason.length() > 0) x.center("原因：" + o.voidReason, 20, false);
-                if (o.voidBy != null && o.voidBy.length() > 0) x.center("作廢人員：" + o.voidBy, 18, false);
-            }
-            x.y += 4;
-            int outH = Math.max(1, Math.min(x.y, x.bmp.getHeight()));
-            out = Bitmap.createBitmap(x.bmp, 0, 0, W, outH);
-            applyInkDensity(out, density);
-            if (testWatermark) applyWatermark(out, "測試");
-            return out;
-        } finally {
-            if (x.bmp != out && !x.bmp.isRecycled()) x.bmp.recycle();
+            drawOrder(x, o, copyLabel, title, footer, logo, headOut);
+            applyInkDensity(x.bmp, density);
+            if (testWatermark) applyWatermark(x.bmp, "測試");
+            return x.bmp;
+        } catch (Throwable e) {
+            if (x.bmp != null && !x.bmp.isRecycled()) x.bmp.recycle();
+            throw e;
         }
     }
 
@@ -194,7 +200,7 @@ public class ReceiptRenderer {
             applyInkDensity(x.bmp, density);
             if (testWatermark) applyWatermark(x.bmp, "測試");
             return x.bmp;
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             if (x.bmp != null && !x.bmp.isRecycled()) x.bmp.recycle();
             throw e;
         }

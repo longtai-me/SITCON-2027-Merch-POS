@@ -102,6 +102,21 @@ public class WebServer {
     private final Map<String, FailBucket> pinFailures = new LinkedHashMap<String, FailBucket>();
     private final Set<String> pinAuthInFlight = new HashSet<String>();
     private final Semaphore pinAuthSlots = new Semaphore(2, true);
+    private final Semaphore rasterRenderLock = new Semaphore(1, true);
+    private final Object auditThrottleLock = new Object();
+    private final Map<String, Long> auditThrottleMap = new LinkedHashMap<String, Long>();
+
+    private void auditThrottled(String actor, String source, String action, String detail) {
+        long now = System.currentTimeMillis();
+        String key = action + "|" + source;
+        synchronized (auditThrottleLock) {
+            Long prev = auditThrottleMap.get(key);
+            if (prev != null && now - prev.longValue() < 15000L) return;
+            if (auditThrottleMap.size() > 128) auditThrottleMap.clear();
+            auditThrottleMap.put(key, now);
+        }
+        core.audit(actor, source, action, detail);
+    }
 
     private final Object extRateLock = new Object();
     private final Map<String, FailBucket> extAuthFailures = new LinkedHashMap<String, FailBucket>();
@@ -1023,31 +1038,64 @@ public class WebServer {
                 String fallback = o.voided ? "作廢單" : "收執聯";
                 String label = AppCore.normalizeReceiptLabel(req.query.get("label"), fallback);
                 String f = AppCore.isStubLabel(label) ? "" : core.footer();
-                int[] head = new int[1];
-                sendEscPos(out, req, ReceiptRenderer.render(o, label, AppCore.ORG, f, core.logoBw, core.testWatermarkEnabled(), core.printer.getDensity(), head), head[0]);
+                boolean acquired = false;
+                try {
+                    acquired = rasterRenderLock.tryAcquire(12, TimeUnit.SECONDS);
+                    if (!acquired) { sendJson(out, 503, errJson("主機點陣算圖忙碌中，請稍候重試")); return; }
+                    int[] head = new int[1];
+                    sendEscPos(out, req, ReceiptRenderer.render(o, label, AppCore.ORG, f, core.logoBw, core.testWatermarkEnabled(), core.printer.getDensity(), head), head[0]);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    sendJson(out, 503, errJson("點陣算圖已中止"));
+                } finally {
+                    if (acquired) rasterRenderLock.release();
+                }
                 return;
             }
             if ("GET".equals(req.method) && "/api/printer/test-escpos".equals(req.path)) {
                 String label = AppCore.normalizeReceiptLabel(req.query.get("label"), "收執聯");
                 Db.Order o = buildTestOrder(session.name);
-                core.audit(session.name, req.clientIp, "PRINTER_TEST_LOCAL", label);
-                int[] head = new int[1];
-                sendEscPos(out, req, ReceiptRenderer.render(o, label, AppCore.ORG, AppCore.isStubLabel(label) ? "" : core.footer(),
-                        core.logoBw, core.testWatermarkEnabled(), core.printer.getDensity(), head), head[0]);
+                auditThrottled(session.name, req.clientIp, "PRINTER_TEST_LOCAL", label);
+                boolean acquired = false;
+                try {
+                    acquired = rasterRenderLock.tryAcquire(12, TimeUnit.SECONDS);
+                    if (!acquired) { sendJson(out, 503, errJson("主機點陣算圖忙碌中，請稍候重試")); return; }
+                    int[] head = new int[1];
+                    sendEscPos(out, req, ReceiptRenderer.render(o, label, AppCore.ORG, AppCore.isStubLabel(label) ? "" : core.footer(),
+                            core.logoBw, core.testWatermarkEnabled(), core.printer.getDensity(), head), head[0]);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    sendJson(out, 503, errJson("點陣算圖已中止"));
+                } finally {
+                    if (acquired) rasterRenderLock.release();
+                }
                 return;
             }
             // B1 BLE 直連：結帳前先送進 B1 暫存的收據頭（Logo／標題／聯別）。測試浮水印會跨過頭尾分界，此時不提供（204）。
             if ("GET".equals(req.method) && "/api/printer/escpos-head".equals(req.path)) {
                 String label = AppCore.normalizeReceiptLabel(req.query.get("label"), "收執聯");
                 if (core.testWatermarkEnabled()) { sendBytes(out, 204, "No Content", "application/octet-stream", new byte[0], null); return; }
-                int[] head = new int[1];
-                Bitmap bmp = ReceiptRenderer.render(buildTestOrder(session.name), label, AppCore.ORG, "", core.logoBw, false, core.printer.getDensity(), head);
+                boolean acquired = false;
                 byte[] rows;
-                try { rows = EscPosRaster.packRows(bmp); } finally { bmp.recycle(); }
+                int headRows;
+                try {
+                    acquired = rasterRenderLock.tryAcquire(10, TimeUnit.SECONDS);
+                    if (!acquired) { sendJson(out, 503, errJson("主機點陣算圖忙碌中")); return; }
+                    int[] head = new int[1];
+                    Bitmap bmp = ReceiptRenderer.render(buildTestOrder(session.name), label, AppCore.ORG, "", core.logoBw, false, core.printer.getDensity(), head);
+                    headRows = head[0];
+                    try { rows = EscPosRaster.packRows(bmp); } finally { bmp.recycle(); }
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    sendJson(out, 503, errJson("點陣算圖已中止"));
+                    return;
+                } finally {
+                    if (acquired) rasterRenderLock.release();
+                }
                 Map<String, String> hdr = new HashMap<String, String>();
-                hdr.put("X-B1-Head", EscPosRaster.headHash(rows, head[0]));
+                hdr.put("X-B1-Head", EscPosRaster.headHash(rows, headRows));
                 sendBytes(out, 200, "OK", "application/octet-stream",
-                        EscPosRaster.encodeRowsForBle(rows, 0, head[0], EscPosRaster.PART_HEAD, "1".equals(req.query.get("z"))), hdr);
+                        EscPosRaster.encodeRowsForBle(rows, 0, headRows, EscPosRaster.PART_HEAD, "1".equals(req.query.get("z"))), hdr);
                 return;
             }
 
@@ -1179,18 +1227,30 @@ public class WebServer {
                 int countedCash = j.has("countedCash") && !j.isNull("countedCash") ? j.optInt("countedCash", -1) : -1;
                 // 收銀端 BLE 直連 B1：不在主機列印，改回傳分段的 ESC/POS（每段 ≤ 600 列，B1 的列緩衝放得下，逐段印完再送下一段）
                 if (j.optBoolean("escpos", false)) {
-                    AppCore.Report rep = core.buildShiftReport(shiftFilter, terminalFilter);
-                    Bitmap bmp = core.renderReport(rep, session.name, openFloat, countedCash);
+                    boolean acquired = false;
                     byte[] rows;
                     int h;
-                    try { rows = EscPosRaster.packRows(bmp); h = bmp.getHeight(); } finally { bmp.recycle(); }
+                    AppCore.Report rep;
+                    try {
+                        acquired = rasterRenderLock.tryAcquire(15, TimeUnit.SECONDS);
+                        if (!acquired) { sendJson(out, 503, errJson("主機報表算圖忙碌中，請稍候重試")); return; }
+                        rep = core.buildShiftReport(shiftFilter, terminalFilter);
+                        Bitmap bmp = core.renderReport(rep, session.name, openFloat, countedCash);
+                        try { rows = EscPosRaster.packRows(bmp); h = bmp.getHeight(); } finally { bmp.recycle(); }
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        sendJson(out, 503, errJson("報表算圖已中止"));
+                        return;
+                    } finally {
+                        if (acquired) rasterRenderLock.release();
+                    }
                     boolean z = j.optBoolean("z", false);
                     JSONArray chunks = new JSONArray();
                     for (int[] c : EscPosRaster.splitForB1(rows, h)) {
                         chunks.put(android.util.Base64.encodeToString(
                                 EscPosRaster.encodeRowsForBle(rows, c[0], c[1], EscPosRaster.PART_FULL, z), android.util.Base64.NO_WRAP));
                     }
-                    core.audit(session.name, req.clientIp, "REPORT_PRINT_LOCAL", rep.title + "（" + chunks.length() + " 段）");
+                    auditThrottled(session.name, req.clientIp, "REPORT_PRINT_LOCAL", rep.title + "（" + chunks.length() + " 段）");
                     sendJson(out, 200, new JSONObject().put("ok", true)
                             .put("message", rep.title + "已列印")
                             .put("currentShift", core.currentShift())
@@ -1304,12 +1364,15 @@ public class WebServer {
                 JSONObject j = bodyJson(req, in, sock, MAX_BODY_BYTES);
                 try {
                     String dev = core.printer.testB1Beep(j.optString("printerTarget", ""));
-                    core.audit(session.name, req.clientIp, "PRINTER_TEST_BEEP", dev);
+                    auditThrottled(session.name, req.clientIp, "PRINTER_TEST_BEEP", dev);
                     sendJson(out, 200, new JSONObject().put("ok", true)
                             .put("message", "已讓 " + dev + " 響一聲（沒聽到請確認 B1 為新版 receipt 韌體）"));
                 } catch (Exception e) {
                     Log.w(TAG, "Test beep failed: " + e.getMessage());
-                    sendJson(out, 400, errJson(e.getMessage() != null ? e.getMessage() : "測試蜂鳴器失敗"));
+                    String m = e.getMessage();
+                    String safeMsg = (m != null && (m.contains("B1") || m.contains("不出單") || m.contains("內建") || m.contains("未回應") || m.contains("尚未")))
+                            ? m : "測試蜂鳴器失敗，請檢查藍牙連線";
+                    sendJson(out, 400, errJson(safeMsg));
                 }
                 return;
             }

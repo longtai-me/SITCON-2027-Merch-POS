@@ -148,6 +148,15 @@ public final class EscPosRaster {
             out.add(new int[] {y0, end});
             y0 = end;
         }
+        while (out.size() > 1) {
+            int[] last = out.get(out.size() - 1);
+            boolean allBlank = true;
+            for (int r = last[0]; r < last[1]; r++) {
+                if (!isBlank(rows, r)) { allBlank = false; break; }
+            }
+            if (allBlank) out.remove(out.size() - 1);
+            else break;
+        }
         return out;
     }
 
@@ -225,6 +234,10 @@ public final class EscPosRaster {
             k = e;
         }
         int plen = zb.size();
+        if (5 + plen >= 8 + n) {
+            writeBand(bo, rows, y0, bh);
+            return;
+        }
         bo.write(0x1D); bo.write('('); bo.write('Z'); bo.write(plen & 0xFF); bo.write((plen >> 8) & 0xFF);
         bo.write(zb.toByteArray(), 0, plen);
     }

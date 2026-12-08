@@ -57,6 +57,8 @@ final class B1BleNfcReader: NSObject {
     private(set) var isPrinting = false
     private var writeWaiter: CheckedContinuation<Void, Error>?
     private var readyWaiter: CheckedContinuation<Void, Error>?
+    private var pollResumeBlockUntil: Date = .distantPast
+    private var pollResumeTask: Task<Void, Never>?
     /// Density already sent on this BLE connection (B1 keeps it until power-off); resent after reconnect.
     private var sentDensity: Int?
     private var statusWaiter: CheckedContinuation<UInt8?, Never>?
@@ -190,6 +192,7 @@ final class B1BleNfcReader: NSObject {
             return
         }
         if let existing = activePeripheral {
+            failPrintWaiters(B1BlePrintError.notConnected)
             c.cancelPeripheralConnection(existing)
             activePeripheral = nil
             txRxChar = nil
@@ -269,11 +272,12 @@ final class B1BleNfcReader: NSObject {
         onStateChanged?()
     }
 
-    var isLinkReady: Bool { activePeripheral?.state == .connected && txRxChar != nil }
+    var isLinkReady: Bool { activePeripheral?.state == .connected && txRxChar?.isNotifying == true }
 
     private func syncPollingState() {
         let ready = isLinkReady
-        let wantPoll = ready && autoListenEnabled && shouldListenNow && !isPrinting
+        let cooledDown = Date() >= pollResumeBlockUntil
+        let wantPoll = ready && autoListenEnabled && shouldListenNow && !isPrinting && cooledDown
         if wantPoll && !isPollingBadge {
             rxBuffer.removeAll()
             isPollingBadge = true
@@ -289,6 +293,18 @@ final class B1BleNfcReader: NSObject {
         } else if !wantPoll && isPollingBadge {
             stopPollingInternal()
             onStateChanged?()
+        }
+    }
+
+    /// After an aborted raster write on a still-open BLE link, pause 420 ms badge polling for 1.8 s so the B1
+    /// crosses its 1.5 s STALE_STATE_MS timeout and drops back to ST_TEXT instead of eating poll packets as raster.
+    private func delayPollAfterMidPrintAbort() {
+        pollResumeBlockUntil = Date().addingTimeInterval(1.8)
+        pollResumeTask?.cancel()
+        pollResumeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_850_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.syncPollingState()
         }
     }
 
@@ -349,11 +365,18 @@ final class B1BleNfcReader: NSObject {
             held = r == 0x31
         }
         let wasArmed = armedHead != nil
-        armedHead = nil
-        var (payload, isBody) = try await fetchTask.value
-        if (isBody && !(held && armed != nil)) || (askZ && fastFirmware != true) {
-            (payload, isBody) = try await fetch(fastFirmware == true, nil)   // head lost / old firmware: whole receipt
+        var payload: Data
+        var isBody: Bool
+        do {
+            (payload, isBody) = try await fetchTask.value
+            if (isBody && !(held && armed != nil)) || (askZ && fastFirmware != true) {
+                (payload, isBody) = try await fetch(fastFirmware == true, nil)   // head lost / old firmware: whole receipt
+            }
+        } catch {
+            if held || wasArmed { headMustDrop = true }
+            throw error
         }
+        armedHead = nil
         if held && !isBody || headMustDrop || (wasArmed && !held && fastFirmware == true) {
             _ = await queryReply(Data([0x1B, 0x68, 0x00]), timeout: 1.0)  // drop a head we will not use
             headMustDrop = false
@@ -365,7 +388,12 @@ final class B1BleNfcReader: NSObject {
             sentDensity = d
         }
         let total = max(1, payload.count)
-        try await sendPaced(payload) { [weak self] done in self?.onPrintProgress?(Double(done) / Double(total)) }
+        do {
+            try await sendPaced(payload) { [weak self] done in self?.onPrintProgress?(Double(done) / Double(total)) }
+        } catch {
+            if isLinkReady { delayPollAfterMidPrintAbort() }
+            throw error
+        }
         if beep {
             try await writeAll(Data([0x1B, 0x42, 0x01, 0x01]))
             _ = await queryStatus(1, timeout: 2.0)
@@ -387,7 +415,8 @@ final class B1BleNfcReader: NSObject {
             sent += seg.count
             if sinceAck >= Self.ackEveryBytes || i == segs.count - 1 {
                 sinceAck = 0
-                guard await queryStatus(1, timeout: 6.0) != nil else { throw B1BlePrintError.noReply }
+                guard let st = await queryStatus(1, timeout: 6.0) else { throw B1BlePrintError.noReply }
+                if (st & 0x93) == 0x12 && (st & 0x08) != 0 { throw B1BlePrintError.offline }
                 progress?(sent)
             }
         }
@@ -423,18 +452,34 @@ final class B1BleNfcReader: NSObject {
         }
         let total = max(1, chunks.reduce(0) { $0 + $1.count })
         var before = 0
-        for (i, chunk) in chunks.enumerated() {
-            if i > 0 {
-                try await waitUntilIdle(afterRows: chunk.count / 16)
-                // Continuation (firmware ≥ report-chunk build): backfeed over the gap the last chunk's tear feed left.
-                // Older fast firmware just answers '0'.
-                if fastFirmware == true {
-                    _ = await queryReply(Data([0x1B, 0x68, Self.contBackfeedDots]), timeout: 1.0)
+        var sentContBackfeed = false
+        do {
+            for (i, chunk) in chunks.enumerated() {
+                if i > 0 {
+                    try await waitUntilIdle(afterRows: chunks[i - 1].count / 16)
+                    // Continuation (firmware ≥ report-chunk build): backfeed over the gap the last chunk's tear feed left.
+                    // Older fast firmware just answers '0'.
+                    if fastFirmware == true {
+                        _ = await queryReply(Data([0x1B, 0x68, Self.contBackfeedDots]), timeout: 1.0)
+                        sentContBackfeed = true
+                    }
                 }
+                let base = before
+                try await sendPaced(chunk) { [weak self] done in self?.onPrintProgress?(Double(base + done) / Double(total)) }
+                before += chunk.count
             }
-            let base = before
-            try await sendPaced(chunk) { [weak self] done in self?.onPrintProgress?(Double(base + done) / Double(total)) }
-            before += chunk.count
+            // Clear cont_extra on current firmware so a later SPP/USB or fast receipt does not inherit 118-dot backfeed.
+            if sentContBackfeed && fastFirmware == true && isLinkReady {
+                _ = await queryReply(Data([0x1B, 0x68, 0x00]), timeout: 0.8)
+            }
+        } catch {
+            if isLinkReady {
+                if sentContBackfeed && fastFirmware == true {
+                    _ = await queryReply(Data([0x1B, 0x68, 0x00]), timeout: 0.8)
+                }
+                delayPollAfterMidPrintAbort()
+            }
+            throw error
         }
     }
 
@@ -550,14 +595,29 @@ final class B1BleNfcReader: NSObject {
             let n = min(chunk, data.count - off)
             let part = data.subdata(in: off..<(off + n))
             if useFast {
-                // Never drop a packet: wait until CoreBluetooth can take another write-without-response.
+                // Never drop a packet: wait until CoreBluetooth can take another write-without-response (bounded timeout).
                 while !p.canSendWriteWithoutResponse {
+                    guard p.state == .connected else { throw B1BlePrintError.notConnected }
+                    let timer = Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 6_000_000_000)
+                        guard !Task.isCancelled, let self, let w = self.readyWaiter else { return }
+                        self.readyWaiter = nil
+                        w.resume(throwing: B1BlePrintError.noReply)
+                    }
+                    defer { timer.cancel() }
                     try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
                         readyWaiter = c
                     }
                 }
                 p.writeValue(part, for: ch, type: .withoutResponse)
             } else {
+                let timer = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 6_000_000_000)
+                    guard !Task.isCancelled, let self, let w = self.writeWaiter else { return }
+                    self.writeWaiter = nil
+                    w.resume(throwing: B1BlePrintError.noReply)
+                }
+                defer { timer.cancel() }
                 try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
                     writeWaiter = c
                     p.writeValue(part, for: ch, type: .withResponse)
@@ -691,8 +751,11 @@ extension B1BleNfcReader: CBCentralManagerDelegate {
                     self.startDiscovery()
                 }
             } else {
+                self.failPrintWaiters(B1BlePrintError.notConnected)
                 self.stopPollingInternal()
                 self.stopDiscovery()
+                self.activePeripheral = nil
+                self.txRxChar = nil
                 self.connectedName = nil
                 self.onStateChanged?()
             }
@@ -825,6 +888,7 @@ extension B1BleNfcReader: CBPeripheralDelegate {
         Task { @MainActor [weak self] in
             guard let self, self.activePeripheral?.identifier == id else { return }
             self.syncPollingState()
+            self.onStateChanged?()
             self.onLinkReady?()
         }
     }

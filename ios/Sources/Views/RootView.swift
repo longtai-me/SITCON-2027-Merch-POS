@@ -32,11 +32,15 @@ extension View {
     /// ScrollView fades its content to white above the tab bar, hiding the gaps between cards.
     @ViewBuilder
     func softScrollEdges() -> some View {
+        #if compiler(>=6.2)
         if #available(iOS 26, *) {
             scrollEdgeEffectHidden(true, for: .bottom)
         } else {
             self
         }
+        #else
+        self
+        #endif
     }
 }
 
@@ -225,7 +229,7 @@ struct POSHeaderBar: View {
                     .lineLimit(1)
                 Image(systemName: "printer.fill")
                     .font(.caption2)
-                    .foregroundStyle((store.info?.printer?.connected ?? false) ? Color.accentColor : Color.orange)
+                    .foregroundStyle((store.usesLocalBle ? (store.b1NfcConnectedName != nil) : (store.info?.printer?.connected ?? false)) ? Color.accentColor : Color.orange)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -246,7 +250,12 @@ struct PrintProgressBanner: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Image(systemName: "printer.fill")
+                if activity.fraction == nil {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "printer.fill")
+                }
                 Text("正在列印\(activity.label)…")
                     .lineLimit(1)
                 Spacer(minLength: 4)
@@ -260,9 +269,6 @@ struct PrintProgressBanner: View {
             if let f = activity.fraction {
                 ProgressView(value: f)
                     .animation(.easeOut(duration: 0.2), value: f)
-            } else {
-                ProgressView()
-                    .progressViewStyle(.linear)
             }
         }
         .padding(.horizontal, 14)

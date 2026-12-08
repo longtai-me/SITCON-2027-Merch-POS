@@ -1093,6 +1093,11 @@ final class POSStore: ObservableObject {
                 self.isCoreNfcScanning = false
                 self.syncB1NfcListenContext()
                 self.showToast(errMsg, isError: true)
+            },
+            onCancel: { [weak self] in
+                guard let self else { return }
+                self.isCoreNfcScanning = false
+                self.syncB1NfcListenContext()
             }
         )
     }
@@ -1223,18 +1228,25 @@ final class POSStore: ObservableObject {
                 msg += "，存根聯警告：\(serr)"
             } else if res.stubAutoPrinted == true {
                 msg += "，已分機印出收執聯＋存根聯"
-            } else if let fnote = res.failoverNote, !fnote.isEmpty {
+            } else if !usesLocalBle, let fnote = res.failoverNote, !fnote.isEmpty {
                 msg += fnote
             }
             showToast(msg, isError: hasWarn)
             clearCart()
             syncDataVersion &+= 1
             let localBle = usesLocalBle && res.deduplicated != true
+            let wantLocalStub = localBle && info?.stub == true
             if localBle {
                 let oid = order.id
-                Task { @MainActor [weak self] in _ = await self?.printOrderViaLocalBle(id: oid, label: "收執聯") }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let ok = await self.printOrderViaLocalBle(id: oid, label: "收執聯")
+                    if ok && wantLocalStub {
+                        self.pendingStubOrder = order
+                    }
+                }
             }
-            if res.stub == true || (localBle && info?.stub == true) {
+            if res.stub == true {
                 // Delay presenting stub sheet until any active mobile cart sheet finishes dismissing
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 380_000_000)
@@ -1495,7 +1507,10 @@ final class POSStore: ObservableObject {
     }
 
     func runTestBeep() async {
+        guard !isPrintBusy else { return }
         if usesLocalBle {
+            beginPrint("蜂鳴測試")
+            defer { endPrint() }
             guard await ensureLocalBleLink() else { return }
             do {
                 try await b1NfcReader.testBeep()

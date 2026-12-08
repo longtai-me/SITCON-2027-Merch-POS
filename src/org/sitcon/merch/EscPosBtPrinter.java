@@ -139,6 +139,7 @@ public class EscPosBtPrinter {
     private void closeActiveQuiet() {
         synchronized (closeLock) {
             connected = false;
+            sentDensity = -1;
             InputStream i = this.in; this.in = null;
             OutputStream o = this.out; this.out = null;
             BluetoothSocket s = this.socket; this.socket = null;
@@ -396,10 +397,40 @@ public class EscPosBtPrinter {
         return B1Protocol.isB1Name(deviceName);
     }
 
-    /** 透過 B1 原生封包設定硬體熱感頭濃度（1..5），必須在 ESC @ 之前單獨傳送。 */
+    private volatile int sentDensity = -1;
+
+    private int queryEscPosByte(byte[] cmd, long timeoutMs) throws IOException {
+        drainInput();
+        out.write(cmd);
+        out.flush();
+        byte[] r = readReply(timeoutMs);
+        return r.length > 0 ? (r[0] & 0xFF) : -1;
+    }
+
+    private void waitUntilB1Idle(boolean fastFw, int prevRows) throws IOException {
+        if (!fastFw) {
+            sleepQuiet(2500L + Math.max(0, prevRows) * 4L);
+            return;
+        }
+        long deadline = System.currentTimeMillis() + 60000L;
+        while (System.currentTimeMillis() < deadline) {
+            sleepQuiet(400L);
+            if (!isConnected()) throw new IOException("藍牙已斷線");
+            int r = queryEscPosByte(new byte[]{0x1B, 0x68, 0x01}, 1000L);
+            if (r == 0x31) {
+                queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 1000L);
+                return;
+            }
+        }
+        throw new IOException("B1 一直沒有印完上一段");
+    }
+
+    /** 透過 B1 原生封包設定硬體熱感頭濃度（1..5），必須在 ESC @ 之前單獨傳送；同連線快取避免重複等 210ms。 */
     private void sendB1HardwareDensity(int density) {
         if (!isConnected() || !isNiimbotB1()) return;
-        byte[] pkt = B1Protocol.densityFrame(density);
+        int d = Math.max(1, Math.min(5, density));
+        if (sentDensity == d) return;
+        byte[] pkt = B1Protocol.densityFrame(d);
         try {
             drainInput();
             out.write(pkt);
@@ -408,6 +439,7 @@ public class EscPosBtPrinter {
             readReply(180);
             sleepQuiet(30);
             drainInput();
+            sentDensity = d;
         } catch (Exception e) {
             Log.w(TAG, "B1 SetDensity ignored: " + e.getMessage());
         }
@@ -444,6 +476,39 @@ public class EscPosBtPrinter {
                             wasAlreadyConnected = true;
                         }
                         sendB1HardwareDensity(density);
+                        if (isNiimbotB1() && bmp != null && bmp.getHeight() > EscPosRaster.B1_JOB_ROWS) {
+                            byte[] rows = EscPosRaster.packRows(bmp);
+                            List<int[]> segs = EscPosRaster.splitForB1(rows, bmp.getHeight());
+                            if (segs.size() > 1) {
+                                int h0 = queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 800L);
+                                boolean fastFw = (h0 >= 0);
+                                boolean sentCont = false;
+                                try {
+                                    for (int si = 0; si < segs.size(); si++) {
+                                        if (si > 0) {
+                                            int prevRows = segs.get(si - 1)[1] - segs.get(si - 1)[0];
+                                            waitUntilB1Idle(fastFw, prevRows);
+                                            if (fastFw) {
+                                                queryEscPosByte(new byte[]{0x1B, 0x68, (byte) 118}, 1000L);
+                                                sentCont = true;
+                                            }
+                                        }
+                                        byte[] chunk = EscPosRaster.encodeRowsForBle(rows, segs.get(si)[0], segs.get(si)[1], EscPosRaster.PART_FULL, false);
+                                        byte[] tail = (si == segs.size() - 1 && b1Beep) ? B1Protocol.escBeepOnce() : null;
+                                        sendEscPosPayload(chunk, tail, cb);
+                                    }
+                                    if (sentCont && fastFw && isConnected()) {
+                                        queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 800L);
+                                    }
+                                } catch (IOException se) {
+                                    if (sentCont && fastFw && isConnected()) {
+                                        try { queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 600L); } catch (Exception ignored) {}
+                                    }
+                                    throw se;
+                                }
+                                return;
+                            }
+                        }
                         sendEscPosPayload(payload, (b1Beep && isNiimbotB1()) ? B1Protocol.escBeepOnce() : null, cb);
                         return;
                     } catch (IOException e) {
@@ -479,22 +544,35 @@ public class EscPosBtPrinter {
     public void testB1Beep(String savedAddress, StatusListener cb) throws IOException {
         synchronized (ioLock) {
             printing = true;
+            IOException firstErr = null;
             try {
                 String wantAddr = savedAddress == null ? "" : savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
-                boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
-                if (!isConnected() || addrMismatch) connect(savedAddress, cb);
-                if (!isNiimbotB1()) {
-                    throw new IOException("「" + deviceName + "」不是 NIIMBOT B1，無法控制蜂鳴器");
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    boolean wasAlreadyConnected = false;
+                    try {
+                        boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
+                        if (!isConnected() || addrMismatch) connect(savedAddress, cb);
+                        else wasAlreadyConnected = true;
+                        if (!isNiimbotB1()) {
+                            throw new IOException("「" + deviceName + "」不是 NIIMBOT B1，無法控制蜂鳴器");
+                        }
+                        drainInput();
+                        out.write(B1Protocol.escBeepOnce());
+                        out.flush();
+                        if (queryDleEot(1, 1500).length == 0) {
+                            throw new IOException("已送出蜂鳴指令，但 B1 未回應狀態查詢");
+                        }
+                        return;
+                    } catch (IOException e) {
+                        firstErr = e;
+                        closeActiveQuiet();
+                        if (!wasAlreadyConnected || (e.getMessage() != null && e.getMessage().contains("不是 NIIMBOT B1"))) {
+                            throw e;
+                        }
+                        if (attempt == 0) sleepQuiet(150);
+                    }
                 }
-                drainInput();
-                out.write(B1Protocol.escBeepOnce());
-                out.flush();
-                if (queryDleEot(1, 1500).length == 0) {
-                    throw new IOException("已送出蜂鳴指令，但 B1 未回應狀態查詢");
-                }
-            } catch (IOException e) {
-                closeActiveQuiet();
-                throw e;
+                throw firstErr != null ? firstErr : new IOException("測試蜂鳴器失敗");
             } finally {
                 printing = false;
                 if (pendingDisconnect) {

@@ -66,13 +66,16 @@ public class LocalBtPrinter {
                     return t;
                 }
             });
+    private final Object closeLock = new Object();
     private volatile BluetoothSocket socket;
     private volatile BluetoothSocket connectingSocket;
     private volatile InputStream in;
     private volatile OutputStream out;
     private volatile boolean connected;
     private volatile boolean printing;
+    private volatile boolean polling;
     private volatile boolean pendingDisconnect;
+    private volatile int sentDensity = -1;
     private volatile String deviceName = "";
     private volatile String deviceAddr = "";
 
@@ -122,21 +125,24 @@ public class LocalBtPrinter {
     }
 
     private void closeActiveStreams() {
-        connected = false;
-        InputStream i = this.in; this.in = null;
-        OutputStream o = this.out; this.out = null;
-        BluetoothSocket s = this.socket; this.socket = null;
-        if (i != null) { try { i.close(); } catch (Exception ignored) {} }
-        if (o != null) { try { o.close(); } catch (Exception ignored) {} }
-        if (s != null) { try { s.close(); } catch (Exception ignored) {} }
+        synchronized (closeLock) {
+            connected = false;
+            sentDensity = -1;
+            InputStream i = this.in; this.in = null;
+            OutputStream o = this.out; this.out = null;
+            BluetoothSocket s = this.socket; this.socket = null;
+            if (i != null) { try { i.close(); } catch (Exception ignored) {} }
+            if (o != null) { try { o.close(); } catch (Exception ignored) {} }
+            if (s != null) { try { s.close(); } catch (Exception ignored) {} }
+        }
     }
 
-    /** 溫和中斷連線：立即中止尚未完成的 connect()；若正在印出收據，則待本張收據送完後自動斷線，避免截斷紙張且不阻塞 UI。 */
+    /** 溫和中斷連線：立即中止尚未完成的 connect()；若正在印出收據或讀卡，待完成後自動斷線，避免截斷紙張或 NPE。 */
     public void disconnect() {
         pendingDisconnect = true;
         BluetoothSocket cs = this.connectingSocket;
         if (cs != null) closeQuiet(cs);
-        if (!printing) {
+        if (!printing && !polling) {
             closeActiveStreams();
         }
     }
@@ -259,24 +265,26 @@ public class LocalBtPrinter {
     }
 
     private void drainInput() {
-        if (in == null) return;
+        InputStream is = this.in;
+        if (is == null) return;
         try {
             byte[] tmp = new byte[64];
-            while (in.available() > 0) {
-                if (in.read(tmp, 0, Math.min(tmp.length, in.available())) <= 0) break;
+            while (is.available() > 0) {
+                if (is.read(tmp, 0, Math.min(tmp.length, is.available())) <= 0) break;
             }
         } catch (Exception ignored) {}
     }
 
     private byte[] readReply(long timeoutMs) throws IOException {
-        if (in == null) return new byte[0];
+        InputStream is = this.in;
+        if (is == null) return new byte[0];
         long deadline = System.currentTimeMillis() + timeoutMs;
         byte[] tmp = new byte[64];
         while (System.currentTimeMillis() < deadline) {
             if (!connected) throw new IOException("本機藍牙已斷線");
-            int avail = in.available();
+            int avail = is.available();
             if (avail > 0) {
-                int n = in.read(tmp, 0, Math.min(tmp.length, avail));
+                int n = is.read(tmp, 0, Math.min(tmp.length, avail));
                 if (n > 0) {
                     byte[] res = new byte[n];
                     System.arraycopy(tmp, 0, res, 0, n);
@@ -297,15 +305,18 @@ public class LocalBtPrinter {
      * @return 讀卡結果；對象不是 B1 或逾時沒有回覆時為 null。連不上時拋出 IOException。
      */
     public synchronized B1Protocol.NfcReading pollB1Badge(String savedAddress) throws IOException {
-        String wantAddr = savedAddress == null ? "" : savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
-        boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
-        if (!isConnected() || addrMismatch) connect(savedAddress, null);
-        if (!isNiimbotB1()) return null;
+        polling = true;
         try {
+            String wantAddr = savedAddress == null ? "" : savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
+            boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
+            if (!isConnected() || addrMismatch) connect(savedAddress, null);
+            if (!isNiimbotB1()) return null;
+            OutputStream o = this.out;
+            if (o == null) return null;
             drainInput();
             badgeParser.reset();
-            out.write(B1Protocol.nfcPollFrame());
-            out.flush();
+            o.write(B1Protocol.nfcPollFrame());
+            o.flush();
             long deadline = System.currentTimeMillis() + 600L;
             while (System.currentTimeMillis() < deadline) {
                 byte[] chunk = readReply(deadline - System.currentTimeMillis());
@@ -319,14 +330,63 @@ public class LocalBtPrinter {
         } catch (IOException e) {
             closeActiveStreams();
             throw e;
+        } finally {
+            polling = false;
+            if (pendingDisconnect) closeActiveStreams();
         }
     }
 
-    private byte[] queryDleEot(int n, long timeoutMs) throws IOException {
+    /**
+     * 送出單 byte 回覆的 ESC/POS 指令（DLE EOT n / ESC h n），自動略過遲到的 B1 原生 55 55 ... AA AA 封包
+     * （避免 55 55 1B 01 00 1A AA AA 中的 0x1A 校驗碼誤觸「上蓋開啟」）。
+     */
+    private int queryEscPosByte(byte[] cmd, long timeoutMs) throws IOException {
+        OutputStream o = this.out;
+        if (o == null) throw new IOException("本機藍牙印表機未連線");
         drainInput();
-        out.write(new byte[]{0x10, 0x04, (byte) n});
-        out.flush();
-        return readReply(timeoutMs);
+        o.write(cmd);
+        o.flush();
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        byte[] buf = new byte[128];
+        int len = 0;
+        while (System.currentTimeMillis() < deadline) {
+            byte[] chunk = readReply(Math.max(15L, deadline - System.currentTimeMillis()));
+            if (chunk.length == 0) break;
+            if (len + chunk.length > buf.length) len = 0;
+            System.arraycopy(chunk, 0, buf, len, chunk.length);
+            len += chunk.length;
+            int pos = 0;
+            while (pos < len) {
+                int b = buf[pos] & 0xFF;
+                if (b == 0x55) {
+                    if (pos + 1 >= len) break; // 等待下一 byte 確認是否為 55 55 原生封包
+                    if ((buf[pos + 1] & 0xFF) == 0x55) {
+                        if (pos + 4 > len) break;
+                        int dlen = buf[pos + 3] & 0xFF;
+                        int total = 7 + dlen;
+                        if (total > 128) { pos++; continue; }
+                        if (pos + total > len) break; // 等待完整原生封包
+                        if ((buf[pos + total - 2] & 0xFF) == 0xAA && (buf[pos + total - 1] & 0xFF) == 0xAA) {
+                            pos += total;
+                            continue;
+                        }
+                        pos++;
+                        continue;
+                    }
+                }
+                return b;
+            }
+            if (pos > 0) {
+                System.arraycopy(buf, pos, buf, 0, len - pos);
+                len -= pos;
+            }
+        }
+        return -1;
+    }
+
+    private byte[] queryDleEot(int n, long timeoutMs) throws IOException {
+        int b = queryEscPosByte(new byte[]{0x10, 0x04, (byte) n}, timeoutMs);
+        return b >= 0 ? new byte[]{(byte) b} : new byte[0];
     }
 
     private boolean isNiimbotB1() {
@@ -335,16 +395,80 @@ public class LocalBtPrinter {
 
     private void sendB1HardwareDensity(int density) {
         if (!isConnected() || !isNiimbotB1()) return;
-        byte[] pkt = B1Protocol.densityFrame(density);
+        int d = Math.max(1, Math.min(5, density));
+        if (sentDensity == d) return;
+        byte[] pkt = B1Protocol.densityFrame(d);
         try {
+            OutputStream o = this.out;
+            if (o == null) return;
             drainInput();
-            out.write(pkt);
-            out.flush();
+            o.write(pkt);
+            o.flush();
             readReply(180);
             sleepQuiet(30);
             drainInput();
+            sentDensity = d;
         } catch (Exception e) {
             Log.w(TAG, "B1 SetDensity ignored: " + e.getMessage());
+        }
+    }
+
+    private void waitUntilB1Idle(boolean fastFw, int prevRows) throws IOException {
+        if (!fastFw) {
+            sleepQuiet(2500L + Math.max(0, prevRows) * 4L);
+            return;
+        }
+        long deadline = System.currentTimeMillis() + 60000L;
+        while (System.currentTimeMillis() < deadline) {
+            sleepQuiet(400L);
+            if (!isConnected()) throw new IOException("本機藍牙已斷線");
+            int r = queryEscPosByte(new byte[]{0x1B, 0x68, 0x01}, 1000L);
+            if (r == 0x31) {
+                queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 1000L);
+                return;
+            }
+        }
+        throw new IOException("B1 一直沒有印完上一段");
+    }
+
+    /** 分段列印長文件（報表或超長收據），避免超過 B1 720 列提早開印門檻。 */
+    public synchronized void printEscPosChunks(List<byte[]> chunks, String savedAddress, int density, StatusListener cb) throws IOException {
+        if (chunks == null || chunks.isEmpty()) throw new IOException("空白列印資料");
+        String wantAddr = savedAddress == null ? "" : savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');
+        printing = true;
+        pendingDisconnect = false;
+        boolean sentCont = false;
+        boolean fastFw = false;
+        try {
+            boolean addrMismatch = wantAddr.length() > 0 && !wantAddr.equalsIgnoreCase(deviceAddr);
+            if (!isConnected() || addrMismatch) connect(savedAddress, cb);
+            sendB1HardwareDensity(density);
+            if (isNiimbotB1()) {
+                int r = queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 800L);
+                fastFw = (r >= 0);
+            }
+            for (int i = 0; i < chunks.size(); i++) {
+                if (i > 0) {
+                    waitUntilB1Idle(fastFw, chunks.get(i - 1).length / 16);
+                    if (fastFw) {
+                        queryEscPosByte(new byte[]{0x1B, 0x68, (byte) 118}, 1000L);
+                        sentCont = true;
+                    }
+                }
+                sendEscPosPayload(chunks.get(i), null, cb);
+            }
+            if (sentCont && fastFw && isConnected()) {
+                queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 800L);
+            }
+        } catch (IOException e) {
+            if (sentCont && fastFw && isConnected()) {
+                try { queryEscPosByte(new byte[]{0x1B, 0x68, 0x00}, 600L); } catch (Exception ignored) {}
+            }
+            closeActiveStreams();
+            throw e;
+        } finally {
+            printing = false;
+            if (pendingDisconnect) closeActiveStreams();
         }
     }
 
@@ -356,6 +480,18 @@ public class LocalBtPrinter {
      * @param b1Beep 連線對象確認為 B1 時，於收據資料後附加 ESC B 1 1（新版 receipt 韌體收到整張收據即響一聲）；非 B1 一律不送。
      */
     public synchronized void printBitmap(Bitmap bmp, String savedAddress, int density, boolean b1Beep, StatusListener cb) throws IOException {
+        if (bmp != null && bmp.getHeight() > EscPosRaster.B1_JOB_ROWS && (isNiimbotB1() || B1Protocol.isB1Name(deviceName))) {
+            byte[] rows = EscPosRaster.packRows(bmp);
+            List<int[]> segs = EscPosRaster.splitForB1(rows, bmp.getHeight());
+            if (segs.size() > 1) {
+                List<byte[]> chunks = new ArrayList<byte[]>(segs.size());
+                for (int[] s : segs) {
+                    chunks.add(EscPosRaster.encodeRowsForBle(rows, s[0], s[1], EscPosRaster.PART_FULL, false));
+                }
+                printEscPosChunks(chunks, savedAddress, density, cb);
+                return;
+            }
+        }
         byte[] payload = EscPosRaster.encode(bmp);
         IOException firstErr = null;
         String wantAddr = savedAddress == null ? "" : savedAddress.trim().toUpperCase(Locale.US).replace('-', ':');

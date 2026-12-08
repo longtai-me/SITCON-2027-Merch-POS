@@ -98,14 +98,25 @@ public class MainActivity extends Activity {
     final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     Runnable pendingBtAction;
     Runnable activeStubTick;
-    AlertDialog activeDialog;
+    final List<AlertDialog> openDialogs = new ArrayList<AlertDialog>();
 
-    AlertDialog trackDialog(AlertDialog d) {
-        if (activeDialog != null && activeDialog.isShowing()) {
-            try { activeDialog.dismiss(); } catch (Exception ignored) {}
+    AlertDialog trackDialog(final AlertDialog d) {
+        java.util.Iterator<AlertDialog> it = openDialogs.iterator();
+        while (it.hasNext()) {
+            AlertDialog prev = it.next();
+            if (prev == null || !prev.isShowing()) it.remove();
         }
-        activeDialog = d;
+        openDialogs.add(d);
         return d;
+    }
+
+    void dismissAllDialogs() {
+        for (AlertDialog d : new ArrayList<AlertDialog>(openDialogs)) {
+            if (d != null && d.isShowing()) {
+                try { d.dismiss(); } catch (Exception ignored) {}
+            }
+        }
+        openDialogs.clear();
     }
 
     FrameLayout content;
@@ -242,6 +253,7 @@ public class MainActivity extends Activity {
         head.addView(tag, mlp(-2, -2, dp(6), 0, 0, 0));
 
         tvShiftPill = pill("", ACCENT_BG, ACCENT, ACCENT_BORDER);
+        tvShiftPill.setSingleLine(true);
         tvShiftPill.setVisibility(View.GONE);
         head.addView(tvShiftPill, mlp(-2, -2, dp(5), 0, 0, 0));
 
@@ -361,10 +373,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (activeStubTick != null) { uiHandler.removeCallbacks(activeStubTick); activeStubTick = null; }
-        if (activeDialog != null && activeDialog.isShowing()) {
-            try { activeDialog.dismiss(); } catch (Exception ignored) {}
-        }
-        activeDialog = null;
+        dismissAllDialogs();
         io.shutdown();
         dbExec.shutdown();
         super.onDestroy();
@@ -487,9 +496,14 @@ public class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
         super.onRequestPermissionsResult(req, perms, grants);
         if (req == REQ_BT) {
+            Runnable r = pendingBtAction; pendingBtAction = null;
+            long now = System.currentTimeMillis();
+            if (currentStaff == null || (pausedAt > 0 && now - pausedAt > RELOCK_MS) || (now - lastTouchAt > RELOCK_MS)) {
+                showLogin();
+                return;
+            }
             boolean ok = grants.length > 0;
             for (int g : grants) if (g != PackageManager.PERMISSION_GRANTED) ok = false;
-            Runnable r = pendingBtAction; pendingBtAction = null;
             if (ok && r != null) r.run();
             else toast("未授予藍牙權限，無法連線經典藍牙印表機");
         }
@@ -613,10 +627,7 @@ public class MainActivity extends Activity {
         core.setCurrentStaff(null);
         updateKeepScreenOn();
         if (activeStubTick != null) { uiHandler.removeCallbacks(activeStubTick); activeStubTick = null; }
-        if (activeDialog != null && activeDialog.isShowing()) {
-            try { activeDialog.dismiss(); } catch (Exception ignored) {}
-        }
-        activeDialog = null;
+        dismissAllDialogs();
         webHostCardRefresher = null;
         settingsSyncRefresher = null;
         pendingBtAction = null;
@@ -1138,6 +1149,7 @@ public class MainActivity extends Activity {
         tcol.setOrientation(LinearLayout.VERTICAL);
         tvSubHint = text("合計", 12, INK3, false);
         tvTotal = text("NT$ 0", 24, INK, true);
+        tvTotal.setSingleLine(true);
         tvTotal.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         tcol.addView(tvSubHint);
         tcol.addView(tvTotal);
@@ -1500,7 +1512,7 @@ public class MainActivity extends Activity {
             tvCouponStatus.setVisibility(View.VISIBLE);
         }
         tvTotal.setText("NT$ " + ReceiptRenderer.fmt(total));
-        tvTotal.setTextSize(total >= 100000 ? 20f : 24f);
+        tvTotal.setTextSize(total >= 100000 ? 17f : (total >= 10000 ? 18.5f : (total >= 1000 ? 20.5f : 23f)));
         if (tvSubHint != null) {
             if (appliedDiscount > 0) {
                 tvSubHint.setText("共 " + totalQty + " 件 · 折 -$" + ReceiptRenderer.fmt(appliedDiscount));
@@ -3489,11 +3501,12 @@ public class MainActivity extends Activity {
         };
         rebuild[0].run();
 
-        new AlertDialog.Builder(this)
+        trackDialog(new AlertDialog.Builder(this)
                 .setTitle("商品目錄表格編輯器")
                 .setView(sv)
                 .setPositiveButton("套用到目錄（記得按儲存）", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
+                        if (currentStaff == null || !isAdminStaff()) { toast("權限不足或已鎖定，請重新感應管理員卡片"); return; }
                         LinkedHashMap<String, List<String>> groups = new LinkedHashMap<String, List<String>>();
                         for (String[] r : rows) {
                             String name = r[1] == null ? "" : r[1].trim().replace(",", " ");
@@ -3524,7 +3537,7 @@ public class MainActivity extends Activity {
                     }
                 })
                 .setNegativeButton("取消", null)
-                .show();
+                .create()).show();
     }
 
     void showSingleCatalogRowDialog(final String[] row, final Runnable onDone) {
@@ -3545,11 +3558,12 @@ public class MainActivity extends Activity {
         eLimit.setText(row[4]);
         final EditText eSku = field(box, "SKU（選填）", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
         eSku.setText(row[5]);
-        new AlertDialog.Builder(this)
+        trackDialog(new AlertDialog.Builder(this)
                 .setTitle(row[1].isEmpty() ? "新增商品" : ("編輯：" + row[1]))
                 .setView(sv)
                 .setPositiveButton("確定", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
+                        if (currentStaff == null || !isAdminStaff()) { toast("權限不足或已鎖定，請重新感應管理員卡片"); return; }
                         row[0] = eCat.getText().toString().trim().replace("[", "").replace("]", "");
                         row[1] = eName.getText().toString().trim().replace(",", " ");
                         row[2] = ePrice.getText().toString().trim();
@@ -3560,10 +3574,11 @@ public class MainActivity extends Activity {
                     }
                 })
                 .setNegativeButton("取消", null)
-                .show();
+                .create()).show();
     }
 
     void showRestockDialog(final EditText etCatalogRef) {
+        if (currentStaff == null || !isAdminStaff()) { toast("權限不足或已鎖定，請重新感應管理員卡片"); return; }
         reloadCatalogAndStock();
         final List<Db.Line> flat = new ArrayList<Db.Line>();
         final List<String> labels = new ArrayList<String>();
@@ -3576,20 +3591,22 @@ public class MainActivity extends Activity {
             }
         }
         if (flat.isEmpty()) { toast("尚無商品"); return; }
-        new AlertDialog.Builder(this).setTitle("選擇要補貨的商品")
+        trackDialog(new AlertDialog.Builder(this).setTitle("選擇要補貨的商品")
                 .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int which) {
+                        if (currentStaff == null || !isAdminStaff()) { toast("權限不足或已鎖定，請重新感應管理員卡片"); return; }
                         final Db.Line picked = flat.get(which);
                         LinearLayout box = new LinearLayout(MainActivity.this);
                         box.setOrientation(LinearLayout.VERTICAL);
                         box.setPadding(dp(20), dp(8), dp(20), 0);
                         final EditText etDelta = field(box, "補貨數量（輸入負數可扣減）", "10", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED);
                         etDelta.setText("10");
-                        new AlertDialog.Builder(MainActivity.this)
+                        trackDialog(new AlertDialog.Builder(MainActivity.this)
                                 .setTitle("快速補貨：" + picked.name)
                                 .setView(box)
                                 .setPositiveButton("確定補貨", new DialogInterface.OnClickListener() {
                                     public void onClick(DialogInterface d2, int w2) {
+                                        if (currentStaff == null || !isAdminStaff()) { toast("權限不足或已鎖定，請重新感應管理員卡片"); return; }
                                         int delta = AppCore.toInt(etDelta.getText().toString());
                                         if (delta == 0) { toast("數量不可為 0"); return; }
                                         try {
@@ -3599,9 +3616,9 @@ public class MainActivity extends Activity {
                                             toast("已補貨：" + summary);
                                         } catch (Exception e) { toast(e.getMessage() != null ? e.getMessage() : "補貨失敗"); }
                                     }
-                                }).setNegativeButton("取消", null).show();
+                                }).setNegativeButton("取消", null).create()).show();
                     }
-                }).setNegativeButton("關閉", null).show();
+                }).setNegativeButton("關閉", null).create()).show();
     }
 
     void showCardManagerDialog() {
@@ -3690,10 +3707,13 @@ public class MainActivity extends Activity {
             AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle(title).setMessage("尚無紀錄").setPositiveButton("關閉", null);
             if (offerSecuritySwitch) {
                 b.setNeutralButton("查看安全事件", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface d, int w) { showSecurityLogDialog(); }
+                    public void onClick(DialogInterface d, int w) {
+                        if (currentStaff == null || !isAdminStaff()) return;
+                        showSecurityLogDialog();
+                    }
                 });
             }
-            b.show();
+            trackDialog(b.create()).show();
             return;
         }
         SimpleDateFormat f = new SimpleDateFormat("MM/dd HH:mm", Locale.TAIWAN);
@@ -3717,14 +3737,20 @@ public class MainActivity extends Activity {
                 .setPositiveButton("關閉", null);
         if (offerSecuritySwitch) {
             b.setNeutralButton("查看安全事件", new DialogInterface.OnClickListener() {
-                public void onClick(DialogInterface d, int w) { showSecurityLogDialog(); }
+                public void onClick(DialogInterface d, int w) {
+                    if (currentStaff == null || !isAdminStaff()) return;
+                    showSecurityLogDialog();
+                }
             });
         } else {
             b.setNeutralButton("返回稽核紀錄", new DialogInterface.OnClickListener() {
-                public void onClick(DialogInterface d, int w) { showAuditDialog(); }
+                public void onClick(DialogInterface d, int w) {
+                    if (currentStaff == null || !isAdminStaff()) return;
+                    showAuditDialog();
+                }
             });
         }
-        b.show();
+        trackDialog(b.create()).show();
     }
 
     @Override protected void onActivityResult(int req, int res, Intent data) {

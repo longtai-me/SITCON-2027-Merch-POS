@@ -66,6 +66,7 @@
 }
 [data-theme="dark"] .cat-cnt { color: #052E16; }
 [data-theme="dark"] .btn-danger { background: #DC2626; border-color: #EF4444; color: #FFFFFF; }
+[data-theme="dark"] .badge-void { background: #DC2626; color: #FFFFFF; }
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body {
@@ -1069,7 +1070,7 @@ dialog::backdrop {
   .brand-pill:not(#brand-shift-badge) { display: none; }
   .topbar-right { gap: 4px; }
   .pill-btn { padding: 4px 8px; font-size: 12px; }
-  #top-staff { max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
+  #btn-staff { max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
   .merch-grid { grid-template-columns: 1fr; }
   .merch-tile { min-width: 0; }
   #top-terminal { max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2102,8 +2103,20 @@ dialog::backdrop {
     return { status: res.status, data };
   }
 
-  async function fetchAuthorizedBlob(path) {
-    const res = await fetch(path, { method: 'GET', credentials: 'same-origin', headers: authHeaders() });
+  async function fetchAuthorizedBlob(path, timeoutMs = 20000) {
+    let timer = null;
+    let signal;
+    if (typeof AbortController === 'function' && timeoutMs > 0) {
+      const ctrl = new AbortController();
+      signal = ctrl.signal;
+      timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    }
+    let res;
+    try {
+      res = await fetch(path, { method: 'GET', credentials: 'same-origin', headers: authHeaders(), signal });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
       if (res.status === 401) {
@@ -2150,20 +2163,26 @@ dialog::backdrop {
   function showOnly(id) {
     ['scr-pin', 'scr-login', 'app-shell'].forEach((k) => $(k).classList.toggle('hidden', k !== id));
   }
-  function wipeSensitiveDom() {
+  function wipeSensitiveDom(clearCartState = false) {
     if (typeof stopB1NfcPoll === 'function') stopB1NfcPoll();
+    if (typeof b1Nfc !== 'undefined' && b1Nfc.armTimer) { clearTimeout(b1Nfc.armTimer); b1Nfc.armTimer = null; }
     if ($('attendee-badge')) $('attendee-badge').value = '';
     if ($('transfer-account')) $('transfer-account').value = '';
     if ($('order-note')) $('order-note').value = '';
     if ($('audit-list')) $('audit-list').innerHTML = '';
+    if ($('orders-tbody')) $('orders-tbody').innerHTML = '';
+    if ($('s-staff')) $('s-staff').value = '';
+    if ($('rep-shift-details')) $('rep-shift-details').innerHTML = '';
+    if (clearCartState && typeof resetCart === 'function') resetCart();
     if (typeof renderBadgeFeedback === 'function') renderBadgeFeedback();
+    if (typeof stopB1NfcPoll === 'function') stopB1NfcPoll();
   }
   function showPinGate() {
     closeAllModals();
     stopLoginPolling();
     stopLiveSync();
-    wipeSensitiveDom();
     showOnly('scr-pin');
+    wipeSensitiveDom(false);
     $('pin-err').textContent = '';
     $('pin-input').value = '';
     setTimeout(() => $('pin-input').focus(), 50);
@@ -2171,7 +2190,8 @@ dialog::backdrop {
   function clearSession(startLogin = true) {
     closeAllModals();
     stopLiveSync();
-    wipeSensitiveDom();
+    showOnly('scr-login');
+    wipeSensitiveDom(true);
     state.staff = null;
     if (startLogin) startNb55Login();
   }
@@ -2853,7 +2873,8 @@ dialog::backdrop {
     const appVisible = Boolean($('app-shell') && !$('app-shell').classList.contains('hidden'));
     const onPos = appVisible && state.tab === 'pos' && !state.submitting && !confirmOpen && !document.hidden;
     const badgeEmpty = !($('attendee-badge') && $('attendee-badge').value.trim());
-    const want = isB1Connected() && b1Nfc.autoListen && onPos && badgeEmpty && !b1Nfc.printing;
+    const cooledDown = Date.now() >= (b1Nfc.pollResumeAt || 0);
+    const want = isB1Connected() && b1Nfc.autoListen && onPos && badgeEmpty && !b1Nfc.printing && !(b1Nfc.pendingJobs > 0) && cooledDown;
     if (want && !b1Nfc.polling) {
       b1Nfc.rx = [];
       b1Nfc.writeErrors = 0;
@@ -2999,6 +3020,11 @@ dialog::backdrop {
             try { prevDevice.gatt.disconnect(); } catch (_) {}
           }
           b1Nfc.char = null;
+          b1Nfc.sentDensity = null;
+          b1Nfc.fast = null;
+          b1Nfc.armed = null;
+          b1Nfc.mustDrop = false;
+          b1Nfc.chunk = 240;
         }
         dev.removeEventListener('gattserverdisconnected', onB1GattDisconnected);
         dev.addEventListener('gattserverdisconnected', onB1GattDisconnected);
@@ -3068,12 +3094,28 @@ dialog::backdrop {
       if (!isB1Connected()) throw new Error('B1 BLE 連線中斷');
       const n = Math.min(b1Nfc.chunk, bytes.length - off);
       const part = bytes.slice(off, off + n);
-      try {
-        await (b1Nfc.char.writeValueWithResponse ? b1Nfc.char.writeValueWithResponse(part) : b1Nfc.char.writeValue(part));
-      } catch (e) {
-        if (b1Nfc.chunk > 20) { b1Nfc.chunk = 20; continue; } // 部分瀏覽器不支援長寫入：改用最小封包重送這段
-        throw e;
+      let wrote = false;
+      for (let retry = 0; retry < 3 && !wrote; retry++) {
+        try {
+          await (b1Nfc.char.writeValueWithResponse ? b1Nfc.char.writeValueWithResponse(part) : b1Nfc.char.writeValue(part));
+          wrote = true;
+        } catch (e) {
+          const msg = String((e && e.message) || e || '');
+          const name = (e && e.name) || '';
+          const isBusy = name === 'NetworkError' && /in progress/i.test(msg);
+          if (isBusy && retry < 2) {
+            await new Promise((r) => setTimeout(r, 70));
+            continue;
+          }
+          const isSizeErr = name === 'NotSupportedError' || name === 'InvalidModificationError' || name === 'RangeError' || /length|size|too long|exceed/i.test(msg);
+          if (isSizeErr && b1Nfc.chunk > 20) {
+            b1Nfc.chunk = 20;
+            break; // 以 20B 重算 part
+          }
+          throw e;
+        }
       }
+      if (!wrote) continue;
       off += n;
     }
   }
@@ -3086,13 +3128,29 @@ dialog::backdrop {
   async function b1BleReply(cmd, timeoutMs) {
     if (!isB1Connected()) return null;
     if (b1Nfc.statusWaiter) { const w = b1Nfc.statusWaiter; b1Nfc.statusWaiter = null; w(null); }
+    let cancelWaiter = null;
     const p = new Promise((resolve) => {
       const t = setTimeout(() => { if (b1Nfc.statusWaiter === done) b1Nfc.statusWaiter = null; resolve(null); }, timeoutMs);
       const done = (v) => { clearTimeout(t); resolve(v); };
+      cancelWaiter = () => { if (b1Nfc.statusWaiter === done) b1Nfc.statusWaiter = null; done(null); };
       b1Nfc.statusWaiter = done;
     });
-    try { await b1BleWrite(cmd); } catch (_) {}
+    try {
+      await b1BleWrite(cmd);
+    } catch (_) {
+      if (cancelWaiter) cancelWaiter();
+      return null;
+    }
     return p;
+  }
+
+  function delayB1PollAfterAbort() {
+    b1Nfc.pollResumeAt = Date.now() + 1800;
+    if (b1Nfc.pollResumeTimer) clearTimeout(b1Nfc.pollResumeTimer);
+    b1Nfc.pollResumeTimer = setTimeout(() => {
+      b1Nfc.pollResumeTimer = null;
+      syncB1NfcListenContext();
+    }, 1850);
   }
 
   async function ensureB1BleLink() {
@@ -3105,14 +3163,17 @@ dialog::backdrop {
 
   // 獨佔 BLE 連線執行一個出單工作（暫停名牌輪詢）；多個工作依序排隊（收執聯→存根聯）
   function b1BleExclusive(fn) {
+    b1Nfc.pendingJobs = (b1Nfc.pendingJobs || 0) + 1;
+    stopB1NfcPoll();
     const run = b1Nfc.jobChain.catch(() => {}).then(async () => {
-      await ensureB1BleLink();
-      b1Nfc.printing = true;
-      stopB1NfcPoll();
       try {
+        await ensureB1BleLink();
+        b1Nfc.printing = true;
+        stopB1NfcPoll();
         return await fn(); // 晚到的名牌輪詢回覆至少 7 bytes，不會被當成 1 byte 狀態回覆
       } finally {
         b1Nfc.printing = false;
+        b1Nfc.pendingJobs = Math.max(0, (b1Nfc.pendingJobs || 1) - 1);
         syncB1NfcListenContext();
       }
     });
@@ -3145,7 +3206,9 @@ dialog::backdrop {
       sinceAck += segs[i].length;
       if (sinceAck >= 4096 || i === segs.length - 1) {
         sinceAck = 0;
-        if ((await b1BleStatus(1, 6000)) === null) throw new Error('B1 傳送途中沒有回應，請確認連線後補印');
+        const st = await b1BleStatus(1, 6000);
+        if (st === null) throw new Error('B1 傳送途中沒有回應，請確認連線後補印');
+        if ((st & 0x93) === 0x12 && (st & 0x08)) throw new Error('B1 缺紙或上蓋開啟，已中止列印');
       }
     }
   }
@@ -3167,11 +3230,17 @@ dialog::backdrop {
       held = r === 0x31;
     }
     const wasArmed = !!b1Nfc.armed;
-    b1Nfc.armed = null;
-    let { data: payload, isBody } = await fetching;
-    if ((isBody && !(held && armed)) || (askZ && b1Nfc.fast !== true)) {
-      ({ data: payload, isBody } = await b1FetchEscPos(path, b1Nfc.fast === true, null)); // 收據頭不在了／舊韌體：整張
+    let payload, isBody;
+    try {
+      ({ data: payload, isBody } = await fetching);
+      if ((isBody && !(held && armed)) || (askZ && b1Nfc.fast !== true)) {
+        ({ data: payload, isBody } = await b1FetchEscPos(path, b1Nfc.fast === true, null)); // 收據頭不在了／舊韌體：整張
+      }
+    } catch (e) {
+      if (held || wasArmed) b1Nfc.mustDrop = true;
+      throw e;
     }
+    b1Nfc.armed = null;
     if ((held && !isBody) || b1Nfc.mustDrop || (wasArmed && !held && b1Nfc.fast === true)) {
       await b1BleReply(ESC_H(0), 1000); // 丟掉不會用到的收據頭
       b1Nfc.mustDrop = false;
@@ -3183,7 +3252,12 @@ dialog::backdrop {
       await new Promise((r) => setTimeout(r, 150));
       b1Nfc.sentDensity = d;
     }
-    await b1BleSendPaced(payload);
+    try {
+      await b1BleSendPaced(payload);
+    } catch (e) {
+      if (isB1Connected()) delayB1PollAfterAbort();
+      throw e;
+    }
     if (p.b1Beep) {
       await b1BleWrite(new Uint8Array([0x1B, 0x42, 0x01, 0x01]));
       await b1BleStatus(1, 2000);
@@ -3224,13 +3298,28 @@ dialog::backdrop {
       await new Promise((r) => setTimeout(r, 150));
       b1Nfc.sentDensity = d;
     }
-    for (let i = 0; i < chunks.length; i++) {
-      if (i > 0) {
-        await b1WaitIdle(chunks[i].length / 16);
-        // 接續段：倒退走紙補掉上一段撕紙送出的空白（新版韌體；舊的快速韌體只回 '0'）
-        if (b1Nfc.fast === true) await b1BleReply(ESC_H(B1_CONT_BACKFEED_DOTS), 1000);
+    let sentCont = false;
+    try {
+      for (let i = 0; i < chunks.length; i++) {
+        if (i > 0) {
+          await b1WaitIdle(chunks[i - 1].length / 16);
+          // 接續段：倒退走紙補掉上一段撕紙送出的空白（新版韌體；舊的快速韌體只回 '0'）
+          if (b1Nfc.fast === true) {
+            await b1BleReply(ESC_H(B1_CONT_BACKFEED_DOTS), 1000);
+            sentCont = true;
+          }
+        }
+        await b1BleSendPaced(chunks[i]);
       }
-      await b1BleSendPaced(chunks[i]);
+      if (sentCont && b1Nfc.fast === true && isB1Connected()) {
+        await b1BleReply(ESC_H(0), 800);
+      }
+    } catch (e) {
+      if (isB1Connected()) {
+        if (sentCont && b1Nfc.fast === true) await b1BleReply(ESC_H(0), 800);
+        delayB1PollAfterAbort();
+      }
+      throw e;
     }
   }
 
@@ -3261,12 +3350,17 @@ dialog::backdrop {
       b1Nfc.fast = true;
       if (r !== 0x31) return 'retry';
       let head = null;
+      let headTimer = null;
       try {
+        const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        if (ctrl) headTimer = setTimeout(() => ctrl.abort(), 8000);
         const res = await fetch('/api/printer/escpos-head?' + new URLSearchParams({ label, z: '1' }).toString(),
-          { method: 'GET', credentials: 'same-origin', headers: authHeaders() });
+          { method: 'GET', credentials: 'same-origin', headers: authHeaders(), signal: ctrl ? ctrl.signal : undefined });
         const hash = res.headers.get('X-B1-Head');
         if (res.status === 200 && hash) head = { data: new Uint8Array(await res.arrayBuffer()), hash };
-      } catch (_) {}
+      } catch (_) {} finally {
+        if (headTimer) clearTimeout(headTimer);
+      }
       if (!head || !head.data.length) { await b1BleReply(ESC_H(0), 1000); return 'unavailable'; }
       try {
         await b1BleSendPaced(head.data);
@@ -3687,17 +3781,21 @@ dialog::backdrop {
       const chMsg = ord.method === '現金' && ord.changeAmt > 0 ? ` · 找零 $${fmt(ord.changeAmt)}` : '';
       if (usesLocalBle()) {
         toast(`已完成 ${ord.no}${chMsg}，B1 BLE 直連列印中…`);
+        const wantStub = Boolean(state.info && state.info.stub);
         printOrderVia(ord.id, '收執聯').then(({ data: r }) => {
-          if (!r.ok) openPrintRetryDialog(ord.id, ord.no, '收執聯', r.error);
-          else toast(r.message);
+          if (!r.ok) {
+            openPrintRetryDialog(ord.id, ord.no, '收執聯', r.error);
+          } else {
+            toast(r.message);
+            if (wantStub) {
+              openStubDialog(ord.no, async () => {
+                const { data: sr } = await printOrderVia(ord.id, '存根聯');
+                if (!sr.ok) openPrintRetryDialog(ord.id, ord.no, '存根聯', sr.error);
+                else toast(sr.message);
+              });
+            }
+          }
         });
-        if (state.info && state.info.stub) {
-          openStubDialog(ord.no, async () => {
-            const { data: r } = await printOrderVia(ord.id, '存根聯');
-            if (!r.ok) openPrintRetryDialog(ord.id, ord.no, '存根聯', r.error);
-            else toast(r.message);
-          });
-        }
       } else if (data.printError) {
         openPrintRetryDialog(ord.id, ord.no, '收執聯', data.printError);
       } else if (data.stubError) {
@@ -4058,45 +4156,55 @@ dialog::backdrop {
   });
 
   $('btn-rep-print').addEventListener('click', async () => {
-    const cf = Math.max(0, parseInt($('rep-cash-float').value, 10) || 0);
-    const rawC = $('rep-cash-counted').value.trim();
-    const countedCash = rawC ? Math.max(0, parseInt(rawC, 10) || 0) : null;
-    const localBle = usesLocalBle();
-    const { data } = await api('/api/report/print', {
-      method: 'POST',
-      json: {
-        mode: state.repMode,
-        shift: state.repMode === 'all' ? '' : state.repShift,
-        terminal: state.repTerminal,
-        cashFloat: cf,
-        countedCash,
-        printerTarget: state.printerTarget,
-        // 本機 BLE 直連：主機不列印，回傳 ≤ 600 列一段的 ESC/POS，由本機逐段送給 B1
-        ...(localBle ? { escpos: true, z: b1Nfc.fast === true } : {})
+    const btn = $('btn-rep-print');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const cf = Math.max(0, parseInt($('rep-cash-float').value, 10) || 0);
+      const rawC = $('rep-cash-counted').value.trim();
+      const countedCash = rawC ? Math.max(0, parseInt(rawC, 10) || 0) : null;
+      const localBle = usesLocalBle();
+      const { data } = await api('/api/report/print', {
+        method: 'POST',
+        timeoutMs: 30000,
+        json: {
+          mode: state.repMode,
+          shift: state.repMode === 'all' ? '' : state.repShift,
+          terminal: state.repTerminal,
+          cashFloat: cf,
+          countedCash,
+          printerTarget: hostPrinterTarget(),
+          // 本機 BLE 直連：主機不列印，回傳 ≤ 600 列一段的 ESC/POS，由本機逐段送給 B1
+          ...(localBle ? { escpos: true, z: b1Nfc.fast === true } : {})
+        }
+      });
+      if (data.printer) updatePrinterUI(data.printer);
+      if (!data.ok) { toast(data.error || '報表列印失敗', true); return; }
+      if (localBle) {
+        try {
+          const chunks = (data.chunks || []).map((b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+          if (!chunks.length) throw new Error('主機版本過舊，無法以 BLE 直連列印報表');
+          await b1BleExclusive(() => b1BlePrintChunks(chunks));
+        } catch (e) {
+          toast(`報表列印失敗：${(e && e.message) || e}`, true);
+          return;
+        } finally {
+          scheduleB1HeadArm();
+        }
       }
-    });
-    if (data.printer) updatePrinterUI(data.printer);
-    if (!data.ok) { toast(data.error || '報表列印失敗', true); return; }
-    if (localBle) {
-      try {
-        const chunks = (data.chunks || []).map((b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
-        if (!chunks.length) throw new Error('主機版本過舊，無法以 BLE 直連列印報表');
-        await b1BleExclusive(() => b1BlePrintChunks(chunks));
-      } catch (e) {
-        toast(`報表列印失敗：${(e && e.message) || e}`, true);
-        return;
-      } finally {
-        scheduleB1HeadArm();
+      toast(data.message || '報表已列印');
+      const curActiveShift = data.currentShift || (state.info && state.info.currentShift) || '班A';
+      if (isAdmin() && state.repMode !== 'all' && state.repShift === curActiveShift && !state.repTerminal) {
+        const nextSh = data.nextShift || (state.info && state.info.nextShift) || '班B';
+        $('handover-desc').textContent = `目前班別為「${curActiveShift}」。確認交班後，所有收銀台將自動切換為「${nextSh}」。`;
+        $('btn-handover-confirm').textContent = `確認交班（切至 ${nextSh}）`;
+        $('dlg-handover').showModal();
+        requestAnimationFrame(() => $('btn-handover-confirm').focus());
       }
-    }
-    toast(data.message || '報表已列印');
-    const curActiveShift = data.currentShift || (state.info && state.info.currentShift) || '班A';
-    if (isAdmin() && state.repMode !== 'all' && state.repShift === curActiveShift && !state.repTerminal) {
-      const nextSh = data.nextShift || (state.info && state.info.nextShift) || '班B';
-      $('handover-desc').textContent = `目前班別為「${curActiveShift}」。確認交班後，所有收銀台將自動切換為「${nextSh}」。`;
-      $('btn-handover-confirm').textContent = `確認交班（切至 ${nextSh}）`;
-      $('dlg-handover').showModal();
-      requestAnimationFrame(() => $('btn-handover-confirm').focus());
+    } catch (e) {
+      toast(`報表列印失敗：${(e && e.name === 'AbortError') ? '連線逾時' : ((e && e.message) || '網路中斷')}`, true);
+    } finally {
+      btn.disabled = false;
     }
   });
 
@@ -4646,8 +4754,7 @@ dialog::backdrop {
           });
           if (!data.ok) { alert(data.error || '補貨失敗'); return; }
           if (data.info) {
-            state.info = data.info;
-            renderPos();
+            applyInfo(data.info, true);
           }
           renderRestockList();
           toast(data.message || '補貨完成');

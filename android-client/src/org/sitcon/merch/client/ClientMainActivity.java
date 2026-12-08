@@ -129,6 +129,7 @@ public class ClientMainActivity extends Activity {
 
     private final AtomicBoolean bgRunning = new AtomicBoolean(false);
     private final AtomicBoolean approvalPolling = new AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicInteger sessionGen = new java.util.concurrent.atomic.AtomicInteger(0);
     private Thread heartbeatThread;
     private Thread syncThread;
 
@@ -671,9 +672,12 @@ public class ClientMainActivity extends Activity {
                                             .putString("printer_target", "local_bt")
                                             .apply();
                                     toast("正在連線本機藍牙：" + localBtName + "…");
+                                    final boolean hadBle = b1BleNfc != null && (b1BleNfc.isConnected() || b1BleNfc.isConnecting()) && !b1BleNfc.isSppMode();
+                                    if (hadBle) b1BleNfc.disconnect();
                                     netExec.execute(new Runnable() {
                                         @Override public void run() {
                                             try {
+                                                if (hadBle) { try { Thread.sleep(320L); } catch (InterruptedException ignored) {} }
                                                 localBtPrinter.connect(localBtAddr, null);
                                                 ui.post(new Runnable() {
                                                     @Override public void run() {
@@ -1334,9 +1338,10 @@ public class ClientMainActivity extends Activity {
                         if (r.optBoolean("changed", false) && r.has("info")) {
                             final JSONObject updated = r.optJSONObject("info");
                             final int flags = r.optInt("flags", 0);
+                            final int snapGen = sessionGen.get();
                             ui.post(new Runnable() {
                                 @Override public void run() {
-                                    if (isUiDead()) return;
+                                    if (isUiDead() || !authenticated || snapGen != sessionGen.get()) return;
                                     boolean typing = (getCurrentFocus() instanceof EditText);
                                     if (updated != null) {
                                         applyInfo(updated);
@@ -1386,6 +1391,7 @@ public class ClientMainActivity extends Activity {
     }
 
     private void handleSessionExpired(final boolean needPin, final String msg) {
+        sessionGen.incrementAndGet();
         stopBackgroundLoops();
         authenticated = false;
         ui.post(new Runnable() {
@@ -1763,6 +1769,7 @@ public class ClientMainActivity extends Activity {
         top.addView(logo, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(18)));
 
         TextView rolePill = tv("收銀端", 11f, C_MUTED, true);
+        rolePill.setSingleLine(true);
         rolePill.setBackground(roundBg(C_BG, 999, 0));
         rolePill.setPadding(dp(7), dp(3), dp(7), dp(3));
         LinearLayout.LayoutParams roleLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1770,6 +1777,7 @@ public class ClientMainActivity extends Activity {
         top.addView(rolePill, roleLp);
 
         TextView shiftPill = tv(currentShift(), 11f, C_ACCENT, true);
+        shiftPill.setSingleLine(true);
         shiftPill.setBackground(roundBg(C_ACCENT_SOFT, 999, C_ACCENT));
         shiftPill.setPadding(dp(7), dp(3), dp(7), dp(3));
         LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -3707,37 +3715,88 @@ public class ClientMainActivity extends Activity {
             // 7. 底部並排按鈕（NB55 風格：列印報表 ＋ 管理員匯出 CSV）
             LinearLayout actRow = hRow();
             boolean isNonePrinter = "none".equals(printerTarget);
-            Button btnPrint = primaryBtn(isNonePrinter ? "本機設為不出單" : "列印報表");
-            btnPrint.setEnabled(!offline && !isNonePrinter);
+            final Button btnPrint = primaryBtn(isNonePrinter ? "本機設為不出單" : "列印報表");
+            btnPrint.setEnabled(!offline && !isNonePrinter && !localBtPrinting);
             if (isNonePrinter) btnPrint.setAlpha(0.55f);
             btnPrint.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
+                    if (!btnPrint.isEnabled()) return;
                     repCountedText = etCounted.getText().toString().trim();
                     final Integer counted = repCountedText.isEmpty() ? null : Integer.valueOf(parseInt(repCountedText, 0));
                     final String effShift = repShift.isEmpty() ? currentShift() : repShift;
                     final int effFloat = Math.max(0, parseInt(etFloat.getText().toString(), cashFloat));
-                    netExec.execute(new Runnable() {
+                    final boolean useLocalBt = "local_bt".equals(printerTarget);
+                    final Runnable runPrint = new Runnable() {
                         @Override public void run() {
-                            try {
-                                String repPrinter = "local_bt".equals(printerTarget) ? "default" : printerTarget;
-                                final JSONObject r = api.printReport(repMode, effShift, repTerminal, isAdmin() ? Integer.valueOf(effFloat) : null, counted, repPrinter);
-                                ui.post(new Runnable() {
-                                    @Override public void run() {
-                                        if (!r.optBoolean("ok", false)) { toast(r.optString("error", "列印失敗")); return; }
-                                        toast(r.optString("message", "報表已列印"));
-                                        String curSh = r.optString("currentShift", currentShift());
-                                        String nextSh = r.optString("nextShift", "");
-                                        if (isAdmin() && !"all".equals(repMode) && effShift.equals(curSh) && repTerminal.isEmpty() && !nextSh.isEmpty()) {
-                                            showHandoverDialog(curSh, nextSh);
+                            btnPrint.setEnabled(false);
+                            if (useLocalBt) {
+                                localBtPrinting = true;
+                                syncB1NfcContext();
+                            }
+                            final boolean hadBle = useLocalBt && b1BleNfc != null && (b1BleNfc.isConnected() || b1BleNfc.isConnecting()) && !b1BleNfc.isSppMode();
+                            if (hadBle) b1BleNfc.disconnect();
+                            final String addr = localBtAddr;
+                            final int density = currentHostDensity();
+                            toast(useLocalBt ? "本機藍牙列印報表中…" : "送出報表列印中…");
+                            netExec.execute(new Runnable() {
+                                @Override public void run() {
+                                    try {
+                                        if (hadBle) { try { Thread.sleep(320L); } catch (InterruptedException ignored) {} }
+                                        final JSONObject r = api.printReport(repMode, effShift, repTerminal,
+                                                isAdmin() ? Integer.valueOf(effFloat) : null, counted,
+                                                useLocalBt ? "none" : printerTarget, useLocalBt);
+                                        if (!r.optBoolean("ok", false)) {
+                                            ui.post(new Runnable() {
+                                                @Override public void run() {
+                                                    if (!isUiDead()) toast(r.optString("error", "列印失敗"));
+                                                }
+                                            });
+                                            return;
                                         }
+                                        if (useLocalBt) {
+                                            JSONArray arr = r.optJSONArray("chunks");
+                                            if (arr == null || arr.length() == 0) {
+                                                throw new Exception("主機版本過舊，無法以本機藍牙列印報表");
+                                            }
+                                            List<byte[]> chunks = new ArrayList<byte[]>(arr.length());
+                                            for (int i = 0; i < arr.length(); i++) {
+                                                chunks.add(android.util.Base64.decode(arr.optString(i, ""), android.util.Base64.DEFAULT));
+                                            }
+                                            localBtPrinter.printEscPosChunks(chunks, addr, density, null);
+                                        }
+                                        ui.post(new Runnable() {
+                                            @Override public void run() {
+                                                if (isUiDead()) return;
+                                                toast(useLocalBt ? "✓ 本機藍牙已印出報表" : r.optString("message", "報表已列印"));
+                                                String curSh = r.optString("currentShift", currentShift());
+                                                String nextSh = r.optString("nextShift", "");
+                                                if (isAdmin() && !"all".equals(repMode) && effShift.equals(curSh) && repTerminal.isEmpty() && !nextSh.isEmpty()) {
+                                                    showHandoverDialog(curSh, nextSh);
+                                                }
+                                            }
+                                        });
+                                    } catch (final Exception e) {
+                                        handleActionError(e, "列印失敗");
+                                    } finally {
+                                        ui.post(new Runnable() {
+                                            @Override public void run() {
+                                                if (useLocalBt) {
+                                                    localBtPrinting = false;
+                                                    syncB1NfcContext();
+                                                }
+                                                if (!isUiDead()) btnPrint.setEnabled(!offline && !"none".equals(printerTarget));
+                                            }
+                                        });
                                     }
-                                });
-                            } catch (final Exception e) { handleActionError(e, "列印失敗"); }
+                                }
+                            });
                         }
-                    });
+                    };
+                    if (useLocalBt) withLocalBtPermission(runPrint);
+                    else runPrint.run();
                 }
             });
-            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
             if (isAdmin()) pLp.rightMargin = dp(6);
             actRow.addView(btnPrint, pLp);
             if (isAdmin()) {
@@ -3895,8 +3954,13 @@ public class ClientMainActivity extends Activity {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
                 String sel = tIds.get(pos);
                 if (!sel.equals(printerTarget)) {
+                    boolean wasLocalBt = "local_bt".equals(printerTarget);
                     printerTarget = sel;
                     sp.edit().putString("printer_target", sel).apply();
+                    if (wasLocalBt && !"local_bt".equals(sel)) {
+                        localBtPrinter.disconnect();
+                    }
+                    syncB1NfcContext();
                     toast("本機出單機：" + tLabels.get(pos));
                     renderMainScreen();
                 }
@@ -3931,9 +3995,12 @@ public class ClientMainActivity extends Activity {
                     withLocalBtPermission(new Runnable() {
                         @Override public void run() {
                             toast("連線本機藍牙中…");
+                            final boolean hadBle = b1BleNfc != null && (b1BleNfc.isConnected() || b1BleNfc.isConnecting()) && !b1BleNfc.isSppMode();
+                            if (hadBle) b1BleNfc.disconnect();
                             netExec.execute(new Runnable() {
                                 @Override public void run() {
                                     try {
+                                        if (hadBle) { try { Thread.sleep(320L); } catch (InterruptedException ignored) {} }
                                         localBtPrinter.connect(localBtAddr, null);
                                         localBtAddr = localBtPrinter.getDeviceAddress();
                                         localBtName = localBtPrinter.getDeviceName();
@@ -5083,6 +5150,7 @@ public class ClientMainActivity extends Activity {
     }
 
     private void performLogout() {
+        sessionGen.incrementAndGet();
         stopBackgroundLoops();
         netExec.execute(new Runnable() {
             @Override public void run() {

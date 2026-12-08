@@ -453,6 +453,10 @@ public class PosApiClient {
     }
 
     public JSONObject printReport(String mode, String shift, String terminal, Integer cashFloat, Integer countedCash, String printerTarget) throws IOException {
+        return printReport(mode, shift, terminal, cashFloat, countedCash, printerTarget, false);
+    }
+
+    public JSONObject printReport(String mode, String shift, String terminal, Integer cashFloat, Integer countedCash, String printerTarget, boolean escpos) throws IOException {
         try {
             JSONObject j = new JSONObject()
                     .put("mode", mode)
@@ -461,7 +465,8 @@ public class PosApiClient {
                     .put("printerTarget", printerTarget);
             if (cashFloat != null) j.put("cashFloat", cashFloat.intValue());
             if (countedCash != null) j.put("countedCash", countedCash.intValue());
-            return requestJson("POST", "/api/report/print", j, 6000, 18000, false);
+            if (escpos) j.put("escpos", true);
+            return requestJson("POST", "/api/report/print", j, 6000, 25000, false);
         } catch (IOException e) { throw e; } catch (Exception e) { throw new IOException(e); }
     }
 

@@ -10,6 +10,7 @@ final class NFCBadgeReader: NSObject, ObservableObject {
 
     private var onUIDScanned: ((String) -> Void)?
     private var onScanError: ((String) -> Void)?
+    private var onScanCancel: (() -> Void)?
 
     #if canImport(CoreNFC)
     private var session: NFCTagReaderSession?
@@ -26,7 +27,8 @@ final class NFCBadgeReader: NSObject, ObservableObject {
     func startScanning(
         prompt: String = "請將 SITCON 會眾 NTAG 名牌靠近 iPhone 頂端感應",
         onResult: @escaping (String) -> Void,
-        onError: @escaping (String) -> Void
+        onError: @escaping (String) -> Void,
+        onCancel: (() -> Void)? = nil
     ) {
         lastError = nil
         #if canImport(CoreNFC)
@@ -38,6 +40,7 @@ final class NFCBadgeReader: NSObject, ObservableObject {
         }
         onUIDScanned = onResult
         onScanError = onError
+        onScanCancel = onCancel
         let newSession = NFCTagReaderSession(pollingOption: [.iso14443], delegate: self, queue: nil)
         guard let newSession else {
             let msg = "無法啟動 NFC 感應（若使用免費個人 Apple ID 簽章，請改用手動輸入或於 NB55 端感應）"
@@ -66,12 +69,15 @@ extension NFCBadgeReader: NFCTagReaderSessionDelegate {
             self.isScanning = false
             self.session = nil
             let errCallback = self.onScanError
+            let cancelCallback = self.onScanCancel
             self.onUIDScanned = nil
             self.onScanError = nil
+            self.onScanCancel = nil
 
             if let nfcErr = error as? NFCReaderError,
                nfcErr.code == .readerSessionInvalidationErrorUserCanceled ||
                nfcErr.code == .readerSessionInvalidationErrorFirstNDEFTagRead {
+                cancelCallback?()
                 return
             }
             let msg = "NFC 感應失敗（若為免費個人帳號簽章不支援 NFC 權限，請改手動輸入）：\(error.localizedDescription)"
@@ -108,6 +114,7 @@ extension NFCBadgeReader: NFCTagReaderSessionDelegate {
                 self.session = nil
                 self.onUIDScanned = nil
                 self.onScanError = nil
+                self.onScanCancel = nil
                 session.invalidate()
                 resultCallback?(hex)
             }

@@ -215,8 +215,12 @@ struct SettingsView: View {
                 .foregroundStyle(connected ? .green : .orange)
             }
             if let summary = p?.routingSummary, !summary.isEmpty {
-                LabeledContent("主機預設出紙") {
-                    Text(summary).font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("主機預設出紙")
+                    Text(summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -259,7 +263,7 @@ struct SettingsView: View {
                 } label: {
                     Label("測試 B1 蜂鳴器", systemImage: "speaker.wave.2")
                 }
-                .disabled(store.isOffline)
+                .disabled(store.isOffline || store.isPrintBusy)
             }
         } header: {
             Text("本機出單機與印表機")
@@ -770,6 +774,7 @@ struct QuickRestockSheet: View {
 
     @State private var selectedItem: CatalogItem?
     @State private var deltaText = "10"
+    @State private var isRestocking = false
 
     private var limitedItems: [CatalogItem] {
         store.categories.flatMap { $0.items }.filter { $0.stockLimit >= 0 }
@@ -794,7 +799,12 @@ struct QuickRestockSheet: View {
                                 }
                                 Spacer()
                                 Button {
-                                    Task { await store.restock(cat: item.cat, name: item.name, delta: 10) }
+                                    guard !isRestocking else { return }
+                                    isRestocking = true
+                                    Task {
+                                        await store.restock(cat: item.cat, name: item.name, delta: 10)
+                                        isRestocking = false
+                                    }
                                 } label: {
                                     Text("+10")
                                         .font(.caption.weight(.semibold))
@@ -805,6 +815,7 @@ struct QuickRestockSheet: View {
                                         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 }
                                 .buttonStyle(.borderless)
+                                .disabled(isRestocking)
 
                                 Button {
                                     selectedItem = item
