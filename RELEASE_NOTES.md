@@ -24,10 +24,15 @@
 ### 修正
 - **結帳頁看不到商品（NB55 與 Android 收銀端）**：`148d7b6` 將商品卡高度改為 `MATCH_PARENT`，放在高度 `WRAP_CONTENT` 的列中、且卡片內容區為 0 高＋weight，整列塌成約 2px，商品卡全部看不見。改回 `WRAP_CONTENT`（卡片仍有 96dp 最小高度），QA 加入版面守門。
 
-### 測試
-- **iPhone／網頁單一 BLE 連線出單＋讀名牌（`local_ble`）**：B1-SITCON-1 新韌體把 BLE 寫入也送進 ESC/POS 引擎（`55 55` 原生封包照舊交給原廠，包含被切段的封包與韌體更新封包），回覆改從 BLE notify 送出。主機新增 `GET /api/order/escpos?id=&label=` 與 `GET /api/printer/test-escpos?label=`，回傳與預覽同一張收據的 58mm ESC/POS 點陣資料（24 列一帶）。iOS 與網頁設定新增「本機 BLE 直連 B1」：結帳、存根聯、補印、作廢單與測試頁都由收銀端以讀名牌的同一條 BLE 連線送到 B1；B1 的 BLE 沒有流量控制，所以約每 4 KB（點陣帶邊界）以 `DLE EOT 1` 等一次回覆；中間整段空白列改送 `ESC J n` 走紙（韌體會在下一帶前補上等量空白，資料量少約 1/3），iOS 以 write-without-response 連續送出。實機測試收據 20 KB 約 2 秒（原本 30 KB 約 8 秒），無遺漏，並先查離線／缺紙；列印時暫停名牌輪詢，多張依序排隊。報表仍由主機印。iPhone 不支援經典藍牙 SPP，所以只有這個方式。
-- `qa/CommercialQaRunner.java` 新增 20 項 B1 協定 JVM 測試（封包位元組、BLE 分段與雜訊重組、壞校驗重同步、名牌感應即帶入與非會眾卡提示、ESC/POS 點陣圖結構）；`qa/run_commercial_qa.py` 新增 `QA-B1-01`（總計 **30/30 PASS**）並檢查 NB55／Android／iOS／Web 四端參數一致。
-- 實機：B1-SITCON-1（新版 receipt 韌體）已確認本版依賴的韌體行為（SPP 出單、`ESC B` 蜂鳴、列印中狀態回應、名牌讀卡回應格式）；App 端本版尚未於現場硬體跑完整收銀流程。
+### BLE 直連極速出單、分段長報表與全端深度體檢加固（`2026-12-07`–`2026-12-08`，Commit `96504b4..fe17f14`）
+- **iPhone／網頁單一 BLE 連線出單＋印報表＋讀名牌（`local_ble`）**：B1 receipt 韌體將 BLE 寫入送進 ESC/POS 引擎並由 BLE notify 回覆。主機提供 `GET /api/order/escpos`（支援 `z=1`、`head=`、`split=1`）、`GET /api/printer/escpos-head`、`GET /api/printer/test-escpos` 與 `POST /api/report/print`（`escpos=true`）。支援 `ESC h` 預送收據頭與 `GS ( Z` XOR 零值游程壓縮（資料量縮減約 2.7×）；約每 4 KB 於點陣帶邊界以 `DLE EOT 1` 同步並檢查離線／缺紙旗標即時中止。
+- **長報表與超長訂單（>600 列）四端自動分段無縫續印**：NB55 SPP、Android `local_bt`、iOS `local_ble` 與 Web `local_ble` 皆改以 `EscPosRaster.splitForB1()`（≤600 列一段，空白帶留於下段開頭避開齒輪背隙）搭配 `ESC h 118` 無縫續印，徹底避開 B1 720 列提早開印重印缺陷；同時移除末段完成當下立即送 `ESC h 0` 的競態（改延後至下次閒置操作清零，並與新版韌體單次自動歸零雙重保護）。
+- **iOS 介面與 CI 相容升級**：新增啟動載入畫面、App Icon、頂部列印進度條與按鈕防連點鎖定、設定頁「主機出單機／主機預設出紙」垂直排版與 16-byte 兩行 SHA-256 指紋；補上 iOS 26 底部白色區塊修正（`#if compiler(>=6.2)` 相容 GitHub Actions Xcode 16.4 CI）、TOFU 憑證核對 Sheet 高度（`.fraction(0.72)`／不符時 `.large`）防裁切「取消連線」、CoreNFC 取消不鎖死 B1 讀卡、BLE 寫入逾時與藍牙關閉解鎖。
+- **NB55／Android／Web 體檢與全端模擬複驗加固**：
+  - NB55：`WebServer` 以 `Semaphore(1, true)` 串行化點陣算圖（含 `/api/order/preview`）防併發 OOM、測試／本機報表稽核寫入 15 秒節流、`ReceiptRenderer` 兩階段量測防長頁尾截斷、`MainActivity` 全管理員對話框納入閒置鎖定自動關閉與 RBAC 重驗、360dp 結帳底列單行響應字級。
+  - Android 收銀端：補齊 BLE↔SPP 互斥切換、`LocalBtPrinter` `closeLock`／原協定 `55 55` 殘留濾除／連線後再分段與末段保留 `b1Beep`／重試保留 `pendingDisconnect`、`B1BleNfcReader` 真實連線狀態與退避、全背景同步補齊 `sessionGen` 登出防覆寫、`etFloat` 清空歸零。
+  - Web POS：修正快速補貨 `applyInfo`、登出清敏感 DOM 與停輪詢、同步 `b1BleExclusive` 鎖與 6 秒單次寫入逾時、中途失敗／`armHead` 1.8 秒冷卻、`local_ble` 報表斷線前置檢查、雙聯等待收執聯印完再開存根、手機版（375px／412px）16 組水平溢位歸零、桌面版（1165–1440px）頂部列簡短印表機名與零重疊＋即時燈號切換。
+- **自動化測試與全端模擬驗收**：`qa/CommercialQaRunner.java` 擴充至 **31 項 B1 協定 JVM 測試**＋`WEB_B1_BLE_SPLIT`；`qa/run_commercial_qa.py` 維持 **30/30 PASS**；GitHub Actions（Android QA＋iOS Xcode）全綠；並完成 Thumb-1 韌體、Playwright 真實 Chrome（88 組多寬度／亮暗色）與 iOS 26.4 模擬器 XCUITest 全端複驗。
 
 ---
 

@@ -364,7 +364,7 @@ pos_call POST /api/v1/coupons '{"code":"VIP2027","type":"fixed","value":150,"lab
 
 ---
 
-## 6. 預留商業擴充接口契約
+## 7. 預留商業擴充接口契約
 
 為避免未來串接新模組時破壞現有路徑與安全框架，以下路徑已納入 `/api/v1/*`（同樣受 IP 白名單、HTTPS 與強制 HMAC-SHA256 保護），目前回傳標準化 `HTTP 501`：
 

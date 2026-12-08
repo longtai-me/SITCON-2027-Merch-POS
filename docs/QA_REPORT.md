@@ -1,9 +1,9 @@
 # SITCON 2027 紀念品攤位 POS — 標準化商業測試報告（v2.7.2）
 
-- **測試執行時間**：`2026-12-07 01:31:53`
+- **測試執行時間**：`2026-12-08 15:51:04`
 - **受測版本**：`org.sitcon.merch` v2.7.2（`versionCode: 14`）
-- **正式發行檔**：`sitcon-merch-release.apk`（`299,849` bytes）
-- **APK SHA-256**：`a354ce38c128c13972592222ddffb597a1922ebe8dad235fd58fd44a0cf5c0d1`
+- **正式發行檔**：`sitcon-merch-release.apk`（`312,137` bytes）
+- **APK SHA-256**：`34700e1f34956168199df392e0d498145c9ccf92719d745e43adf09573666b66`
 - **正式簽章憑證 SHA-256**：`855e4a2cc84808e6b7d2ba2909478fd62f65526d2da10273787aff7d04087da9`
 - **測試結果總計**：**30 / 30 PASS（100% 通過，0 失敗）**
 
@@ -13,14 +13,14 @@
 
 | 測試編號 | 測試分類 | 測試項目 | 驗證結果 | 實測佐證 |
 | --- | --- | --- | --- | --- |
-| `QA-PKG-01` | Packaging | Release APK 檔案存在與雜湊計算 | **PASS** | 299,849 bytes, SHA-256=a354ce38c128c139... |
+| `QA-PKG-01` | Packaging | Release APK 檔案存在與雜湊計算 | **PASS** | 312,137 bytes, SHA-256=34700e1f34956168... |
 | `QA-PKG-02` | Packaging | APK 4-byte zipalign 對齊檢查 | **PASS** | Verification successful |
 | `QA-PKG-03` | Packaging | 正式簽章金鑰驗證（RSA-4096 / APK v3） | **PASS** | CN=SITCON 2027 Merch POS, cert=855e4a2cc84808e6... |
 | `QA-PKG-04` | Packaging | Manifest 版本與商業合規（v2.7.2 / non-debuggable） | **PASS** | org.sitcon.merch v2.7.2 (code 14), minSdk 29 / targetSdk 33 |
 | `QA-PKG-05` | Packaging | APK 資源完整性檢查 | **PASS** | 12 entries verified |
 | `QA-PKG-06` | Packaging | Android 獨立收銀端 APK 簽章與 Manifest 合規 | **PASS** | org.sitcon.merch.client v2.7.2 (code 14), zipalign + apksigner + non-debuggable PASS |
 | `QA-BIZ-01` | Core & Crypto | 雙層憑證約束、IPv4/IPv6 CIDR、綁卡／匯入／批次去重行為單元測試 | **PASS** | cA=FALSE / CIDR /0 拒絕 / 7 組綁卡守門 / CSV 回滾撤銷 / 批次去重與 409 行為測試全過 |
-| `QA-B1-01` | B1 Firmware | NIIMBOT B1 receipt 韌體協定共用模組、名牌感應與出單提示音 | **PASS** | 20 項 JVM 測試（封包／分段解析／壞校驗重同步／名牌感應即帶入／ESC/POS 點陣圖）＋ NB55／Android／iOS／Web 四端一致 |
+| `QA-B1-01` | B1 Firmware | NIIMBOT B1 receipt 韌體協定共用模組、名牌感應與出單提示音 | **PASS** | 31 項 JVM 測試（封包／分段解析／壞校驗重同步／名牌感應即帶入／ESC/POS 點陣圖）＋ NB55／Android／iOS／Web 四端一致 |
 | `QA-CRYPTO-01` | Core & Crypto | 跨語言 HMAC-SHA256 請求簽章向量比對（4 組） | **PASS** | Java ↔ Python UTF-8/CJK 簽章位元級一致 |
 | `QA-TLS-01` | TLS & SDK | AEAD 強加密套件白名單與 TLS 1.2/1.3 強制檢查 | **PASS** | 6 suites verified, zero CBC/SHA1/RSA |
 | `QA-TLS-02` | TLS & SDK | OpenSSL 雙層 Root CA → Leaf 憑證鏈嚴格驗證 | **PASS** | openssl verify -CAfile: OK |
