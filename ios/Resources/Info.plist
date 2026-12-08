@@ -37,11 +37,8 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用於透過區域網路 HTTPS 連線與自動探索現場 NB55 紀念品攤位收銀主機。</string>
-	<key>UILaunchScreen</key>
-	<dict>
-		<key>UIColorName</key>
-		<string>LaunchBackground</string>
-	</dict>
+	<key>UILaunchStoryboardName</key>
+	<string>LaunchScreen</string>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

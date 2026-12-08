@@ -364,7 +364,8 @@ final class B1BleNfcReader: NSObject {
             try? await Task.sleep(nanoseconds: 150_000_000) // stock handler must apply it before the job starts
             sentDensity = d
         }
-        try await sendPaced(payload)
+        let total = max(1, payload.count)
+        try await sendPaced(payload) { [weak self] done in self?.onPrintProgress?(Double(done) / Double(total)) }
         if beep {
             try await writeAll(Data([0x1B, 0x42, 0x01, 0x01]))
             _ = await queryStatus(1, timeout: 2.0)
@@ -372,15 +373,22 @@ final class B1BleNfcReader: NSObject {
     }
 
     /// Sends raster segments, waiting for a `DLE EOT 1` reply about every 4 KB and after the last one.
-    private func sendPaced(_ payload: Data) async throws {
+    /// Print transfer progress 0...1 (bytes confirmed by the B1), for the app's progress bar.
+    var onPrintProgress: ((Double) -> Void)?
+
+    /// `progress(done)`: bytes of `payload` the B1 has acknowledged so far.
+    private func sendPaced(_ payload: Data, progress: ((Int) -> Void)? = nil) async throws {
         let segs = Self.splitEscPosSegments(payload)
         var sinceAck = 0
+        var sent = 0
         for (i, seg) in segs.enumerated() {
             try await writeAll(seg, fast: true)
             sinceAck += seg.count
+            sent += seg.count
             if sinceAck >= Self.ackEveryBytes || i == segs.count - 1 {
                 sinceAck = 0
                 guard await queryStatus(1, timeout: 6.0) != nil else { throw B1BlePrintError.noReply }
+                progress?(sent)
             }
         }
     }
@@ -413,6 +421,8 @@ final class B1BleNfcReader: NSObject {
             try? await Task.sleep(nanoseconds: 150_000_000)
             sentDensity = d
         }
+        let total = max(1, chunks.reduce(0) { $0 + $1.count })
+        var before = 0
         for (i, chunk) in chunks.enumerated() {
             if i > 0 {
                 try await waitUntilIdle(afterRows: chunk.count / 16)
@@ -422,7 +432,9 @@ final class B1BleNfcReader: NSObject {
                     _ = await queryReply(Data([0x1B, 0x68, Self.contBackfeedDots]), timeout: 1.0)
                 }
             }
-            try await sendPaced(chunk)
+            let base = before
+            try await sendPaced(chunk) { [weak self] done in self?.onPrintProgress?(Double(base + done) / Double(total)) }
+            before += chunk.count
         }
     }
 

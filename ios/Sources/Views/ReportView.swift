@@ -200,7 +200,7 @@ struct ReportView: View {
                         } label: {
                             HStack {
                                 Spacer()
-                                if isPrinting {
+                                if isPrinting || store.isPrintBusy {
                                     ProgressView()
                                 } else {
                                     Label(
@@ -214,7 +214,7 @@ struct ReportView: View {
                                 Spacer()
                             }
                         }
-                        .disabled(isPrinting || store.isOffline || store.printerTarget == "none")
+                        .disabled(isPrinting || store.isPrintBusy || store.isOffline || store.printerTarget == "none")
 
                         if store.isAdmin {
                             Button {

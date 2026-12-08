@@ -135,6 +135,7 @@ struct CheckoutView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 24)
             }
+            .softScrollEdges()
             .scrollDismissesKeyboard(.interactively)
             .refreshable {
                 await store.refreshInfo()
@@ -258,6 +259,7 @@ struct CartCheckoutPanel: View {
             CartCheckoutCardsContent(onFinished: onFinished)
                 .padding(14)
         }
+        .softScrollEdges()
         .scrollDismissesKeyboard(.interactively)
         .background(Color(.systemGroupedBackground))
     }

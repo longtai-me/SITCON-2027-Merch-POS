@@ -1,110 +1,154 @@
 import SwiftUI
 
+// MARK: - Admin settings draft
+
+/// One editable host setting: what the admin is typing (`value`) and the host's current value (`base`).
+/// Untouched fields follow the host; a field edited here keeps the edit and is flagged when the host value
+/// changes underneath it (another admin saved), so a save never silently overwrites that change.
+struct DraftSlot<T: Equatable>: Equatable {
+    var value: T
+    var base: T
+    var hostChanged = false
+    var dirty: Bool { value != base }
+    var conflict: Bool { dirty && hostChanged }
+}
+
+/// Drafts of the admin cards (2, 4–7). Saved together with one POST /api/settings, which overwrites every field,
+/// so saving is only possible once a complete host snapshot has been loaded.
+@MainActor
+final class AdminSettingsDraft: ObservableObject {
+    @Published var prefix = DraftSlot(value: "", base: "")
+    @Published var nb55Terminal = DraftSlot(value: "", base: "")
+    @Published var footer = DraftSlot(value: "", base: "")
+    @Published var shifts = DraftSlot(value: "", base: "")
+    @Published var coupons = DraftSlot(value: "", base: "")
+    @Published var catalog = DraftSlot(value: "", base: "")
+    @Published var staff = DraftSlot(value: "", base: "")
+    @Published var stub = DraftSlot(value: false, base: false)
+    @Published var watermark = DraftSlot(value: false, base: false)
+    /// A complete snapshot (catalog, coupons, staff present) has been loaded from the host.
+    @Published private(set) var loaded = false
+
+    private var lastRev: Int64?
+
+    var dirtyCount: Int {
+        [prefix.dirty, nb55Terminal.dirty, footer.dirty, shifts.dirty, coupons.dirty, catalog.dirty, staff.dirty,
+         stub.dirty, watermark.dirty].filter { $0 }.count
+    }
+
+    var conflictCount: Int {
+        [prefix.conflict, nb55Terminal.conflict, footer.conflict, shifts.conflict, coupons.conflict, catalog.conflict,
+         staff.conflict, stub.conflict, watermark.conflict].filter { $0 }.count
+    }
+
+    /// `adopt`: take every host value (after our own save, or when discarding).
+    func sync(from info: POSInfo?, adopt: Bool = false) {
+        guard let info, let catalogRaw = info.catalogRaw, let couponsRaw = info.couponsRaw,
+              let staffRaw = info.staffRaw else { return }
+        if !adopt, loaded, info.rev != nil, info.rev == lastRev { return }
+        let take = adopt || !loaded
+        Self.merge(&prefix, info.prefix ?? "S27", take)
+        Self.merge(&nb55Terminal, info.nb55Terminal ?? "NB55-主機", take)
+        Self.merge(&footer, info.footer ?? "", take)
+        Self.merge(&shifts, info.shiftsRaw ?? (info.shifts?.joined(separator: "\n") ?? ""), take)
+        Self.merge(&coupons, couponsRaw, take)
+        Self.merge(&catalog, catalogRaw, take)
+        Self.merge(&staff, staffRaw, take)
+        Self.merge(&stub, info.stub ?? false, take)
+        Self.merge(&watermark, info.testWatermark ?? false, take)
+        lastRev = info.rev
+        loaded = true
+    }
+
+    private static func merge<T: Equatable>(_ s: inout DraftSlot<T>, _ host: T, _ take: Bool) {
+        if take || !s.dirty {
+            s = DraftSlot(value: host, base: host)
+        } else if host != s.base {
+            s.base = host
+            s.hostChanged = s.dirty      // someone else changed it; only a conflict if ours still differs
+        }
+    }
+
+    func discardAll() {
+        prefix.value = prefix.base; nb55Terminal.value = nb55Terminal.base; footer.value = footer.base
+        shifts.value = shifts.base; coupons.value = coupons.base; catalog.value = catalog.base
+        staff.value = staff.base; stub.value = stub.base; watermark.value = watermark.base
+        clearHostFlags()
+    }
+
+    private func clearHostFlags() {
+        prefix.hostChanged = false; nb55Terminal.hostChanged = false; footer.hostChanged = false
+        shifts.hostChanged = false; coupons.hostChanged = false; catalog.hostChanged = false
+        staff.hostChanged = false; stub.hostChanged = false; watermark.hostChanged = false
+    }
+
+    func payload() -> AdminSettingsPayload {
+        AdminSettingsPayload(
+            prefix: prefix.value.trimmingCharacters(in: .whitespacesAndNewlines),
+            nb55Terminal: nb55Terminal.value.trimmingCharacters(in: .whitespacesAndNewlines),
+            footer: footer.value,
+            shiftsRaw: shifts.value,
+            coupons: coupons.value,
+            catalog: catalog.value,
+            staffRaw: staff.value,
+            stub: stub.value,
+            testWatermark: watermark.value
+        )
+    }
+}
+
+// MARK: - Settings tab
+
 struct SettingsView: View {
     @EnvironmentObject private var store: POSStore
+    @StateObject private var draft = AdminSettingsDraft()
 
     @State private var editingTerminal = ""
     @State private var terminalError: String?
     @State private var showLogoutConfirm = false
+    @State private var showClearPinConfirm = false
+    @State private var showDiscardConfirm = false
     @State private var showRestockSheet = false
     @State private var showAuditsSheet = false
     @State private var exportURL: URL?
-
-    // Admin form fields (aligned with Pixel 10 & NB55 8-card order)
-    @State private var draftPrefix = ""
-    @State private var draftNb55Term = ""
-    @State private var draftFooter = ""
-    @State private var draftShifts = ""
-    @State private var draftCoupons = ""
-    @State private var draftCatalog = ""
-    @State private var draftStaff = ""
-    @State private var draftStub = false
-    @State private var draftWatermark = false
     @State private var isSavingAdmin = false
-    @State private var syncedCatalogBase = ""
-    @State private var syncedCouponsBase = ""
-    @State private var syncedPrefixBase = ""
-    @State private var syncedNb55TermBase = ""
-    @State private var syncedFooterBase = ""
-    @State private var syncedShiftsBase = ""
-    @State private var syncedStaffBase = ""
-    @State private var initializedDrafts = false
+    @State private var pendingDensity: Int?
+    @State private var pendingBeep: Bool?
 
-    private let densityLabels = [
-        (1, "極淡"),
-        (2, "偏淡"),
-        (3, "標準"),
-        (4, "偏濃"),
-        (5, "極濃")
-    ]
+    private let densityLabels = [(1, "極淡"), (2, "偏淡"), (3, "標準"), (4, "偏濃"), (5, "極濃")]
 
     var body: some View {
-        List {
-            // 1. 本機出單機與印表機（對齊 Pixel 10 #1）
-            printerSection
-
-            // 2. 收據選項（對齊 Pixel 10 #2，管理員）
-            if store.isAdmin {
-                receiptOptionsSection
-            }
-
-            // 3. 收銀端與主機連線（對齊 Pixel 10 #3）
-            connectionSection
-
-            if store.isAdmin {
-                // 4. 基本設定（對齊 Pixel 10 #4）
-                basicSettingsSection
-
-                // 5. 折扣碼（對齊 Pixel 10 #5）
-                couponsSection
-
-                // 6. 商品目錄與庫存（對齊 Pixel 10 #6）
-                catalogSection
-
-                // 7. 授權人員（對齊 Pixel 10 #7）
-                staffSection
-
-                // 8. 備份與稽核（對齊 Pixel 10 #8）
-                backupAuditSection
-
-                // 底部「儲存設定」主按鈕（對齊 Pixel 10 & NB55）
-                Section {
-                    Button {
-                        Task { await saveAllAdminSettings() }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if isSavingAdmin {
-                                ProgressView()
-                            } else {
-                                Text("儲存設定")
-                                    .font(.headline)
-                            }
-                            Spacer()
-                        }
-                    }
-                    .disabled(isSavingAdmin || store.isOffline)
+        NavigationStack {
+            List {
+                // 1. 本機出單機與印表機（對齊 Pixel 10 #1）
+                printerSection
+                if store.isAdmin {
+                    // 2. 收據選項（對齊 Pixel 10 #2，管理員）
+                    receiptOptionsSection
                 }
+                // 3. 收銀端與主機連線（對齊 Pixel 10 #3）
+                connectionSection
+                if store.isAdmin {
+                    // 4. 基本設定 / 5. 折扣碼 / 6. 商品目錄與庫存 / 7. 授權人員（對齊 Pixel 10 #4–#7）
+                    basicSettingsSection
+                    hostListsSection
+                    // 8. 備份與稽核（對齊 Pixel 10 #8）
+                    backupAuditSection
+                }
+                accountSection
             }
+            .listStyle(.insetGrouped)
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .bottom) { saveBar }
         }
-        .listStyle(.insetGrouped)
         .onAppear {
             editingTerminal = store.terminalName
             terminalError = nil
-            if !initializedDrafts {
-                syncDraftsFromInfo(force: true)
-                initializedDrafts = true
-            } else {
-                syncDraftsFromInfo(force: false)
-            }
+            draft.sync(from: store.info)
         }
         .onChange(of: store.info?.rev) { _ in
-            syncDraftsFromInfo(force: false)
-        }
-        .onChange(of: showRestockSheet) { showing in
-            if !showing {
-                syncDraftsFromInfo(force: false)
-            }
+            draft.sync(from: store.info)
         }
         .alert("確定要登出嗎？", isPresented: $showLogoutConfirm) {
             Button("登出 / 切換人員", role: .destructive) {
@@ -112,7 +156,19 @@ struct SettingsView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("登出後需重新於 NB55 核准登入，不會影響已結帳訂單或現行班別。")
+            Text(draft.dirtyCount > 0
+                 ? "尚有 \(draft.dirtyCount) 項設定未儲存，登出後會遺失。登出後需重新於 NB55 核准登入，不影響已結帳訂單或現行班別。"
+                 : "登出後需重新於 NB55 核准登入，不會影響已結帳訂單或現行班別。")
+        }
+        .alert("清除 HTTPS 憑證綁定？", isPresented: $showClearPinConfirm) {
+            Button("清除綁定", role: .destructive) { store.clearPinnedFingerprint() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("下次連線會重新顯示主機憑證指紋，請與 NB55 畫面上的指紋核對後再信任。")
+        }
+        .confirmationDialog("捨棄 \(draft.dirtyCount) 項未儲存的變更？", isPresented: $showDiscardConfirm, titleVisibility: .visible) {
+            Button("捨棄變更", role: .destructive) { draft.discardAll() }
+            Button("繼續編輯", role: .cancel) {}
         }
         .sheet(isPresented: $showRestockSheet) {
             QuickRestockSheet()
@@ -137,80 +193,56 @@ struct SettingsView: View {
     // MARK: - Card 1: 本機出單機與印表機
 
     private var printerSection: some View {
-        Section {
+        let p = store.info?.printer
+        let connected = p?.connected ?? false
+        return Section {
             Picker("本機指定出單機", selection: $store.printerTarget) {
                 ForEach(store.availablePrinterTargets) { opt in
                     Text(opt.label).tag(opt.id)
                 }
             }
 
-            let p = store.info?.printer
-            HStack {
-                Text("主機連線狀態")
-                Spacer()
-                Label(
-                    (p?.connected ?? false) ? (p?.status ?? "就緒") : (p?.status ?? "未連線"),
-                    systemImage: (p?.connected ?? false) ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
-                )
+            // 標題在上、狀態在下：狀態文字很長（「NB55 內建已就緒 · 藍牙 InnerPrinter（待命）」），
+            // 放進 LabeledContent 的右欄會被擠成窄欄，iOS 26 上算出很高的列卻只畫出第一行。
+            VStack(alignment: .leading, spacing: 4) {
+                Text("主機出單機")
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: connected ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    Text(p?.status ?? (connected ? "就緒" : "未連線"))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle((p?.connected ?? false) ? .green : .orange)
+                .foregroundStyle(connected ? .green : .orange)
             }
             if let summary = p?.routingSummary, !summary.isEmpty {
-                HStack {
-                    Text("主機預設出紙")
-                    Spacer()
-                    Text(summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                LabeledContent("主機預設出紙") {
+                    Text(summary).font(.caption).foregroundStyle(.secondary)
                 }
             }
 
             if store.isAdmin {
-                let curDensity = p?.density ?? 3
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("墨水濃度（1–5 級）")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 6) {
-                        ForEach(densityLabels, id: \.0) { val, lbl in
-                            let sel = (curDensity == val)
-                            Button {
-                                Task { await store.updatePrinterDensity(val) }
-                            } label: {
-                                Text(lbl)
-                                    .font(.caption.weight(sel ? .bold : .medium))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 7)
-                                    .background(sel ? Color.accentColor : Color(.secondarySystemBackground))
-                                    .foregroundStyle(sel ? .white : .primary)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(store.isOffline)
+                densityPicker(current: p?.density ?? 3)
+                Toggle(isOn: Binding(
+                    get: { pendingBeep ?? p?.b1Beep ?? false },
+                    set: { on in
+                        pendingBeep = on
+                        Task {
+                            await store.updatePrinterB1Beep(on)
+                            pendingBeep = nil
                         }
                     }
-                }
-                .padding(.vertical, 4)
-
-                Toggle(isOn: Binding(
-                    get: { p?.b1Beep ?? false },
-                    set: { on in Task { await store.updatePrinterB1Beep(on) } }
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("B1 出單提示音")
-                        Text("B1 收到整張收據時嗶一聲，需新版 B1 receipt 韌體")
+                        Text("B1 收到整張收據時嗶一聲（需新版 B1 receipt 韌體）")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
-                .disabled(store.isOffline || p?.b1Beep == nil)
+                .disabled(store.isOffline || p?.b1Beep == nil || pendingBeep != nil)
             } else if let densityLabel = p?.densityLabel, !densityLabel.isEmpty {
-                HStack {
-                    Text("列印濃度")
-                    Spacer()
-                    Text(densityLabel)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                LabeledContent("列印濃度") {
+                    Text(densityLabel).font(.caption).foregroundStyle(.secondary)
                 }
             }
 
@@ -219,40 +251,93 @@ struct SettingsView: View {
             } label: {
                 Label("列印測試頁", systemImage: "printer")
             }
-            .disabled(store.isOffline)
+            .disabled(store.isOffline || store.printerTarget == "none" || store.isPrintBusy)
 
-            Button {
-                Task { await store.runTestBeep() }
-            } label: {
-                Label("測試 B1 蜂鳴器", systemImage: "speaker.wave.2")
+            if store.printerTarget != "none" && store.printerTarget != "nb55" {
+                Button {
+                    Task { await store.runTestBeep() }
+                } label: {
+                    Label("測試 B1 蜂鳴器", systemImage: "speaker.wave.2")
+                }
+                .disabled(store.isOffline)
             }
-            .disabled(store.isOffline || store.printerTarget == "none")
         } header: {
             Text("本機出單機與印表機")
         } footer: {
-            Text("每台收銀機皆可獨立指定出單機（NB55 內建／藍牙出單機／不出單），互不干擾。選「本機 BLE 直連」時，iPhone 以讀名牌的同一條 BLE 連線直接讓 B1 出單（需支援 BLE 出單的新版 B1 receipt 韌體）；此時該台 B1 不可再被 NB55 或其他裝置以藍牙連線。")
+            if store.usesLocalBle {
+                Text("本機 BLE 直連：iPhone 以讀名牌的同一條 BLE 連線讓 B1 出單（需新版 B1 receipt 韌體），這台 B1 不可再被 NB55 或其他裝置以藍牙連線。")
+            } else {
+                Text("每台收銀機可各自指定出單機，互不干擾。")
+            }
         }
+    }
+
+    private func densityPicker(current: Int) -> some View {
+        let shown = pendingDensity ?? current
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("墨水濃度（1–5 級）")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                if pendingDensity != nil {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+            HStack(spacing: 6) {
+                ForEach(densityLabels, id: \.0) { val, lbl in
+                    let sel = shown == val
+                    Button {
+                        guard val != current else { return }
+                        pendingDensity = val
+                        Task {
+                            await store.updatePrinterDensity(val)
+                            pendingDensity = nil
+                        }
+                    } label: {
+                        Text(lbl)
+                            .font(.caption.weight(sel ? .bold : .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(sel ? Color.accentColor : Color(.secondarySystemBackground))
+                            .foregroundStyle(sel ? .white : .primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isOffline || pendingDensity != nil)
+                    .accessibilityLabel("濃度 \(val)：\(lbl)")
+                    .accessibilityAddTraits(sel ? .isSelected : [])
+                }
+            }
+        }
+        .padding(.vertical, 4)
     }
 
     // MARK: - Card 2: 收據選項
 
     private var receiptOptionsSection: some View {
-        Section("收據選項") {
-            Toggle("結帳同時印存根聯", isOn: $draftStub)
-            Toggle("列印「測試」浮水印", isOn: $draftWatermark)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("收據頁尾文字")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                TextField("感謝支持 SITCON 2027！", text: $draftFooter)
+        Section {
+            Toggle(isOn: $draft.stub.value) {
+                DraftLabel(title: "結帳同時印存根聯", dirty: draft.stub.dirty, conflict: draft.stub.conflict)
             }
+            Toggle(isOn: $draft.watermark.value) {
+                DraftLabel(title: "列印「測試」浮水印", dirty: draft.watermark.dirty, conflict: draft.watermark.conflict)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                DraftLabel(title: "收據頁尾文字", dirty: draft.footer.dirty, conflict: draft.footer.conflict, caption: true)
+                TextField("感謝支持 SITCON 2027！", text: $draft.footer.value, axis: .vertical)
+                    .lineLimit(1...4)
+            }
+        } header: {
+            Text("收據選項")
         }
+        .disabled(!draft.loaded)
     }
 
     // MARK: - Card 3: 收銀端與主機連線
 
     private var connectionSection: some View {
-        Section("收銀端與主機連線") {
+        let trimmedTerminal = editingTerminal.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Section("收銀端與主機連線") {
             HStack {
                 Image(systemName: store.isAdmin ? "person.badge.shield.checkmark.fill" : "person.fill")
                     .font(.title2)
@@ -268,40 +353,43 @@ struct SettingsView: View {
             }
             .padding(.vertical, 2)
 
-            HStack {
-                TextField("本機收銀台名稱（如 iPhone-A台）", text: $editingTerminal)
-                Button("儲存") {
-                    terminalError = store.validateAndSaveTerminalName(editingTerminal)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("本機收銀台名稱")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                HStack {
+                    TextField("如 iPhone-A台", text: $editingTerminal)
+                        .submitLabel(.done)
+                        .onSubmit { saveTerminal() }
+                        .onChange(of: editingTerminal) { _ in terminalError = nil }
+                    Button("儲存") { saveTerminal() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(trimmedTerminal.isEmpty || trimmedTerminal == store.terminalName)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-            }
-            if let err = terminalError {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                if let err = terminalError {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
             }
 
             Toggle("收銀時保持螢幕常亮", isOn: $store.keepScreenAwake)
 
-            HStack {
-                Text("主機網址")
-                Spacer()
+            LabeledContent("主機網址") {
                 Text(store.serverURL)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
             }
-            HStack {
-                Text("伺服器版本")
-                Spacer()
+            LabeledContent("伺服器版本") {
                 Text("v\(store.info?.appVersion ?? "—")")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            HStack {
-                Text("CoreNFC 名牌感應")
-                Spacer()
+            LabeledContent("CoreNFC 名牌感應") {
                 Text(NFCBadgeReader.isAvailable ? "支援" : "不支援（模擬器或無 NFC）")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -314,10 +402,9 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("清除綁定", role: .destructive) {
-                            store.clearPinnedFingerprint()
-                        }
-                        .font(.caption)
+                        Button("清除綁定", role: .destructive) { showClearPinConfirm = true }
+                            .font(.caption)
+                            .buttonStyle(.borderless)
                     }
                     Text(store.pinnedFingerprint)
                         .font(.system(.caption2, design: .monospaced))
@@ -329,110 +416,89 @@ struct SettingsView: View {
             Button {
                 Task {
                     await store.reconnectNow(silent: false)
-                    syncDraftsFromInfo(force: true)
+                    draft.sync(from: store.info)   // keeps unsaved edits; untouched fields follow the host
                 }
             } label: {
                 Label("立即重連並同步主機", systemImage: "arrow.triangle.2.circlepath")
             }
-
-            Button(role: .destructive) {
-                showLogoutConfirm = true
-            } label: {
-                Label("登出 / 切換人員", systemImage: "rectangle.portrait.and.arrow.right")
-            }
         }
+    }
+
+    private func saveTerminal() {
+        terminalError = store.validateAndSaveTerminalName(editingTerminal)
+        if terminalError == nil { editingTerminal = store.terminalName }
     }
 
     // MARK: - Card 4: 基本設定
 
     private var basicSettingsSection: some View {
         Section("基本設定") {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("單號前綴")
-                    .font(.caption.weight(.semibold))
+            if !draft.loaded {
+                Label("正在從主機載入設定…（載入完成前無法編輯或儲存）", systemImage: "hourglass")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("S27", text: $draftPrefix)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                DraftLabel(title: "單號前綴", dirty: draft.prefix.dirty, conflict: draft.prefix.conflict, caption: true)
+                TextField("S27", text: $draft.prefix.value)
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text("NB55 主機收銀台名稱")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                TextField("NB55-主機", text: $draftNb55Term)
+                DraftLabel(title: "NB55 主機收銀台名稱", dirty: draft.nb55Terminal.dirty, conflict: draft.nb55Terminal.conflict, caption: true)
+                TextField("NB55-主機", text: $draft.nb55Terminal.value)
+                    .autocorrectionDisabled()
             }
-            VStack(alignment: .leading, spacing: 4) {
-                Text("班別清單（每行一個）")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                TextEditor(text: $draftShifts)
-                    .font(.system(.footnote, design: .monospaced))
-                    .frame(minHeight: 68)
+            NavigationLink {
+                RawSettingEditor(title: "班別清單", slot: $draft.shifts,
+                                 help: "每行一個班別，例如：\n班A\n班B")
+            } label: {
+                RawSettingRow(title: "班別清單", summary: SettingsSummary.shifts(draft.shifts.value), slot: draft.shifts)
             }
         }
+        .disabled(!draft.loaded)
     }
 
-    // MARK: - Card 5: 折扣碼
+    // MARK: - Cards 5–7: 折扣碼、商品目錄與庫存、授權人員
 
-    private var couponsSection: some View {
+    private var hostListsSection: some View {
         Section {
-            TextEditor(text: $draftCoupons)
-                .font(.system(.footnote, design: .monospaced))
-                .frame(minHeight: 88)
-        } header: {
-            Text("折扣碼")
-        } footer: {
-            Text("格式：折扣碼,折抵值[,說明[,上限]]（例如 SITCON42,42,大會折抵 或 VIP10,10%,VIP優惠,50）")
-        }
-    }
-
-    // MARK: - Card 6: 商品目錄與庫存
-
-    private var catalogSection: some View {
-        Section {
+            NavigationLink {
+                RawSettingEditor(title: "折扣碼", slot: $draft.coupons,
+                                 help: "每行一組：折扣碼,折抵值[,說明[,上限]]\n例如 SITCON42,42,大會折抵 或 VIP10,10%,VIP優惠,50")
+            } label: {
+                RawSettingRow(title: "折扣碼", summary: SettingsSummary.coupons(draft.coupons.value), slot: draft.coupons)
+            }
+            NavigationLink {
+                RawSettingEditor(title: "商品目錄", slot: $draft.catalog,
+                                 help: "[分類] 一行，其下每行：品名,單價[,庫存[,每人限領[,SKU]]]\n固定 SKU 可防止改名錯帳。")
+            } label: {
+                RawSettingRow(title: "商品目錄", summary: SettingsSummary.catalog(draft.catalog.value), slot: draft.catalog)
+            }
             Button {
                 showRestockSheet = true
             } label: {
-                Label("＋ 快速補貨 / 調整庫存", systemImage: "shippingbox.fill")
+                Label("快速補貨 / 調整庫存", systemImage: "shippingbox.fill")
             }
             .disabled(store.isOffline)
-
-            TextEditor(text: $draftCatalog)
-                .font(.system(.footnote, design: .monospaced))
-                .frame(minHeight: 140)
-        } header: {
-            Text("商品目錄與庫存")
-        } footer: {
-            Text("[分類] 與 品名,單價[,庫存[,每人限領[,SKU]]]（固定 SKU 可防止改名錯帳）")
-        }
-    }
-
-    // MARK: - Card 7: 授權人員
-
-    private var staffSection: some View {
-        Section {
-            TextEditor(text: $draftStaff)
-                .font(.system(.footnote, design: .monospaced))
-                .textInputAutocapitalization(.characters)
-                .autocorrectionDisabled()
-                .frame(minHeight: 72)
-
+            NavigationLink {
+                RawSettingEditor(title: "授權人員", slot: $draft.staff, uppercase: true,
+                                 help: "每行一個工號。已綁卡後僅限名單內卡片登入；留空則不限制。")
+            } label: {
+                RawSettingRow(title: "授權人員", summary: SettingsSummary.staff(draft.staff.value), slot: draft.staff)
+            }
             Button {
                 Task {
-                    exportURL = await store.exportTempFile(
-                        path: "/api/export/staff.csv",
-                        filename: "SITCON2027_staff.csv"
-                    )
+                    exportURL = await store.exportTempFile(path: "/api/export/staff.csv", filename: "SITCON2027_staff.csv")
                 }
             } label: {
                 Label("匯出人員 CSV", systemImage: "person.2.badge.gearshape")
             }
             .disabled(store.isOffline)
         } header: {
-            Text("授權人員")
-        } footer: {
-            Text("每行一個工號（已綁卡後僅限名單內卡片登入，留空不限制）")
+            Text("折扣碼、商品與人員")
         }
+        .disabled(!draft.loaded)
     }
 
     // MARK: - Card 8: 備份與稽核
@@ -442,6 +508,7 @@ struct SettingsView: View {
             Button {
                 Task {
                     let df = DateFormatter()
+                    df.locale = Locale(identifier: "en_US_POSIX")
                     df.dateFormat = "yyyyMMdd_HHmm"
                     let fn = "SITCON2027_backup_\(df.string(from: Date())).json"
                     exportURL = await store.exportTempFile(path: "/api/backup/export", filename: fn)
@@ -460,57 +527,193 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Helpers
-
-    private func syncDraftsFromInfo(force: Bool = false) {
-        guard let info = store.info else { return }
-        let newPrefix = info.prefix ?? "S27"
-        let newNb55 = info.nb55Terminal ?? "NB55-主機"
-        let newFooter = info.footer ?? ""
-        let newShifts = info.shiftsRaw ?? (info.shifts?.joined(separator: "\n") ?? "")
-        let newCoupons = info.couponsRaw ?? ""
-        let newCatalog = info.catalogRaw ?? ""
-        let newStaff = info.staffRaw ?? ""
-
-        if force || draftPrefix == syncedPrefixBase { draftPrefix = newPrefix }
-        if force || draftNb55Term == syncedNb55TermBase { draftNb55Term = newNb55 }
-        if force || draftFooter == syncedFooterBase { draftFooter = newFooter }
-        if force || draftShifts == syncedShiftsBase { draftShifts = newShifts }
-        if force || draftCoupons == syncedCouponsBase { draftCoupons = newCoupons }
-        if force || draftCatalog == syncedCatalogBase { draftCatalog = newCatalog }
-        if force || draftStaff == syncedStaffBase { draftStaff = newStaff }
-        if force {
-            draftStub = info.stub ?? false
-            draftWatermark = info.testWatermark ?? false
+    private var accountSection: some View {
+        Section {
+            Button(role: .destructive) {
+                showLogoutConfirm = true
+            } label: {
+                Label("登出 / 切換人員", systemImage: "rectangle.portrait.and.arrow.right")
+            }
         }
+    }
 
-        syncedPrefixBase = newPrefix
-        syncedNb55TermBase = newNb55
-        syncedFooterBase = newFooter
-        syncedShiftsBase = newShifts
-        syncedCouponsBase = newCoupons
-        syncedCatalogBase = newCatalog
-        syncedStaffBase = newStaff
+    // MARK: - Save bar (admin drafts)
+
+    @ViewBuilder
+    private var saveBar: some View {
+        if store.isAdmin && (draft.dirtyCount > 0 || isSavingAdmin) {
+            VStack(spacing: 0) {
+                Divider()
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(draft.dirtyCount) 項設定尚未儲存")
+                            .font(.subheadline.weight(.semibold))
+                        if draft.conflictCount > 0 {
+                            Text("其中 \(draft.conflictCount) 項已被其他人在主機修改，儲存會覆蓋")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        } else if store.isOffline {
+                            Text("已斷線，恢復連線後才能儲存")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                    Spacer()
+                    Button("捨棄") { showDiscardConfirm = true }
+                        .disabled(isSavingAdmin)
+                    Button {
+                        Task { await saveAllAdminSettings() }
+                    } label: {
+                        if isSavingAdmin {
+                            ProgressView()
+                        } else {
+                            Text("儲存").bold()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isSavingAdmin || store.isOffline || !draft.loaded)
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 10)
+            }
+            .background(.bar)
+        }
     }
 
     private func saveAllAdminSettings() async {
+        guard draft.loaded else { return }
         isSavingAdmin = true
         defer { isSavingAdmin = false }
-        let payload = AdminSettingsPayload(
-            prefix: draftPrefix.trimmingCharacters(in: .whitespacesAndNewlines),
-            nb55Terminal: draftNb55Term.trimmingCharacters(in: .whitespacesAndNewlines),
-            footer: draftFooter,
-            shiftsRaw: draftShifts,
-            coupons: draftCoupons,
-            catalog: draftCatalog,
-            staffRaw: draftStaff,
-            stub: draftStub,
-            testWatermark: draftWatermark
-        )
-        let ok = await store.saveAdminSettings(payload)
-        if ok {
-            syncDraftsFromInfo(force: true)
+        if await store.saveAdminSettings(draft.payload()) {
+            draft.sync(from: store.info, adopt: true)   // host may normalise what we sent
         }
+    }
+}
+
+// MARK: - Draft helpers
+
+/// Field title with an "edited" / "changed on host" marker.
+private struct DraftLabel: View {
+    let title: String
+    let dirty: Bool
+    let conflict: Bool
+    var caption = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if caption {
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            } else {
+                Text(title)
+            }
+            if conflict {
+                Label("主機已被修改", systemImage: "exclamationmark.triangle.fill")
+                    .labelStyle(.titleAndIcon)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.orange)
+            } else if dirty {
+                Text("已修改")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
+        }
+    }
+}
+
+private struct RawSettingRow: View {
+    let title: String
+    let summary: String
+    let slot: DraftSlot<String>
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            DraftLabel(title: title, dirty: slot.dirty, conflict: slot.conflict)
+            Text(summary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// Full-screen editor for a multi-line host setting (catalog, coupons, staff, shifts).
+private struct RawSettingEditor: View {
+    let title: String
+    @Binding var slot: DraftSlot<String>
+    var uppercase = false
+    let help: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if slot.conflict {
+                Label("你編輯期間，主機上的「\(title)」已被其他人修改；儲存會以你的內容覆蓋。可先「還原」查看主機版本。",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal)
+                    .padding(.vertical, 8)
+            }
+            TextEditor(text: $slot.value)
+                .font(.system(.footnote, design: .monospaced))
+                .textInputAutocapitalization(uppercase ? .characters : .never)
+                .autocorrectionDisabled()
+                .focused($focused)
+                .padding(.horizontal, 12)
+            Divider()
+            Text(help)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("還原") {
+                    slot.value = slot.base
+                    slot.hostChanged = false
+                }
+                .disabled(!slot.dirty)
+            }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") { focused = false }
+            }
+        }
+    }
+}
+
+enum SettingsSummary {
+    private static func lines(_ s: String) -> [String] {
+        s.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+    }
+
+    static func shifts(_ s: String) -> String {
+        let l = lines(s)
+        return l.isEmpty ? "未設定" : "\(l.count) 個：" + l.joined(separator: "、")
+    }
+
+    static func coupons(_ s: String) -> String {
+        let l = lines(s)
+        return l.isEmpty ? "未設定折扣碼" : "\(l.count) 組：" + l.map { $0.split(separator: ",").first.map(String.init) ?? $0 }.joined(separator: "、")
+    }
+
+    static func catalog(_ s: String) -> String {
+        let l = lines(s)
+        let cats = l.filter { $0.hasPrefix("[") }.count
+        let items = l.count - cats
+        return items == 0 ? "尚無商品" : "\(items) 項商品" + (cats > 0 ? " · \(cats) 個分類" : "")
+    }
+
+    static func staff(_ s: String) -> String {
+        let l = lines(s)
+        return l.isEmpty ? "未限制（任何已綁卡人員皆可登入）" : "\(l.count) 人"
     }
 }
 

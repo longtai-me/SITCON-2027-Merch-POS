@@ -133,6 +133,7 @@ struct OrdersView: View {
             await store.loadOrders(query: searchText)
         }
         .scrollDismissesKeyboard(.interactively)
+        .softScrollEdges()
         .task {
             await store.loadOrders(query: searchText)
         }
@@ -304,7 +305,7 @@ struct OrderDetailSheet: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(isWorking)
+                        .disabled(isWorking || store.isPrintBusy)
 
                         if !order.voided {
                             Button {
@@ -318,7 +319,7 @@ struct OrderDetailSheet: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.bordered)
-                            .disabled(isWorking)
+                            .disabled(isWorking || store.isPrintBusy)
                         }
                     }
 

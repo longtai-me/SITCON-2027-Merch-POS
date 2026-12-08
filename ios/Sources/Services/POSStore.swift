@@ -160,7 +160,33 @@ final class POSStore: ObservableObject {
         setupB1NfcReader()
     }
 
+    // MARK: - Print activity (progress bar + print buttons disabled while anything prints)
+
+    struct PrintActivity: Equatable {
+        var label: String
+        /// nil = indeterminate (rendering on the host / host printer); 0...1 = BLE transfer to the B1.
+        var fraction: Double?
+    }
+
+    @Published private(set) var printActivity: PrintActivity?
+    var isPrintBusy: Bool { printActivity != nil }
+    private var printJobs = 0
+
+    private func beginPrint(_ label: String) {
+        printJobs += 1
+        printActivity = PrintActivity(label: label, fraction: nil)
+    }
+
+    private func endPrint() {
+        printJobs = max(0, printJobs - 1)
+        if printJobs == 0 { printActivity = nil }
+    }
+
     private func setupB1NfcReader() {
+        b1NfcReader.onPrintProgress = { [weak self] f in
+            guard let self, self.printActivity != nil else { return }
+            self.printActivity?.fraction = min(1, max(0, f))
+        }
         b1NfcAutoListen = b1NfcReader.autoListenEnabled
         b1NfcReader.onLinkReady = { [weak self] in self?.scheduleHeadArm() }
         b1NfcReader.onStateChanged = { [weak self] in
@@ -1251,6 +1277,8 @@ final class POSStore: ObservableObject {
 
     func printOrder(id: Int64, label: String) async -> Bool {
         if usesLocalBle { return await printOrderViaLocalBle(id: id, label: label) }
+        beginPrint(label)
+        defer { endPrint() }
         do {
             let res = try await api.printOrder(id: id, label: label, printerTarget: printerTarget)
             markRequestSucceeded()
@@ -1360,6 +1388,9 @@ final class POSStore: ObservableObject {
     }
 
     func printReport(mode: String, shift: String, terminal: String, cashFloat: Int?, countedCash: Int?) async {
+        guard !isPrintBusy else { return }
+        beginPrint(mode == "all" ? "全場總報表" : "班別報表")
+        defer { endPrint() }
         do {
             let res: PrintReportResponse
             if usesLocalBle {
@@ -1448,6 +1479,8 @@ final class POSStore: ObservableObject {
             _ = await runLocalBleJob(label: "測試頁", copyLabel: "收執聯") { [api] z, head in try await api.fetchTestEscPos(z: z, head: head) }
             return
         }
+        beginPrint("測試頁")
+        defer { endPrint() }
         do {
             let res = try await api.testPrint(printerTarget: printerTarget)
             markRequestSucceeded()
@@ -1502,9 +1535,12 @@ final class POSStore: ObservableObject {
     private func runLocalBleJob(label: String, copyLabel: String,
                                 fetch: @escaping B1BleNfcReader.EscPosFetch) async -> Bool {
         let prev = localBleChain
+        beginPrint(label)
         let job = Task { @MainActor [weak self] () -> Bool in
             _ = await prev?.value
             guard let self else { return false }
+            defer { self.endPrint() }
+            self.printActivity = PrintActivity(label: label, fraction: nil)
             guard await self.ensureLocalBleLink() else { return false }
             let dev = self.b1NfcReader.connectedName ?? "B1"
             defer { self.scheduleHeadArm() }
@@ -1542,6 +1578,7 @@ final class POSStore: ObservableObject {
         let job = Task { @MainActor [weak self] () -> Bool in
             _ = await prev?.value
             guard let self else { return false }
+            self.printActivity = PrintActivity(label: mode == "all" ? "全場總報表" : "班別報表", fraction: nil)
             guard await self.ensureLocalBleLink() else { return false }
             defer { self.scheduleHeadArm() }
             do {

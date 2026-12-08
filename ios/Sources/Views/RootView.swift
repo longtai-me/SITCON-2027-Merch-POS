@@ -27,6 +27,44 @@ extension View {
     func toastOverlay(store: POSStore) -> some View {
         modifier(ToastOverlayModifier(store: store))
     }
+
+    /// Custom ScrollViews (結帳、紀錄) look like List/Form (報表、設定) under the floating tab bar: on iOS 26 a plain
+    /// ScrollView fades its content to white above the tab bar, hiding the gaps between cards.
+    @ViewBuilder
+    func softScrollEdges() -> some View {
+        if #available(iOS 26, *) {
+            scrollEdgeEffectHidden(true, for: .bottom)
+        } else {
+            self
+        }
+    }
+}
+
+/// App launch screen: the system launch screen (LaunchBackground + LaunchLogo centred in the safe area) continued
+/// in SwiftUI with the 收銀端 badge and a spinner, so the logo does not jump when the app takes over.
+struct SplashView: View {
+    var body: some View {
+        ZStack {
+            Color("LaunchBackground").ignoresSafeArea()
+            Image("LaunchLogo")
+                .overlay(alignment: .bottom) {
+                    VStack(spacing: 18) {
+                        Text("收銀端")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                            .background(Color.accentColor)
+                            .clipShape(Capsule())
+                        ProgressView()
+                    }
+                    .fixedSize()
+                    .offset(y: 84)
+                }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("SITCON 收銀端 載入中")
+    }
 }
 
 struct RootView: View {
@@ -108,13 +146,21 @@ struct RootView: View {
 
 struct MainTabView: View {
     @EnvironmentObject private var store: POSStore
+#if DEBUG
     @State private var activeTab: Int = 0
+#else
+    @State private var activeTab: Int = 0
+#endif
 
     var body: some View {
         VStack(spacing: 0) {
             POSHeaderBar()
             if store.isOffline {
                 POSOfflineBanner()
+            }
+            if let activity = store.printActivity {
+                PrintProgressBanner(activity: activity)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
             TabView(selection: $activeTab) {
                 CheckoutView()
@@ -143,6 +189,7 @@ struct MainTabView: View {
             }
             .disabled(store.isSubmittingCheckout)
         }
+        .animation(.easeInOut(duration: 0.2), value: store.printActivity == nil)
     }
 }
 
@@ -189,6 +236,40 @@ struct POSHeaderBar: View {
         .padding(.vertical, 10)
         .background(Color(.systemBackground))
         .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+/// Shown under the header while anything prints; print buttons are disabled meanwhile (`store.isPrintBusy`).
+struct PrintProgressBanner: View {
+    let activity: POSStore.PrintActivity
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "printer.fill")
+                Text("正在列印\(activity.label)…")
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let f = activity.fraction {
+                    Text("\(Int((f * 100).rounded()))%")
+                        .monospacedDigit()
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Color.accentColor)
+            if let f = activity.fraction {
+                ProgressView(value: f)
+                    .animation(.easeOut(duration: 0.2), value: f)
+            } else {
+                ProgressView()
+                    .progressViewStyle(.linear)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.accentColor.opacity(0.08))
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .combine)
     }
 }
 
