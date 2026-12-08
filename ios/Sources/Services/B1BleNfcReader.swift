@@ -562,6 +562,7 @@ final class B1BleNfcReader: NSObject {
             return .armed
         } catch {
             headMustDrop = true
+            if isLinkReady { delayPollAfterMidPrintAbort() }
             return .retryLater
         }
     }

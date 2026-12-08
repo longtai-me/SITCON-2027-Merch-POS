@@ -410,9 +410,10 @@ struct SettingsView: View {
                             .font(.caption)
                             .buttonStyle(.borderless)
                     }
-                    Text(store.pinnedFingerprint)
-                        .font(.system(.caption2, design: .monospaced))
+                    Text(Self.formattedFingerprint(store.pinnedFingerprint))
+                        .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
             }
@@ -431,6 +432,12 @@ struct SettingsView: View {
     private func saveTerminal() {
         terminalError = store.validateAndSaveTerminalName(editingTerminal)
         if terminalError == nil { editingTerminal = store.terminalName }
+    }
+
+    private static func formattedFingerprint(_ fp: String) -> String {
+        let parts = fp.split(separator: ":")
+        guard parts.count == 32 else { return fp }
+        return parts[0..<16].joined(separator: ":") + "\n" + parts[16..<32].joined(separator: ":")
     }
 
     // MARK: - Card 4: 基本設定

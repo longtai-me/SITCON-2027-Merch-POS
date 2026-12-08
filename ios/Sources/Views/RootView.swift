@@ -419,7 +419,7 @@ struct TLSCertConfirmSheet: View {
             .navigationTitle("HTTPS 憑證綁定")
             .navigationBarTitleDisplayMode(.inline)
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents(cert.isMismatch ? [.large] : [.fraction(0.72), .large])
     }
 }
 
